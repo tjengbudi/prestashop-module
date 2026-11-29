@@ -33,10 +33,11 @@ adanya sesudah `--`, jadi flag baru di skrip lapis tak perlu didaftarkan ulang d
 
 `--config <psm-config.json>` berlaku untuk SEMUA lapis dan diteruskan apa adanya ke tiap anak
 (Lapis 2/5 tak memvalidasinya). `--config`, `--browsers`, `--engines`, `--run-id`, `--slot-cost`,
-`--progress-append`, `--sequential-browsers`, `--engine-worker`, `--tier` (dan flag lain milik
-skrip ini, termasuk
+`--progress-append`, `--sequential-browsers`, `--engine-worker`, `--tier`, `--scenarios` (dan flag
+lain milik skrip ini, termasuk
 singkatan awalan >= 4 karakter, mis. `--slo`; khusus `--tier` baru mulai `--tie`, karena `--ti`
-adalah singkatan `--timeout` anak yang sah) DILARANG di passthrough sesudah `--`.
+adalah singkatan `--timeout` anak yang sah, dan `--scenarios` baru mulai `--sce`, supaya `--scr…`
+tetap sampai ke `--screenshot-dir` anak) DILARANG di passthrough sesudah `--`.
 
 Lapis 2/5 — exit 2 = error input (lapis tak paralel, flag milik skrip ini ada di passthrough,
 token path belum diresolve, anak menolak inputnya, bukti tak konsisten) — bukti per-versi
@@ -92,6 +93,15 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     `inconclusive` ber-reason `crash` (worker), `parallel-unconfirmed` atau `sequential-reset`;
     `errors` level-sel dua yang terakhir (sub-fase yang gagal) ditambahkan SESUDAH `errors`
     level-versi rekaman sel itu saja. Tak ada `<module>-e2e*.json`.
+  - FAILED-ONLY (CAP-4, plan `e2e_scenarios: failed-only`): `--scenarios-from-failed` hanya
+    lapis e2e, bukan `--merge-only`, dan `--cells`/`--versions` harus meresolusi TEPAT SATU sel
+    (selain itu exit 2). Sesudah cek Docker dan sebelum admisi, histori sel itu dibaca (rekaman
+    valid saja): rekaman TERBARU ber-`scenario_set: full` (boot & kesegaran apa pun) -> failed set
+    (`findings[].scenario` + `inconclusive[].scenario`), diurutkan, diteruskan ke anak sebagai SATU
+    token `--scenarios=<nama,...>`. Tak ada rekaman full, failed set kosong, nama ber-`,` atau
+    ber-whitespace di tepi, atau histori tak terbaca -> tanpa `--scenarios` (skenario penuh), satu
+    baris alasan di stderr. Anak memilih seed + `requires` + smoke dan mencap `scenario_set`
+    (`partial`|`full`); runner menyalinnya apa adanya. Anak tak pernah membaca histori.
   - Baris terakhir stdout: satu JSON `{"e2e_status": "ran"|"skipped", "reason",
     "appended": ["<ver>:<browser>", ...], "source_fingerprint"}` — dicetak di setiap exit
     kecuali error input pra-spawn dan stop.
@@ -152,14 +162,17 @@ SERIAL_LAYERS = {
 # dari passthrough ia akan menjalankan anak sebagai worker tanpa spec, bukan sebagai versi.
 # `--tier`: distempel skrip ini di tiap rekaman histori; anak tak mengenalnya, jadi salinan di
 # passthrough hanya bisa jadi salah ketik yang menyesatkan pembaca log.
+# `--scenarios`: seed failed-only diset skrip ini dari histori sel (`--scenarios-from-failed`,
+# CAP-4) — salinan di passthrough akan menyempitkan run tanpa jejak di sisi runner.
 RESERVED_PASSTHROUGH = ("--versions", "-o", "--output", "--cleanup-orphans", "--progress-file",
                         "--job-id", "--stop-job", "--list-jobs", "--config", "--browsers",
                         "--engines", "--run-id", "--slot-cost", "--progress-append",
-                        "--sequential-browsers", "--engine-worker", "--tier")
+                        "--sequential-browsers", "--engine-worker", "--tier", "--scenarios")
 # Panjang singkatan awalan MINIMUM per flag reserved (default 4, mis. `--co`). `--tier` baru
 # tertangkap mulai `--tie`: `--ti` adalah singkatan `--timeout` milik anak yang sah dan harus
-# tetap sampai ke anak.
-RESERVED_MIN_PREFIX = {"--tier": len("--tie")}
+# tetap sampai ke anak. `--scenarios` baru mulai `--sce`, supaya `--scr…` tetap sampai ke
+# `--screenshot-dir` anak.
+RESERVED_MIN_PREFIX = {"--tier": len("--tie"), "--scenarios": len("--sce")}
 
 DEFAULT_JOBS = 3  # Lapis 2/5: tiap job mem-boot container PS + DB
 # Lapis 4: admisi per SLOT sedaemon (cell-contract.md > Config keys > psm_e2e_slots), bukan
@@ -939,6 +952,10 @@ def _e2e_input(args, extra, fl, log):
             raise InputError(f"--versions {', '.join(outside)} bukan versi terkonfigurasi — tiap "
                              f"entri harus PERSIS salah satu dari: {', '.join(cfg['versions'])}")
         cells = [(v, list(cfg["browsers"])) for v in versions]
+    n_cells = sum(len(b) for _v, b in cells)
+    if args.scenarios_from_failed and n_cells != 1:
+        raise InputError(f"--scenarios-from-failed butuh TEPAT SATU sel (--cells/--versions "
+                         f"meresolusi {n_cells}) — failed set dibaca per sel")
     extra, shot_base = split_screenshot_dir(extra)
     # Batas tunggu `no-slots` = batas startup kontrak: --startup-timeout passthrough, else
     # psm_flashlight_startup_timeout, else default skrip. <= 0 diterima (tanpa jatah tunggu).
@@ -970,6 +987,40 @@ def _e2e_input(args, extra, fl, log):
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
             "fingerprint": fingerprint, "slots": slots, "startup_timeout": startup_timeout,
             "tier": tier, "browsers": list(cfg["browsers"])}
+
+
+def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
+    """`--scenarios-from-failed` (cell-contract.md > Failed-only rerun, CAP-4): seed `--scenarios`
+    dari histori SATU sel. Return string `nama,nama` (urut) atau None = run skenario penuh.
+
+    Rekaman acuan = rekaman valid TERBARU ber-`scenario_set: full` (boot & kesegaran apa pun);
+    seed = `failed_set`-nya, diurutkan. None (satu baris alasan ke stderr) bila: histori tak
+    terbaca, tak ada rekaman full, failed set kosong, atau ada nama ber-`,` / ber-whitespace di
+    tepi (tak bisa pulang-pergi lewat seed berpemisah koma). Ekor rusak tak mengubah apa pun
+    (hanya rekaman valid, seperti dibaca plan)."""
+    cell = f"{ver}:{browser}"
+    path = pl.history_path(reports_dir, module_name, ver, browser)
+    try:
+        records, _tail = pl.read_history(path, ver, browser)
+    except pl.PlanInputError as e:
+        log(f"scenarios-from-failed: {e} — run skenario penuh")
+        return None
+    rec = pl._newest(records, lambda r: r.get("scenario_set") == "full")
+    if rec is None:
+        log(f"scenarios-from-failed: {cell} belum punya rekaman scenario_set full ({path}) — "
+            "run skenario penuh")
+        return None
+    names = sorted(pl.failed_set(rec))
+    if not names:
+        log(f"scenarios-from-failed: failed set rekaman full terbaru {cell} kosong — run "
+            "skenario penuh")
+        return None
+    bad = [n for n in names if "," in n or n != n.strip()]
+    if bad:
+        log(f"scenarios-from-failed: nama skenario gagal {', '.join(repr(n) for n in bad)} memuat "
+            "',' atau whitespace di tepi (tak bisa jadi seed --scenarios) — run skenario penuh")
+        return None
+    return ",".join(names)
 
 
 def _count_error_tail(err):
@@ -1013,6 +1064,9 @@ class _SlotRun:
                                            progress=(args.reports_dir, "e2e"), job_id=job_id):
             self.base_cmds[ver] = [*cmd, "--engines", ",".join(self.engines_of[ver]),
                                    "--run-id", self.claim_of[ver], "--progress-append"]
+            if inp.get("scenarios"):
+                # SATU token `--scenarios=<seed>`: nama berawalan `-` tetap utuh sampai ke anak.
+                self.base_cmds[ver].append(f"--scenarios={inp['scenarios']}")
             self.outs[ver] = out
         self.forced_seq = self._unconfirmed_versions(inp["browsers"])
         self.waits, self.wait_res = {}, {}
@@ -1451,6 +1505,13 @@ def run_e2e(args, extra, log):
         log(f"screenshots: {shot_dir}")
     if args.config:
         extra += ["--config", args.config]
+    if args.scenarios_from_failed:
+        # Sesudah skip Docker & sebelum _SlotRun: run yang exit 2 / dilewati tak membaca histori.
+        (ver, (browser,)), = inp["cells"]
+        inp["scenarios"] = resolve_failed_seed(pl, args.reports_dir, module_name, ver, browser,
+                                               log)
+        if inp["scenarios"]:
+            log(f"scenarios-from-failed: {ver}:{browser} -> --scenarios={inp['scenarios']}")
 
     fl.job_register(job_id, module=module_name, layer="e2e",
                     versions=",".join(v for v, _e in inp["cells"]))
@@ -1567,6 +1628,11 @@ def main(argv=None):
                                       "dari ps-plan-layers.py --new-session")
     ap.add_argument("--tier", help="Lapis e2e saja (WAJIB kecuali --merge-only): 0|1 = `e2e_tier` "
                                    "dari ps-plan-layers.py; distempel di tiap rekaman histori")
+    ap.add_argument("--scenarios-from-failed", action="store_true",
+                    help="Lapis e2e saja, TEPAT SATU sel, bukan --merge-only (CAP-4, plan "
+                         "`e2e_scenarios: failed-only`): seed anak `--scenarios` = failed set "
+                         "rekaman scenario_set full terbaru sel itu; tak ada / kosong = skenario "
+                         "penuh (alasan di stderr)")
     ap.add_argument("--config", help="JSON psm-config (resolve-psm-config.py) — diteruskan apa "
                                      "adanya ke tiap anak. Lapis e2e membaca himpunan sel, "
                                      "psm_flashlight_tag_map dan psm_flashlight_startup_timeout")
@@ -1616,7 +1682,8 @@ def main(argv=None):
         return 2
     if args.layer != "e2e":
         for flag, val in (("--cells", args.cells), ("--session", args.session),
-                          ("--slots", args.slots), ("--tier", args.tier)):
+                          ("--slots", args.slots), ("--tier", args.tier),
+                          ("--scenarios-from-failed", args.scenarios_from_failed or None)):
             if val is not None:
                 log(f"error: {flag} hanya untuk lapis e2e")
                 return 2
@@ -1641,7 +1708,9 @@ def main(argv=None):
     if args.merge_only:
         if args.layer == "e2e":
             given = [f for f, v in (("--cells", args.cells), ("--versions", args.versions),
-                                    ("--session", args.session), ("--tier", args.tier))
+                                    ("--session", args.session), ("--tier", args.tier),
+                                    ("--scenarios-from-failed",
+                                     args.scenarios_from_failed or None))
                      if v is not None]
             if extra:
                 given.append("passthrough sesudah `--`")

@@ -84,3 +84,15 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
   summary: Harden lockstep setup/teardown against filesystem errors — `mkdtemp`/mkdir OSError in `run_parallel_workers` and swallowed marker writes on a full /tmp that leave `barrier_wait` (no deadline) waiting forever.
   evidence: CAP-7 step-04 review — both paths are unhandled; unlikely on a healthy host but they crash the version or hang until `--stop-job`.
+
+- source_spec: none
+  summary: Implement CAP-5 of SPEC-psm-e2e-tiered-gate (warm fix-loop keeper container — keeper process under a warm Job ID, lease/attach, pre-iteration check, per-iteration reset-db/reset-files/reset-opcache, idle TTL, keeper_boot timings, teardown, --list-jobs owner, docs).
+  evidence: Split from the combined CAP-4 + CAP-5 request on 2026-11-28 (multi-goal check); Budi chose CAP-4 first — the plan already emits e2e_warm and e2e_scenarios independently.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
+  summary: Decide in cell-contract.md whether the failed set should come from the latest *conclusive* full-scenario record instead of the latest full record of any state.
+  evidence: Party-mode review 2026-11-29 (medium/low item 26) — a full `inconclusive` record (boot failure stamped `full`) after a conclusive `fail` empties the failed set, so plan and runner fall back to a full run: safe but slower. Plan and runner share the rule; CAP-4 pins today's behaviour with a test.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
+  summary: `ps-run-layer.py` argparse keeps `allow_abbrev`, so a `--scenarios …` typed before `--` silently enables `--scenarios-from-failed`.
+  evidence: Party-mode review 2026-11-29 (medium/low item 3) — the orchestrator passes exact flags, so impact is low; disabling abbreviations changes CLI behaviour for every layer, out of the CAP-4 slice.

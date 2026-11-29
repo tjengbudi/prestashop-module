@@ -1,0 +1,44 @@
+[
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > `scenario_set` stamping (\"`not-run` cells included\"); ps-e2e-run.py `_not_run_cell` (scenario_set None)",
+    "issue": "The stamping rule covers 'every cell whose scenario_set is not null', and its parenthetical lists `not-run` cells as included. Today the child's `_not_run_cell` (sequential fail-fast) sets `scenario_set` to null. The spec does not say whether `_not_run_cell` stays null, which would make the parenthetical wrong, or must now be stamped partial/full.",
+    "implementation_impact": "If not-run cells are stamped `full`, they become the 'latest full record' for both `pl._newest(... scenario_set == 'full')` in the plan and the runner. An empty failed set then hides the real failed set: the plan stops emitting failed-only and the runner falls back to a full run. If they stay null, the written rule and the tests disagree.",
+    "suggestion": "State explicitly: `_not_run_cell` keeps scenario_set null (not stamped); drop `not-run` from the parenthetical, and add a test that a child not-run cell carries scenario_set null."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always bullet 1 (checks (3) then (4)) + Design Notes > Check universe / Cycles",
+    "issue": "No precedence is given when a spec is both in a cycle and requires a spec skipped by check (1)/(2) or a per-file check. Example: A<->B cycle, and A also requires a check-(2)-skipped C. The spec does not say whether check (4) removes A before Kahn, which breaks the cycle so B gets a (4) note, or whether only the edge A->C is dropped, so A and B both get (3) cycle notes.",
+    "implementation_impact": "Two valid implementations emit different notes, so `e2e_scenario_notes` differs between implementations and test expectations are ambiguous. The note text also feeds `_notes_equal`, which decides scenario-notes versus not-gradeable.",
+    "suggestion": "Specify: propagate check (4) transitively BEFORE building the Kahn graph (any spec with a skipped prerequisite is removed with a (4) note first); only the remaining specs enter Kahn/Tarjan for check (3). Add a test for cycle+skipped-prereq."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > Notes (\"check (4) names the skipped prerequisite\") and Cycles (\"every other leftover gets the prerequisite skipped note\")",
+    "issue": "The check-(4) note must name 'the skipped prerequisite', but the spec does not say which one when a spec has several skipped prerequisites. It also does not say whether a transitively skipped spec names its direct prerequisite or the root one, or which spec a Kahn leftover names when it depends on both a cycle member and another leftover.",
+    "implementation_impact": "If the implementation collects prerequisites in a `set`, PYTHONHASHSEED can change the note text from one process to the next. The record's `scenario_notes` would then differ from the plan's current notes, and the cell reason would flip to `scenario-notes`.",
+    "suggestion": "Specify: name every skipped direct prerequisite, in `requires` declaration order (or file-name order), joined with ', '; never iterate a set. Test a spec with two skipped prerequisites."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > Selection (seed parsing: \"strip each fragment\") vs effective-name matching (exact)",
+    "issue": "Seed fragments are stripped, but effective names and `requires` matching are exact. The spec covers names containing ',' but not names with leading or trailing whitespace. A failed spec named ' x' becomes seed 'x' and can select a different valid spec named 'x'. A whitespace-only `name` becomes an empty fragment and is silently dropped.",
+    "implementation_impact": "A partial rerun can drive the wrong spec and report `partial` pass, so the fix loop believes the failing spec converged. Alternatively it silently falls back to full, with a misleading 'empty seed' reason.",
+    "suggestion": "Either do not strip (split on ',' only, drop exact-empty fragments), or treat a `name` with surrounding whitespace as invalid/absent in discover_scenarios; add a test with name ' x' alongside 'x'."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: I/O matrix row 'Smoke only seed' (\"`partial` when authored specs exist\") vs Always bullet 2 (`full` when driven set equals `[smoke] + every valid spec`)",
+    "issue": "The matrix row conditions `partial` on authored specs existing. The stamping rule depends on valid specs. When authored files exist but every one is skipped (parse error, unknown action, invalid `requires`), the seed `psm-universal-smoke` drives exactly the full set.",
+    "implementation_impact": "A test written from the matrix row expects `partial` where the rule requires `full`, or the implementation special-cases 'authored files exist' and stamps partial on what is really a full run.",
+    "suggestion": "Reword the row: '`partial` when at least one valid authored spec exists, else `full`'; add the all-invalid case to the tests."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > Check universe (\"If it matches no file at all, it gets the check-(2) names a missing spec note\")",
+    "issue": "Suppose a `requires` entry equals the file stem of a surviving spec that has a different `name` (e.g. `bo-setup-country` instead of `bankwire-bo-activate-indonesia`). That entry does match a file. It matches neither a surviving effective name nor a dropped file's effective name. The rule does not say which note applies.",
+    "implementation_impact": "Implementers may resolve by stem, accepting the entry, or emit a 'missing spec' note while the file plainly exists. Because the note text differs, tests and plan notes diverge, and spec authors get no hint to use `name`.",
+    "suggestion": "Specify: resolution is by effective name only; a stem of a surviving spec with a different name is check (2) 'names a missing spec', and the note adds 'did you mean <name> (<file>)'."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Code Map / Tasks (ps-e2e-run.py `main`); ps-e2e-run.py result `scenario_sources`",
+    "issue": "The child result's `scenario_sources` today lists every authored source. The spec does not say whether, on a partial selection, it lists only the selected sources or still lists every authored source.",
+    "implementation_impact": "Direct-run output (SKILL.md Lapis 4, the quickstart TDD loop) shows sources that were not driven. A reader or test cannot tell from the result whether a run was partial.",
+    "suggestion": "Specify: `scenario_sources` = ['builtin:psm-universal-smoke'] + sources of the driven (selected) list; on fallback the full list."
+  }
+]

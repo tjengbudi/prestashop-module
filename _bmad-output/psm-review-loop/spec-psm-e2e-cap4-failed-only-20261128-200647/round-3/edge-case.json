@@ -1,0 +1,20 @@
+[
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always bullet 1 check (2); Design Notes > Notes",
+    "issue": "One spec's `requires` can have several check-(2) problems at once, e.g. `[\"ghost1\", \"<own name>\", \"ghost2\"]`, or a non-string next to a missing name. The spec does not say what that spec's single check-(2) note contains: one reason or all of them, which entries it names, or in what order. Check (4) has this fixed (every skipped prerequisite, in cleaned `requires` order, joined with `, `). Check (2) does not.",
+    "implementation_impact": "Note text depends on the implementation. The required tests on `discover_scenarios` notes and the plan's `e2e_scenario_notes` CLI case cannot assert exact strings for multi-fault specs.",
+    "suggestion": "Add to Design Notes > Notes: a check-(2) note gives one reason. If the value is not a list of strings, use that reason. Otherwise list every missing or self entry in cleaned `requires` order, joined with `, ` (e.g. `<file>: requires menyebut spec yang tak ada (ghost1, ghost2) — dilewati`). Test one spec with two missing entries and a self entry."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always bullet 2 (\"matches no valid spec\"); Design Notes > Selection",
+    "issue": "The spec says a `requires` entry resolves by effective name only (a file stem whose spec has a different `name` matches nothing). It says nothing like that for seed fragments. A seed such as `bo-setup-country`, the stem of the spec named `bankwire-bo-activate-indonesia`, could be matched by stem or treated as unknown.",
+    "implementation_impact": "If the code matches seeds by stem, a direct `--scenarios bo-setup-country` gives a `partial` subset run. If it matches by name only, the same seed falls back to a `full` run. Both readings fit the spec, and no test pins either one.",
+    "suggestion": "In Design Notes > Selection, add: \"A seed fragment matches only a valid spec's effective name. A file stem whose spec has a different `name` matches nothing and triggers the full-set fallback.\" Add a test that seeds the bankwire stem `bo-setup-country` and expects the fallback reason and `full`."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > Fallback reporting (`fallback-full: <reason>`)",
+    "issue": "The content of `<reason>` is not specified. There are three causes: empty seed, unknown fragment(s), or a fragment that names a skipped spec. The spec does not say whether the reason names the unmatched fragments. Fragments come from `name` values in history records, which can hold spaces, newlines or control characters, and those would go verbatim into one progress-log line and one stderr line.",
+    "implementation_impact": "Tests cannot assert the reason text. A fragment with a newline would split the progress line, break the log token grammar and could add a bogus line for the silent-log or phase-timing readers.",
+    "suggestion": "Fix the reason forms: `empty seed`, and `unknown: <frag>, <frag>` (unmatched fragments in seed order, each passed through `repr()` or with control characters escaped). Add a test with an unknown fragment containing `\\n` and assert that exactly one progress line is written."
+  }
+]

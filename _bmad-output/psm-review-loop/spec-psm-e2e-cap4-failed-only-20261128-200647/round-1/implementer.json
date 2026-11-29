@@ -1,0 +1,128 @@
+[
+  {
+    "location": "Boundaries > Always, bullets 1-2 (Kahn run order over `requires`; a seed without `requires` pulls in every earlier-sorting spec); I/O matrix row 'No `requires`'",
+    "issue": "The spec contradicts itself on implicit prerequisites. Run order is a Kahn sort over the explicit `requires` edges only, and 'the selection is driven in run order'. A spec with no `requires` key has no edges, so it is ready at once. It can therefore run BEFORE the specs it implicitly pulls in as prerequisites. Example: a.json requires c, b.json has no `requires`, c.json. Seed b selects {a, c, b}, and the Kahn order is b, c, a. So b runs first, ahead of the 'prerequisites' it was given to be safe. The same happens in the full run. The matrix row 'No `requires`' gives the selection but not the order, so a test cannot catch this.",
+    "implementation_impact": "The developer must guess whether a missing `requires` adds ordering edges (b after every earlier-sorting spec) or only affects selection. The two choices give different `scenarios_run` orders and different Kahn code. Without the edges, a subset rerun is not safe for exactly the specs the implicit rule exists to protect.",
+    "suggestion": "Say explicitly whether a spec without a `requires` key gets implicit ordering edges to every valid spec whose file name sorts before it. If yes, say whether those edges count for cycle detection. Add the expected order to the 'No `requires`' matrix row (e.g. a.json requires c, b.json no key, seed b -> smoke, c, a, b)."
+  },
+  {
+    "location": "Always bullet 2 ('A seed spec without a `requires` key pulls in every valid spec whose file name sorts before it, plus their prerequisites') vs cell-contract.md > Failed-only rerun ('...plus their own prerequisites')",
+    "issue": "The text does not say whether the implicit 'everything before me' rule also applies to specs pulled in transitively that lack a `requires` key, or only to seeds. Both the spec ('A seed spec') and the contract ('a failed spec') name only the seed. But the contract's 'plus their own prerequisites' could mean the pulled specs' implicit prerequisites too. Under the literal reading, an explicit prerequisite Y with no `requires` key contributes nothing, even though a missing `requires` is supposed to mean 'unknown dependencies'.",
+    "implementation_impact": "The selection closure differs depending on the reading. Tests on fixtures that mix specs with and without `requires` would encode a guess.",
+    "suggestion": "State the rule in one sentence. For example: 'For any selected spec (seed or prerequisite), an absent `requires` means every valid spec whose file name sorts before it; the closure is applied until nothing new is added.' Or limit it to seeds explicitly. Add a matrix row where a prerequisite lacks `requires`."
+  },
+  {
+    "location": "Always bullet 1, ordered checks (1)-(4) in `discover_scenarios`",
+    "issue": "The spec does not say where the new checks sit relative to the existing ones (JSON parse failure, missing or empty `steps`, unknown action), which already skip specs with notes. Open questions: (a) Does a spec skipped for an unknown action or empty steps, which still has a readable `name`, count as 'another spec' for the duplicate-name check (1)? (b) Is a `requires` that names such a spec 'names a missing spec' (check 2) or 'prerequisite was skipped' (check 4)? The same question applies to a name whose files were all skipped as duplicates in (1). (c) Do `requires` edges that point to specs skipped in (1)/(2) take part in the Kahn pass? The Design Notes 'leftover indegree > 0' approach only works if they do.",
+    "implementation_impact": "Note text, which specs are skipped, and the cycle/dependent classification all depend on the guess. The plan's `e2e_scenario_notes` and the `scenario-notes` freshness comparison both use this text.",
+    "suggestion": "Define the universe for each check. For example: 'Checks (1)-(4) run after the existing parse/steps/action checks, over the specs that passed them. A `requires` name that matches no file is check (2). A name that matches only skipped files (any reason) is check (4). Edges to skipped specs are kept in the Kahn pass and their dependents get the check-(4) note.' Add matrix rows for 'requires names a spec skipped for an unknown action' and 'requires names a duplicated name'."
+  },
+  {
+    "location": "Always bullet 1 check (2) 'requires that is not a list of strings'; Always bullet 2 'A seed spec without a `requires` key' vs '\"requires\": []'",
+    "issue": "Several edge values are unspecified. `\"requires\": null` could mean absent (implicit rule) or invalid (skip). An empty-string entry and a repeated entry (`[\"x\", \"x\"]`) are not covered. A non-string `name` (number, list) is also not covered: today's code `data.get('name') or f.stem` accepts any truthy value, and an unhashable `name` would crash a set/dict-based duplicate check.",
+    "implementation_impact": "Absent and `[]` have very different selection semantics, so how `null` is classified changes behaviour. A list-valued `name` could crash discovery, which the plan pre-pass and aggregate also call.",
+    "suggestion": "State: '`requires` present with any value other than a list of non-empty strings (including null) → skipped with a note; duplicate entries are tolerated (deduplicated).' Also state that a non-string or empty `name` falls back to the file stem, or is invalid with a note."
+  },
+  {
+    "location": "Always bullet 1 (notes for duplicate / invalid requires / cycle / dependent); Design Notes (cycle naming via DFS)",
+    "issue": "No note wording or count is given. Is there one note per cycle or one per spec in the cycle? If one spec is in two cycles, which cycle is named? 'One note naming every file that shares the name': listed in what order? The plan's `scenario-notes` freshness reason compares a record's `scenario_notes` with the current `e2e_scenario_notes`, so the notes must be deterministic. Today's tests assert note counts (e.g. `len([...]) == 3` in test-ps-e2e-run.py).",
+    "implementation_impact": "Tests for the 'Invalid requires' matrix row need exact counts and substrings, and those would be guesses. Non-deterministic DFS start points would produce spurious `scenario-notes` reruns.",
+    "suggestion": "Specify: one note per skipped spec (or per cycle), files listed in sorted file-name order, and the cycle named starting at its smallest file name and following `requires`. Give a note template per check (e.g. '<file>: requires <name> — spec tidak ada — dilewati')."
+  },
+  {
+    "location": "Always bullet 2 ('writes one progress-log line saying why'); I/O row 'Unknown seed'",
+    "issue": "The progress-log grammar in ps-flashlight-run.py (comment above PROGRESS_HEARTBEAT) has fixed tokens: START, ALIVE, SLOW, END, DONE. The spec names no token, phase or format for the fallback line. In `main`, discovery runs before any per-version `progress_version`, so a line written there carries `v=-`. In a multi-version direct run there is one log per invocation but several versions.",
+    "implementation_impact": "The developer must invent a token or reuse an existing one in a way that might confuse log readers (a fake START/END pair, or a new token parsers do not expect). The 'progress-log line' assertion in tests cannot be written without a guess.",
+    "suggestion": "Specify the exact line. For example `fl.progress('NOTE', 'scenarios', 'fallback full: <reason>')` written once after discovery, or reuse an existing token pattern. Say whether it is written per version (inside run_one_version) or once per process."
+  },
+  {
+    "location": "Boundaries > Always (missing rule) vs cell-contract.md > Scenario prerequisites, last bullet",
+    "issue": "The contract says '`requires` changes only selection and order: a dependent whose prerequisite failed still runs and is judged as today.' The spec leaves this out. A developer adding dependency awareness could reasonably skip or mark inconclusive a dependent whose prerequisite failed at runtime, which would change findings and the identical-findings guarantees of CAP-7.",
+    "implementation_impact": "There is a risk of inventing runtime skip logic that the contract forbids, or of leaving out the test that guards against it.",
+    "suggestion": "Add to Always: '`requires` affects only selection and order; at runtime every selected spec runs and is judged as today, even when a prerequisite failed.' Add a matrix row or test."
+  },
+  {
+    "location": "Code Map / Tasks (docs: SKILL.md, run-phases.md) vs SPEC.md Constraints ('Layer 4 visual review looks only at cold full-scenario runs') and tier-matrix.md > Visual review ('never of warm or failed-only runs')",
+    "issue": "Today the SKILL.md Lapis 4 paragraph tells the orchestrator to review the screenshots of every driven cell in `appended`. Once `--scenarios-from-failed` is honoured, failed-only runs reach that path, but the docs task only says 'drop the ignore-failed-only interim, document `requires` and `--scenarios-from-failed`'. The visual-review exclusion is a load-bearing SPEC constraint that is missing from the spec. It is also unclear whether a `--scenarios-from-failed` run whose selection equals the full set (stamped `full`, cold, so gate-grade) counts as 'failed-only' for visual review and for the SPEC rule 'failed-only (CAP-4) evidence serve convergence only'.",
+    "implementation_impact": "The orchestrator would review partial-run screenshots, and could merge visual findings from runs the contract excludes. Alternatively the developer has to guess the doc wording.",
+    "suggestion": "Add to the docs task: in SKILL.md, visual review covers only cells whose newest record has `scenario_set: full` and `boot: cold`, never runs made with `--scenarios-from-failed` that recorded `partial`. State explicitly that a selection degraded to `full` is treated as a normal cold full run, as the contract implies."
+  },
+  {
+    "location": "Always bullet 3 ('reads that cell's history (`pl.read_history`, valid records only)')",
+    "issue": "Error handling is unspecified. `read_history` raises `PlanInputError` on an OS error and returns `corrupt_tail`. The spec does not say whether an unreadable history means exit 2, a full-run fallback with a stderr line, or something else. It also does not say whether a corrupt tail (the newest record is unknown) changes anything. The existing precedent in `_SlotRun._unconfirmed_versions` falls back to a safe mode with a log line.",
+    "implementation_impact": "The developer must pick a behaviour and a test expectation. Exit 2 would block the fix loop on a bad file. Silent use of stale valid records could pick an older failed set.",
+    "suggestion": "Specify: 'PlanInputError → no `--scenarios` (full run), stderr line naming the path; corrupt tail is ignored (valid records only), consistent with the plan.' Or specify exit 2. Add a test row."
+  },
+  {
+    "location": "Always bullet 3 ('passes `pl.failed_set` of it, sorted, as `--scenarios`'); Always bullet 2 (`--scenarios <name,...>`)",
+    "issue": "Spec names are free strings, and nothing in `discover_scenarios` forbids commas or a leading '-'. A failed name containing ',' is split into bogus names by the child, which then falls back to the full run. A name starting with '-' after `--scenarios` as a separate argv token is rejected by argparse ('expected one argument'), so the child exits 2 and the runner treats it as input-error fail-fast.",
+    "implementation_impact": "There are edge cases in transport and argv construction that the spec does not cover. The developer must decide on escaping or validation.",
+    "suggestion": "Pass the value as `--scenarios=<joined>` (one argv token). Either add 'a `name` containing a comma is invalid (skipped with a note)' to the `discover_scenarios` checks, or define the separator handling."
+  },
+  {
+    "location": "Always bullet 4 ('minimum prefix of `--sce`, so `--scr…` still reaches `--screenshot-dir`')",
+    "issue": "The rationale is wrong about which token is at stake. `--scr` is not a prefix of `--scenarios`, so no minimum prefix length would ever match it. The token actually affected is `--sc` (4 chars). With the default minimum of 4, `--sc` would be reserved. With `--sce` it is not, and `split_screenshot_dir` lifts `--sc x` as the screenshot dir, as it does today. In a direct child run, `--sc` becomes ambiguous (`--scenarios` vs `--screenshot-dir`) once the child gains `--scenarios`. The spec's test row covers only `--sce`.",
+    "implementation_impact": "A developer writing the 'still reaches --screenshot-dir' test against `--scr` gets a vacuous test, and the `--sc` behaviour stays unspecified.",
+    "suggestion": "Reword: 'minimum prefix `--sce`, so `--sc <dir>` keeps being lifted as `--screenshot-dir` by split_screenshot_dir.' Add tests: `-- --sc /x` is lifted as the screenshot dir, and `-- --sce x` exits 2."
+  },
+  {
+    "location": "Always bullet 3 / Code Map ps-run-layer.py `main` flag check",
+    "issue": "Several runner-flag edge cases are unspecified. (a) Is `--scenarios-from-failed --tier 1` allowed? The plan only emits failed-only in step `focus` (tier 0), and the contract does not restrict it. (b) ps-run-layer's argparse uses the default `allow_abbrev=True`, so a user typing `--scenarios` (no value) before `--` silently turns on `--scenarios-from-failed`, and `--scenarios x` fails with a generic argparse error. (c) The matrix row '0 cells' cannot be reached past existing validation: empty `--cells`/`--versions` already exit 2 in `parse_cells`/`_e2e_input`, so the new single-cell rule cannot be tested on its own for 'fewer'.",
+    "implementation_impact": "The developer has to guess whether to add a tier check, and the tests for '0 cells' would really test old errors.",
+    "suggestion": "State whether tier 1 is allowed (suggest: allowed, no extra check, or exit 2). Note that abbreviation of the new flag is acceptable or should be blocked. Drop '0 cells' from the matrix or describe how to reach it (e.g. note that existing errors cover it)."
+  },
+  {
+    "location": "Acceptance Criteria #1",
+    "issue": "The criterion cannot be tested as written in the listed suites. test-ps-run-layer.py drives a fake child, so it cannot show that the real child produced `scenarios_run` = smoke + prerequisites + X. test-ps-e2e-run.py does not exercise ps-run-layer's history resolve. 'smoke + X's prerequisites + X' leaves the order open (set equality or run order?). The criterion also holds only when the selection is not the full set: if X lacks `requires` and sorts last, the record is `full` and gate-grade, and the plan could legitimately report `done`.",
+    "implementation_impact": "The developer must design a composite or live test without guidance, or the AC goes unverified.",
+    "suggestion": "Split it: (a) a run-layer test where the fake child echoes the argv `--scenarios` value and the appended record has `scenario_set: partial`; (b) an e2e-run test that `select_scenarios` returns the exact ordered list; (c) a plan test that a newest `partial` pass leaves step != `done`. Add the precondition 'selection ≠ full set' and state that `scenarios_run` is in run order."
+  },
+  {
+    "location": "Acceptance Criteria #2 vs Verification commands",
+    "issue": "AC #2 says 'every existing test suite' passes, but Verification runs only test-ps-e2e-run, test-ps-run-layer and test-ps-plan-layers. ps-aggregate uses `discover_scenarios` notes via `pl._e2e_scenario_notes` (ps-aggregate.py:1057). test-ps-flashlight-run.py:579 parses the `RESERVED_PASSTHROUGH = (...)` source text of ps-run-layer.py. Neither suite is listed. The AC #2 exception ('tests that assert today's lexical order for specs that now declare `requires`') matches nothing: no existing test fixture declares `requires`, and bankwire's Kahn order equals today's lexical order. So the exception is vacuous and the AC is effectively 'all pass unchanged'.",
+    "implementation_impact": "Regressions in the aggregate or flashlight suites would go unnoticed if the developer follows Verification literally.",
+    "suggestion": "Add `test-ps-aggregate.py`, `test-ps-flashlight-run.py`, `test-ps-scenario-run.py` and `test-ps-static-scan.py` to Verification (all print `SEMUA TEST LOLOS`), or narrow AC #2 to the listed suites. Remove or clarify the exception."
+  },
+  {
+    "location": "I/O matrix row 'Bankwire seed'",
+    "issue": "The expected list mixes shorthand and a file stem: 'bo-activate', 'bo-allow', 'checkout-empty-banks', 'checkout-with-bank', and '(admin-config-reachable left out)'. `scenarios_run` holds spec `name`s: bankwire-bo-activate-indonesia, bankwire-bo-allow-indonesia-payment, bankwire-checkout-empty-banks-safe, bankwire-checkout-with-bank. The left-out spec's name is `bankwire-admin-modules-reachable`, not `admin-config-reachable` (that is the file stem). I verified the contract's `requires` names against the real files, and they all match.",
+    "implementation_impact": "The test must use the exact names, so the developer has to translate the shorthand.",
+    "suggestion": "Write the expected value exactly: `['psm-universal-smoke', 'bankwire-bo-activate-indonesia', 'bankwire-bo-allow-indonesia-payment', 'bankwire-checkout-empty-banks-safe', 'bankwire-checkout-with-bank']`, with `bankwire-admin-modules-reachable` (admin-config-reachable.json) left out."
+  },
+  {
+    "location": "Always bullet 2 ('Every emitted cell whose `scenario_set` is not null gets `partial`, or `full` when the driven set equals the full set')",
+    "issue": "Today `_new_cell` hardcodes `scenario_set: 'full'`, and cells are created and filled on several paths: boot/install failure, launch_error (`scenarios_run: []`), parallel workers, CAP-7 confirmation `rerun-seq`, and the sequential fallback. 'Driven set' is ambiguous for cells that drove nothing: should `full`/`partial` follow the selected set or what was actually driven? For direct multi-engine runs, the contract's Parallel browsers rule says a failing engine 'reruns its full scenario set sequentially'. With `--scenarios`, should the rerun use the selected subset or the full set?",
+    "implementation_impact": "The stamping location and confirmation-rerun scope are guesses. Stamping in the wrong place leaves some path emitting 'full' for a partial run, which would make it gate-grade.",
+    "suggestion": "Say: 'scenario_set is derived from the selected set (not what was actually driven) and stamped once per version on every cell created from `_new_cell`; CAP-7 confirmation reruns drive the same selected set.' Add a test that a launch-failure cell in a partial run is `partial`."
+  },
+  {
+    "location": "Always bullet 3 ('logs why on stderr') vs cell-contract.md > Runner (`--scenarios` fallback 'logs why in its progress log')",
+    "issue": "The contract's fallback set (no full record, an empty set, an unknown name) is split. The runner handles the first two and logs only on stderr. The child handles unknown names and logs in the progress log. An operator who watches the per-version progress log (the documented way to monitor E2E runs) sees nothing when the runner chose a full run, and the resulting `full` record does not show why. This is a change from the contract's single 'log why' location.",
+    "implementation_impact": "Minor, but the developer may wonder whether the runner should also write the progress log (it already writes `wait-slots` there via `progress_to`).",
+    "suggestion": "Either state explicitly that the runner writes its fallback reason to stderr only (an interim decision), or also have it write one line to the version's progress log via `fl.progress_to` before admission."
+  },
+  {
+    "location": "Tasks > ps-e2e-run.py (`select_scenarios(authored, seed)` → (scenarios, fallback_reason))",
+    "issue": "Today `discover_scenarios` returns `{name, source, steps}`. The selection needs to tell an absent `requires` from `[]`, and needs the file name. The spec does not say to add a `requires` field (e.g. None vs list) to the found dicts. Those dicts are also serialized into the CAP-7 worker spec.json. The spec also does not say whether the returned `scenarios` includes the universal smoke (today `main` prepends it) or what `fallback_reason` is when there is no fallback (None?).",
+    "implementation_impact": "There are small interface guesses that the tests will lock in.",
+    "suggestion": "Specify: found dicts gain `requires` (None when the key is absent, else the list). `select_scenarios` returns `([smoke] + selected in run order, None)` or `([smoke] + authored, '<reason>')`."
+  },
+  {
+    "location": "Design Notes ('heap of (file_name, spec)'); Always bullet 2 ('file name sorts before it')",
+    "issue": "'File name' is not pinned down: full file name with `.json`, or stem? The two sort differently ('a-b.json' < 'a.json', but stem 'a' < 'a-b'). Today `discover_scenarios` iterates `sorted(e2e_dir.glob('*.json'))`, which sorts by full path. Both the tie-break and the implicit 'sorts before' rule depend on the choice.",
+    "implementation_impact": "The tie-break and implicit-prerequisite selection may disagree with each other or with today's order.",
+    "suggestion": "State: 'file name = the full basename including .json, compared as Python str (same as today's sorted glob)'."
+  },
+  {
+    "location": "Code Map docs task (run-phases.md interim) and modules/bankwire/tests/e2e/*.json descriptions",
+    "issue": "run-phases.md:156-161 does more than say 'ignore failed-only'. It also draws a consequence: 'pass dingin penuh di loop perbaikan sudah membersihkan sel gagal: `cold-version` terlewati'. Once failed-only partial runs happen, that consequence is false, because a partial pass leads to `cold-version`/`cold-canary`. Separately, the bankwire spec descriptions (bo-setup-country.json: 'Nama file diawali bo- supaya urut sebelum skenario checkout-* (skenario dijalankan berurutan nama file...)', bo-setup-payment-country.json) describe file-name ordering that `requires` replaces. The spec says to add only `requires`.",
+    "implementation_impact": "The docs may be left half-updated (the stale consequence sentence), and the fixture descriptions will contradict the new mechanism.",
+    "suggestion": "Tell the developer to rewrite the whole interim paragraph (keep 'e2e_warm ignored until CAP-5, runs always cold', drop the cold-version consequence). Say whether the bankwire descriptions should be updated to name `requires` (note: any edit changes `source_fingerprint`, which `requires` already does)."
+  },
+  {
+    "location": "Tasks > tests ('a test that bankwire's real specs discover with no notes in today's order')",
+    "issue": "`discover_scenarios` calls `deleted_specs`, which runs `git status` on the real module. The test result therefore depends on the developer's working tree: an uncommitted deletion under modules/bankwire/tests/e2e adds a note. 'Today's order' is not written out. I verified it is admin-config-reachable, bo-setup-country, bo-setup-payment-country, checkout-empty-banks, checkout-with-bank, and that the Kahn order with the contract's `requires` gives the same order.",
+    "implementation_impact": "The test can be flaky depending on the environment, and the expected order must be derived by hand.",
+    "suggestion": "Write out the expected source order in the spec. Allow the test to copy the specs into a non-git temp dir (as tests/live does) so that `deleted_specs` returns []."
+  }
+]

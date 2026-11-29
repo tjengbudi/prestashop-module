@@ -1,0 +1,86 @@
+[
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 2 (seed without `requires`) + Design Notes (Kahn)",
+    "issue": "A spec with no `requires` key is treated as depending on every earlier-named spec when it is a seed, but it has indegree 0 in Kahn ordering. When an earlier spec declares `requires` on the seed (a.json requires b; b has no key), or depends on a spec that sorts after the seed, the seed runs before the specs that were pulled in to set up its state.",
+    "implementation_impact": "A seed with no `requires` key runs before the very specs pulled in as its prerequisites, so the subset run is not safe. The full run order also stops matching the lexical order that specs without `requires` were assumed to rely on.",
+    "suggestion": "State whether a missing `requires` key adds implicit edges (from every earlier-named valid spec) to the Kahn graph, in selection only or also in full-run order, and what happens when such an implicit edge forms a cycle with declared `requires`."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 2 (\"A seed spec without a `requires` key pulls in...\")",
+    "issue": "The 'all earlier files' rule is stated only for seed specs. The spec does not say whether a prerequisite reached through `requires` (or through the implicit pull) that has no `requires` key also pulls in every spec whose file name sorts before it.",
+    "implementation_impact": "Two valid readings give different `scenarios_run`. Tests and the bankwire acceptance may encode one reading while the code implements the other.",
+    "suggestion": "Add one sentence: 'the absent-key rule applies to seeds only; a prerequisite with no `requires` key has no prerequisites', or the transitive alternative. Add a matrix row with seed s requires p, where p has no key and sorts after other specs."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 1, check (2)",
+    "issue": "`\"requires\": null` is not classified. Is it an absent key (implicit pull of all earlier specs) or 'not a list of strings' (skipped)? `data.get(\"requires\")` returns None for both cases.",
+    "implementation_impact": "An implementation that uses `.get()` silently treats null as absent, while the tests may expect a skip note. The spec's validity verdict then drifts from the plan's notes.",
+    "suggestion": "Specify: key present with a null value -> skipped as 'not a list of strings'. Detect absence with `'requires' not in data`, not with `data.get('requires') is None`."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 1, check (2); Design Notes (indegree)",
+    "issue": "Duplicate entries inside `requires` (for example [\"a\",\"a\"]) and empty-string entries are neither declared valid nor declared invalid.",
+    "implementation_impact": "Kahn indegree counts the duplicate twice but decrements it once, so the spec never becomes ready. It is then misreported as a cycle member or as a dependent of a skipped spec.",
+    "suggestion": "Declare duplicates valid and dedupe before counting indegree (`deps = set(requires)`), or declare them invalid with a note. State that \"\" falls under 'names a missing spec'."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 1, checks (1)-(4)",
+    "issue": "The ordered checks (1)-(4) do not say where the existing validity checks sit: parse error, missing or empty `steps`, unknown action. The spec does not say whether a spec skipped for an unknown action still takes part in duplicate-name detection, or whether its dependents get note (2) 'missing' or note (4) 'prerequisite skipped'. The same question applies to dependents of a name that check (1) removed.",
+    "implementation_impact": "The note text and the set of skipped specs depend on the order the implementer picks. A valid spec can be skipped because it shares a name with a broken file, or the reverse.",
+    "suggestion": "State the full order, e.g. '(0) parse/steps/action checks drop the spec before name resolution; a `requires` name matching only a dropped spec or a duplicated name gets the (4) prerequisite-skipped note'."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 1 (effective name) and bullet 2 (seed matching)",
+    "issue": "The effective name `name or stem` can be a non-string, such as a number, list or object. The spec gives no rule for using a non-string name in duplicate checks, `requires` matching, seed comparison or `failed_set`, which counts string names only.",
+    "implementation_impact": "A spec named 42 can never be seeded: the failed set drops it, so the failed-only rerun silently stops covering a failing spec. Hashing a list-valued name crashes discovery.",
+    "suggestion": "Add: a `name` present but not a non-empty string -> spec skipped with a note, or the file stem is used."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 2 (`--scenarios <name,...>`) and bullet 3 (runner passes failed set)",
+    "issue": "Seed tokenisation is unspecified: surrounding whitespace, empty tokens (\"a,\", \",\"), duplicates. A spec name may contain a comma or start with '-'.",
+    "implementation_impact": "A name with a comma splits into two unknown seeds and silently falls back to a full run. A leading '-' makes the child's argparse exit 2, which the runner turns into input-error not-run.",
+    "suggestion": "Specify: split on ',', strip each token, drop empty tokens, dedupe. The runner passes `--scenarios=<joined>`. Names containing ',' are rejected by discover_scenarios with a note."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 3 (`pl.read_history`)",
+    "issue": "`read_history` raises PlanInputError when the history file is unreadable (for example a permission error), and the error path for `--scenarios-from-failed` is not specified.",
+    "implementation_impact": "An uncaught traceback, or an unplanned exit code, before admission. The JSON status line and the exit-code contract are bypassed.",
+    "suggestion": "Specify: `except pl.PlanInputError as e: raise InputError(str(e))` (exit 2), or fall back to a full run and print the reason on stderr."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 3 (\"Before admission it reads that cell's history\")",
+    "issue": "The failed set is read once before the slot wait. Another job may append a newer full record to the same cell while this run waits. The plan's own read may also differ from the runner's.",
+    "implementation_impact": "The rerun drives a stale failed set. It can produce a partial pass over scenarios that no longer fail, while the scenario that does fail goes undriven.",
+    "suggestion": "Either re-resolve right before spawning, after admission, or state explicitly that a resolve taken before the wait is accepted. Document that the runner does not cross-check the plan."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes (\"Name the actual cycle (via DFS over the leftovers)\")",
+    "issue": "Multiple disjoint cycles, overlapping cycles (a->b->a and a->c->a), and specs that are both in a cycle and depend on another cycle are not addressed. The spec does not say which cycle a note names, where the DFS starts, or whether there is one note per spec or per cycle.",
+    "implementation_impact": "The note text varies with the DFS entry point. Plan notes are compared by order-sensitive list equality, so `scenario-notes`/`not-gradeable` verdicts flap between runs.",
+    "suggestion": "Specify deterministic notes: one note per strongly connected component (Tarjan), members sorted by file name and named starting from the smallest. Notes are emitted in file-name order."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 1 (notes) vs ps-plan-layers `_notes_equal`",
+    "issue": "The spec does not fix the order of notes across checks (1)-(4) relative to the existing per-file notes and the git deleted-spec notes. Nor does it fix one note per spec versus one note per shared name.",
+    "implementation_impact": "Records' `scenario_notes` are compared to the current `e2e_scenario_notes` as ordered lists. A non-deterministic order causes spurious `scenario-notes` rerun reasons.",
+    "suggestion": "State the note order: deleted-spec notes, then per-file parse/action notes in file order, then requires notes for checks (1)-(4) in check order, each sorted by file name."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 2 (\"writes one progress-log line saying why\")",
+    "issue": "The fallback reason is written only to the progress log. A direct `ps-e2e-run.py --scenarios` run without `--progress-file` has no log, and neither the result JSON nor the record carries the reason.",
+    "implementation_impact": "In a direct run, a requested subset silently becomes a full run, and the operator cannot see why.",
+    "suggestion": "Also print the reason on stderr, or add it to the result JSON (`scenario_fallback`), when no progress file is configured."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always, bullet 3 (exactly one cell) + Bad runner input row",
+    "issue": "The spec does not say whether `--scenarios-from-failed` is allowed with `--tier 1`. The plan only emits failed-only in step `focus`, which is tier 0.",
+    "implementation_impact": "A gate-tier run could be narrowed by a manual invocation. It produces non-gate-grade partial records exactly where the gate expects full evidence.",
+    "suggestion": "Add `--scenarios-from-failed` with `--tier 1` to the input errors (exit 2), or state explicitly that it is allowed."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Tasks > tests (\"bankwire's real specs discover with no notes in today's order\")",
+    "issue": "`discover_scenarios` also emits git deleted-spec notes from `git status` of the module directory. Uncommitted deletions in modules/bankwire/tests/e2e therefore change the test result.",
+    "implementation_impact": "The test fails or passes depending on the developer's working tree, not on the code under test.",
+    "suggestion": "Run the test on a plain, non-git temp copy of bankwire/tests/e2e (as the live tests do), or assert only on notes that are not git notes."
+  }
+]

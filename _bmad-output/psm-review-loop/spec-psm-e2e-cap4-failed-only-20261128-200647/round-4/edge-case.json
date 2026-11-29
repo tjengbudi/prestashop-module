@@ -1,0 +1,14 @@
+[
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > Notes (checks (1), (3), (4) wording)",
+    "issue": "Only the check-(2) note has fixed reason text. Three cases are left open. (a) The check-(1) note covers several files, so the `<file>: <reason> — dilewati` prefix does not say whether it starts with the first file or with all files joined. (b) A lone file whose effective name is `psm-universal-smoke` (reserved) has no reason text that tells it apart from a duplicate name. (c) The cycle note (3) and the 'prerequisite skipped' note (4) have no reason text either.",
+    "implementation_impact": "Two implementations write different note strings, so tests can assert only substrings. The plan's `scenario-notes` and `not-gradeable` checks compare note text exactly against the current `e2e_scenario_notes`, so any later wording change flags cells for a rerun. The e2e-quickstart skip-reason lists the spec asks for cannot quote the real text.",
+    "suggestion": "Fix the four forms in Design Notes > Notes, e.g. check (1) duplicate: `<f1>, <f2>: nama '<n>' dipakai bersama — dilewati`; check (1) reserved: `<f>: nama '<n>' dicadangkan (psm-universal-smoke) — dilewati`; check (3): `<f>: bagian siklus requires (<fa>, <fb>) — dilewati`; check (4): `<f>: prasyarat dilewati (<n1>, <n2>) — dilewati`. Assert each form exactly in test-ps-e2e-run.py."
+  },
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Tasks & Acceptance > Acceptance Criteria (c) and docs task ('after a failed-only `partial` pass ...')",
+    "issue": "AC (c), the tests and the docs cover only a `partial` pass after the cold full fail. A failed-only run that ends in a `partial` fail or a `partial` inconclusive, or whose failures fall in a different scenario (for example a prerequisite P instead of X), has no matrix row, no test and no doc sentence. In that case the next plan derives `focus` + `failed-only` again, and the runner reseeds from the older full record, not from the newer partial record.",
+    "implementation_impact": "Nothing pins the rule that the newest `partial` record is never the seed source. A runner change that uses the newest failing record (`has_recorded_failure`-style) instead of the newest `scenario_set: full` record would seed from P only and still pass every listed test. The operator docs also leave the partial-fail loop undescribed, including that its screenshots are never reviewed.",
+    "suggestion": "Add a test-ps-plan-layers.py case: cold full fail on X, then a `partial` fail on P gives step `focus` with `e2e_scenarios: failed-only`. Add a test-ps-run-layer.py case: the same history gives `--scenarios=X` (from the full record), not `--scenarios=P`. Add one docs sentence: after a failed-only `partial` fail the loop stays failed-only, seeded from the latest full record."
+  }
+]

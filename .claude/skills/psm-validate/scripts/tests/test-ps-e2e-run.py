@@ -607,8 +607,12 @@ def _write_cells(versions_states):
     return out
 
 
-def _main(argv, plan=None, playwright=True, docker=True, usable=True):
-    """Jalankan mod.main() dgn argv; return (rc, output dict | None, requested engines seen)."""
+def _main(argv, plan=None, playwright=True, docker=True, usable=True, specs=None):
+    """Jalankan mod.main() dgn argv; return (rc, output dict | None, requested engines seen).
+
+    `specs` (CAP-4) = {nama file: JSON} yang ditulis ke tests/e2e MENGGANTIKAN `broken.json`
+    default; bila diberikan, teks stderr main() disimpan di seen["stderr"]. fake_rov merekam
+    nama skenario yang diterimanya (seen["names"]) dan keyword `scenario_set`-nya."""
     seen = {}
 
     def fake_rov(module_dir, mod_name, full_ver, tag, browsers, scenarios, *,
@@ -616,6 +620,8 @@ def _main(argv, plan=None, playwright=True, docker=True, usable=True):
         seen.setdefault("browsers", list(browsers))
         seen["requested"] = list(requested_browsers)
         seen["notes"] = list(scenario_notes)
+        seen["names"] = [s["name"] for s in scenarios]
+        seen["scenario_set"] = kw.get("scenario_set")
         return (plan or {}).get(full_ver) or {"errors": [], "install": None, "cells": {},
                                                "pass": False}
 
@@ -624,7 +630,11 @@ def _main(argv, plan=None, playwright=True, docker=True, usable=True):
     with tempfile.TemporaryDirectory() as td:
         mdir = Path(td) / "m"
         (mdir / "tests" / "e2e").mkdir(parents=True)
-        (mdir / "tests" / "e2e" / "broken.json").write_text("{bukan json")
+        if specs is None:
+            (mdir / "tests" / "e2e" / "broken.json").write_text("{bukan json")
+        else:
+            for fname, body in specs.items():
+                (mdir / "tests" / "e2e" / fname).write_text(json.dumps(body), encoding="utf-8")
         out = Path(td) / "out.json"
         cfg = Path(td) / "cfg.json"
         cfg.write_text(json.dumps({"psm_e2e_browsers": "firefox"}))
@@ -636,8 +646,11 @@ def _main(argv, plan=None, playwright=True, docker=True, usable=True):
             if plan is not None:
                 mod.run_one_version = fake_rov
             mod.fl.job_start = lambda *a, **k: True
-            with mock.patch.object(sys, "argv", full), contextlib.redirect_stderr(io.StringIO()):
+            err_buf = io.StringIO()
+            with mock.patch.object(sys, "argv", full), contextlib.redirect_stderr(err_buf):
                 rc = mod.main()
+            if specs is not None:
+                seen["stderr"] = err_buf.getvalue()
         finally:
             (mod.playwright_available, mod.fl.docker_available, mod.browser_available,
              mod.run_one_version, mod.fl.job_start) = saved
@@ -1612,6 +1625,384 @@ def test_cap7_worker_spawn():
     return ok
 
 
+# ---------------------------------------------------------------------------
+# CAP-4: prasyarat `requires`, urutan jalan Kahn, seleksi --scenarios, stempel scenario_set
+# ---------------------------------------------------------------------------
+_ABSENT = object()
+_BANKWIRE_E2E = Path(__file__).resolve().parents[5] / "modules" / "bankwire" / "tests" / "e2e"
+_BW_SEED_RUN = ["psm-universal-smoke", "bankwire-bo-activate-indonesia",
+                "bankwire-bo-allow-indonesia-payment", "bankwire-checkout-empty-banks-safe",
+                "bankwire-checkout-with-bank"]
+
+
+def _sp(name=None, requires=_ABSENT, expect=True):
+    """Spec minimal: goto FO (+ expect_no_fatal bila `expect`); `name`/`requires` hanya bila diberi."""
+    d = {}
+    if name is not None:
+        d["name"] = name
+    if requires is not _ABSENT:
+        d["requires"] = requires
+    d["steps"] = [{"action": "goto", "area": "fo", "path": "/"}]
+    if expect:
+        d["steps"].append({"action": "expect_no_fatal"})
+    return d
+
+
+def _disc(specs):
+    """discover_scenarios atas folder module temp (bukan repo git). `specs` = {file: dict|str}."""
+    with tempfile.TemporaryDirectory() as td:
+        e2e = Path(td) / "m" / "tests" / "e2e"
+        e2e.mkdir(parents=True)
+        for fname, body in specs.items():
+            if isinstance(body, bytes):
+                (e2e / fname).write_bytes(body)
+                continue
+            (e2e / fname).write_text(body if isinstance(body, str) else json.dumps(body),
+                                     encoding="utf-8")
+        return mod.discover_scenarios(Path(td) / "m")
+
+
+def _names(found):
+    return [s["name"] for s in found]
+
+
+def _bankwire_specs():
+    return {f.name: json.loads(f.read_text(encoding="utf-8"))
+            for f in sorted(_BANKWIRE_E2E.glob("*.json"))}
+
+
+def test_cap4_discover():
+    ok = True
+    print("\n[CAP-4: discover_scenarios — requires, urutan Kahn, catatan]")
+    # Reverse file order: a requires b -> b jalan sebelum a
+    found, notes = _disc({"a.json": _sp(requires=["b"]), "b.json": _sp()})
+    ok &= check("Reverse file order: b sebelum a, tanpa catatan",
+                _names(found) == ["b", "a"] and notes == [])
+    ok &= check("dict skenario membawa requires (None bila kunci absen, else daftar bersih)",
+                found[0]["requires"] is None and found[1]["requires"] == ["b"])
+    # Tanpa requires di mana pun = urutan nama file seperti dulu
+    found, _ = _disc({"z.json": _sp(), "m.json": _sp(), "b.json": _sp()})
+    ok &= check("tanpa requires: urutan nama file", _names(found) == ["b", "m", "z"])
+    # Run order 'No requires' row
+    found, notes = _disc({"a.json": _sp(requires=["c"]), "b.json": _sp(),
+                          "c.json": _sp(requires=[])})
+    ok &= check("run order a->c, b tanpa kunci, c []: b, c, a", _names(found) == ["b", "c", "a"]
+                and notes == [])
+    # Pembersihan: smoke no-op, duplikat diringkas (urutan deklarasi)
+    found, notes = _disc({"a.json": _sp(requires=["psm-universal-smoke", "c", "b", "c"]),
+                          "b.json": _sp(), "c.json": _sp()})
+    ok &= check("requires dibersihkan: smoke dibuang, duplikat diringkas, urutan deklarasi",
+                found[-1]["name"] == "a" and found[-1]["requires"] == ["c", "b"] and notes == [])
+
+    # Spec bukan UTF-8 (mis. UTF-16 ber-BOM) = gagal parse per-file, bukan crash discover
+    found, notes = _disc({"u.json": b"\xff\xfe{\x00}\x00", "b.json": _sp()})
+    ok &= check("file bukan UTF-8 -> dilewati dengan catatan gagal parse, sisanya jalan",
+                _names(found) == ["b"] and len(notes) == 1
+                and notes[0].startswith("u.json: gagal parse"))
+
+    # --- Invalid requires: tiap jenis, catatan per spec ---
+    found, notes = _disc({"a.json": _sp(requires="b"), "b.json": _sp(),
+                          "n.json": _sp(requires=None), "i.json": _sp(requires=["b", 3])})
+    ok &= check("requires bukan list / null / list ber-non-string -> dilewati (cek 2)",
+                _names(found) == ["b"]
+                and notes == ["a.json: requires bukan list string — dilewati",
+                              "i.json: requires bukan list string — dilewati",
+                              "n.json: requires bukan list string — dilewati"])
+    found, notes = _disc({"s.json": _sp(requires=["ghost1", "s", "ghost2", ""]), "t.json": _sp()})
+    ok &= check("satu spec: dua entri hilang + diri sendiri + '' -> SATU catatan cek (2) menyebut "
+                "semuanya (repr, urutan requires)",
+                _names(found) == ["t"] and notes == [
+                    "s.json: requires menyebut spec yang tak ada atau dirinya sendiri "
+                    "('ghost1', 's', 'ghost2', '') — dilewati"])
+    found, notes = _disc({"a.json": _sp(requires=["b"]), "b.json": _sp(requires=["a"]),
+                          "c.json": _sp()})
+    ok &= check("siklus dua spec: keduanya dilewati, catatan menyebut siklus (urut nama file)",
+                _names(found) == ["c"] and notes == [
+                    "a.json: bagian dari siklus requires (a.json, b.json) — dilewati",
+                    "b.json: bagian dari siklus requires (a.json, b.json) — dilewati"])
+    found, notes = _disc({"x.json": _sp(name="dup"), "y.json": _sp(name="dup"),
+                          "z.json": _sp(requires=["dup"])})
+    ok &= check("nama ganda: SATU catatan cek (1) menyebut semua file; dependennya cek (4)",
+                found == [] and notes == [
+                    "x.json, y.json: nama 'dup' dipakai lebih dari satu spec — dilewati",
+                    "z.json: prasyarat dilewati (dup) — dilewati"])
+    found, notes = _disc({"a.json": _sp(requires=["ghost"]), "b.json": _sp(requires=["a"]),
+                          "c.json": _sp(requires=["b"]), "d.json": _sp()})
+    ok &= check("dependen spec yang dilewati: dilewati transitif (cek 4), masing-masing satu catatan",
+                _names(found) == ["d"] and notes == [
+                    "a.json: requires menyebut spec yang tak ada atau dirinya sendiri ('ghost') "
+                    "— dilewati",
+                    "b.json: prasyarat dilewati (a) — dilewati",
+                    "c.json: prasyarat dilewati (b) — dilewati"])
+    # no-expect + requires tak sah: hanya catatan skip
+    found, notes = _disc({"h.json": _sp(requires=["ghost"], expect=False)})
+    ok &= check("spec tanpa expect_* ber-requires tak sah: HANYA catatan skip-nya",
+                found == [] and len(notes) == 1 and "requires menyebut" in notes[0])
+    found, notes = _disc({"h.json": _sp(expect=False), "a.json": _sp(requires=["h"])})
+    ok &= check("spec tanpa expect_* yang lolos: catatan expect_* tetap, di slot urutan file",
+                _names(found) == ["h", "a"] and len(notes) == 1
+                and notes[0].startswith("h.json: tak ada aksi expect_*"))
+    # anggota siklus yang juga mensyaratkan spec cek-(2) -> catatan siklus
+    found, notes = _disc({"a.json": _sp(requires=["b", "z"]), "b.json": _sp(requires=["a"]),
+                          "z.json": _sp(requires=["ghost"])})
+    ok &= check("anggota siklus yang juga mensyaratkan spec cek-(2): dapat catatan siklus",
+                found == [] and notes == [
+                    "z.json: requires menyebut spec yang tak ada atau dirinya sendiri ('ghost') "
+                    "— dilewati",
+                    "a.json: bagian dari siklus requires (a.json, b.json) — dilewati",
+                    "b.json: bagian dari siklus requires (a.json, b.json) — dilewati"])
+    # dua prasyarat dilewati: keduanya disebut, urutan requires
+    found, notes = _disc({"p.json": _sp(requires=["ghost"]), "q.json": "{rusak",
+                          "s.json": _sp(requires=["q", "p"])})
+    ok &= check("dua prasyarat dilewati: keduanya disebut dlm urutan requires",
+                found == [] and notes[-1] == "s.json: prasyarat dilewati (q, p) — dilewati")
+    # dua siklus berselang: a<->c, b<->d -> catatan urut file a, b, c, d
+    found, notes = _disc({"a.json": _sp(requires=["c"]), "b.json": _sp(requires=["d"]),
+                          "c.json": _sp(requires=["a"]), "d.json": _sp(requires=["b"])})
+    ok &= check("dua siklus berselang: catatan urut file a, b, c, d",
+                found == [] and [n.split(":")[0] for n in notes]
+                == ["a.json", "b.json", "c.json", "d.json"]
+                and "(a.json, c.json)" in notes[0] and "(b.json, d.json)" in notes[1])
+    # entri = stem spec lain yang name-nya beda -> cek (2)
+    found, notes = _disc({"foo.json": _sp(name="real"), "a.json": _sp(requires=["foo"])})
+    ok &= check("entri requires = stem spec lain ber-name beda -> catatan cek (2)",
+                _names(found) == ["real"] and notes == [
+                    "a.json: requires menyebut spec yang tak ada atau dirinya sendiri ('foo') "
+                    "— dilewati"])
+    # tabrakan cek (1): foo.json tanpa name vs bar.json name foo
+    found, notes = _disc({"foo.json": _sp(), "bar.json": _sp(name="foo")})
+    ok &= check("cek (1): stem foo.json vs bar.json ber-name foo bertabrakan",
+                found == [] and notes == [
+                    "bar.json, foo.json: nama 'foo' dipakai lebih dari satu spec — dilewati"])
+    # name tak sah (bukan string tak kosong) = stem
+    found, _ = _disc({"k.json": _sp(name=""), "l.json": {"name": 5, **_sp()}})
+    ok &= check("name kosong / bukan string -> nama efektif = stem", _names(found) == ["k", "l"])
+    # requires smoke, padahal file lain bernama psm-universal-smoke
+    found, notes = _disc({"a.json": _sp(requires=["psm-universal-smoke"]),
+                          "s.json": _sp(name="psm-universal-smoke")})
+    ok &= check("requires [smoke] sementara file lain bernama smoke: dependen bertahan, file itu "
+                "dapat catatan cek (1)",
+                _names(found) == ["a"] and found[0]["requires"] == [] and notes == [
+                    "s.json: nama 'psm-universal-smoke' dicadangkan untuk smoke universal "
+                    "— dilewati"])
+    # file JSON non-objek (list) disebut lewat stem -> cek (4), tak crash
+    found, notes = _disc({"lst.json": "[1, 2]", "a.json": _sp(requires=["lst"])})
+    ok &= check("file non-objek (list) disebut lewat stem: catatan cek (4), tak crash",
+                found == [] and notes[-1] == "a.json: prasyarat dilewati (lst) — dilewati"
+                and notes[0].startswith("lst.json: tak ada 'steps' list"))
+    # urutan grup catatan: per-file, (1), (2), (3), (4)
+    found, notes = _disc({"a1.json": _sp(requires=["c1", "c2"]), "c1.json": _sp(requires=["c2"]),
+                          "c2.json": _sp(requires=["c1"]), "d1.json": _sp(name="dup"),
+                          "d2.json": _sp(name="dup"), "e.json": _sp(requires=5),
+                          "z.json": "{rusak"})
+    ok &= check("urutan grup catatan: per-file, (1), (2), (3), (4)",
+                [n.split(":")[0] for n in notes]
+                == ["z.json", "d1.json, d2.json", "e.json", "c1.json", "c2.json", "a1.json"]
+                and notes[-1] == "a1.json: prasyarat dilewati (c1, c2) — dilewati")
+
+    # --- Bankwire real spec: salinan polos (bukan git) -> tanpa catatan, urutan hari ini ---
+    with tempfile.TemporaryDirectory() as td:
+        mdir = Path(td) / "bankwire"
+        import shutil as _sh
+        _sh.copytree(_BANKWIRE_E2E, mdir / "tests" / "e2e")
+        found, notes = mod.discover_scenarios(mdir)
+    ok &= check("bankwire asli: tanpa catatan, urutan sumber = urutan hari ini",
+                notes == [] and [s["source"] for s in found]
+                == ["admin-config-reachable.json", "bo-setup-country.json",
+                    "bo-setup-payment-country.json", "checkout-empty-banks.json",
+                    "checkout-with-bank.json"])
+    ok &= check("bankwire asli: requires sesuai kontrak",
+                {s["source"]: s["requires"] for s in found} == {
+                    "admin-config-reachable.json": [], "bo-setup-country.json": [],
+                    "bo-setup-payment-country.json": ["bankwire-bo-activate-indonesia"],
+                    "checkout-empty-banks.json": [],
+                    "checkout-with-bank.json": ["bankwire-bo-activate-indonesia",
+                                                "bankwire-bo-allow-indonesia-payment",
+                                                "bankwire-checkout-empty-banks-safe"]})
+    return ok
+
+
+def test_cap4_select():
+    ok = True
+    print("\n[CAP-4: select_scenarios — seed, prasyarat, fallback]")
+    found, _ = _disc({"a.json": _sp(requires=["c"]), "b.json": _sp(), "c.json": _sp(requires=[])})
+    sel, why = mod.select_scenarios(found, "b")
+    ok &= check("No requires: seed b (tanpa kunci) -> [b, c, a], tanpa fallback",
+                _names(sel) == ["b", "c", "a"] and why is None)
+    found2, _ = _disc({"a.json": _sp(requires=["c"]), "b.json": _sp(), "c.json": _sp()})
+    sel, why = mod.select_scenarios(found2, "a")
+    ok &= check("aturan kunci-absen hanya utk seed: seed a, c (tanpa kunci) tertarik -> [c, a]",
+                _names(sel) == ["c", "a"] and why is None)
+    # AC (b): X ber-requires -> X + requires transitif, disaring dari urutan jalan
+    fx, _ = _disc({"a-x.json": _sp(name="X", requires=["P"]), "p.json": _sp(name="P",
+                                                                             requires=["Q"]),
+                   "q.json": _sp(name="Q", requires=[]), "r.json": _sp(name="R", requires=[])})
+    sel, why = mod.select_scenarios(fx, "X")
+    ok &= check("AC (b): select = X + requires transitif, tiap prasyarat mendahului X",
+                _names(sel) == ["Q", "P", "X"] and why is None
+                and [s for s in fx if s["name"] in {"Q", "P", "X"}] == sel)
+    with _infra():
+        r = _rov(["chromium"], [mod.universal_smoke()] + sel, scenario_set="partial")
+    c = r["cells"]["chromium"]
+    ok &= check("AC (b): sel dicap partial, scenarios_run = smoke + daftar itu",
+                c["scenario_set"] == "partial"
+                and c["scenarios_run"] == ["psm-universal-smoke", "Q", "P", "X"])
+    # seed dgn spasi & duplikat & fragmen kosong
+    sel, why = mod.select_scenarios(fx, " R , ,R,")
+    ok &= check("seed di-strip, fragmen kosong dibuang, duplikat diringkas", _names(sel) == ["R"]
+                and why is None)
+    sel, why = mod.select_scenarios(fx, "psm-universal-smoke")
+    ok &= check("seed smoke saja -> ([], None)", sel == [] and why is None)
+    sel, why = mod.select_scenarios(fx, "psm-universal-smoke,ghost")
+    ok &= check("seed smoke,ghost -> fallback, alasan hanya 'ghost'",
+                sel == fx and why == "unknown: 'ghost'")
+    sel, why = mod.select_scenarios(fx, " , ")
+    ok &= check("seed kosong sesudah strip -> fallback empty seed", sel == fx and why == "empty seed")
+    sel, why = mod.select_scenarios(fx, "g1,X,g2")
+    ok &= check("fallback menyebut tiap fragmen tak cocok, urutan seed, repr",
+                why == "unknown: 'g1', 'g2'")
+    bw, _ = _disc(_bankwire_specs())
+    sel, why = mod.select_scenarios(bw, "bankwire-bo-activate-indonesia")
+    ok &= check("Leaf seed bankwire: hanya spec itu", _names(sel) == ["bankwire-bo-activate-indonesia"]
+                and why is None)
+    sel, why = mod.select_scenarios(bw, "bo-setup-country")
+    ok &= check("seed = stem bankwire (name beda) -> fallback unknown",
+                sel == bw and why == "unknown: 'bo-setup-country'")
+    return ok
+
+
+def test_cap4_main():
+    ok = True
+    print("\n[CAP-4: main --scenarios — seleksi, fallback, scenario_set, scenario_sources]")
+    plan = _write_cells({"9.1": {"chromium": "pass"}})
+    v = ["--versions", "9.1"]
+
+    def run(seed_argv, specs):
+        calls = []
+        with mock.patch.object(mod.fl, "progress", lambda *a: calls.append(a)):
+            rc, data, seen = _main(v + seed_argv, plan=plan, specs=specs)
+        sel_calls = [c for c in calls if len(c) > 1 and c[1] == "select-scenarios"]
+        return rc, data, seen, sel_calls
+
+    bw = _bankwire_specs()
+    rc, data, seen, sel = run(["--scenarios", "bankwire-checkout-with-bank"], bw)
+    ok &= check("Bankwire seed: scenarios_run persis (admin-config-reachable ditinggal), partial",
+                seen["names"] == _BW_SEED_RUN and seen["scenario_set"] == "partial" and sel == [])
+    ok &= check("scenario_sources run partial = smoke + sumber spec yang di-drive (urutan jalan)",
+                data["scenario_sources"] == ["builtin:psm-universal-smoke", "bo-setup-country.json",
+                                             "bo-setup-payment-country.json",
+                                             "checkout-empty-banks.json", "checkout-with-bank.json"])
+    rc, data, seen, sel = run(["--scenarios", "bankwire-bo-activate-indonesia"], bw)
+    ok &= check("Leaf seed: smoke + spec itu, partial",
+                seen["names"] == ["psm-universal-smoke", "bankwire-bo-activate-indonesia"]
+                and seen["scenario_set"] == "partial")
+    rc, data, seen, sel = run([], bw)
+    ok &= check("tanpa --scenarios: set penuh, full, tanpa log select-scenarios",
+                len(seen["names"]) == 6 and seen["scenario_set"] == "full" and sel == []
+                and "select-scenarios" not in seen["stderr"]
+                and len(data["scenario_sources"]) == 6)
+    nr = {"a.json": _sp(requires=["c"]), "b.json": _sp(), "c.json": _sp(requires=[])}
+    rc, data, seen, sel = run(["--scenarios", "b"], nr)
+    ok &= check("No requires (main): scenarios_run smoke, b, c, a = urutan run penuh, full",
+                seen["names"] == ["psm-universal-smoke", "b", "c", "a"]
+                and seen["scenario_set"] == "full" and sel == [])
+    rc, data, seen, sel = run(["--scenarios", "ghost"], nr)
+    ok &= check("Unknown seed: set penuh, full, SATU baris log kemajuan, alasan juga di stderr",
+                seen["names"] == ["psm-universal-smoke", "b", "c", "a"]
+                and seen["scenario_set"] == "full"
+                and sel == [("END", "select-scenarios", "fallback-full: unknown: 'ghost'")]
+                and seen["stderr"].count("fallback-full: unknown: 'ghost'") == 1)
+    ok &= check("alasan fallback tak pernah masuk scenario_notes",
+                seen["notes"] == [] and data["scenario_notes"] == [])
+    rc, data, seen, sel = run(["--scenarios=bo-setup-country"], bw)
+    ok &= check("seed = stem bankwire bo-setup-country: fallback unknown, full",
+                seen["scenario_set"] == "full" and len(seen["names"]) == 6
+                and len(sel) == 1 and "unknown: 'bo-setup-country'" in sel[0][2])
+    rc, data, seen, sel = run(["--scenarios=gh\nost"], nr)
+    ok &= check("fragmen ber-\\n: tepat satu panggilan select-scenarios, detail repr, tanpa \\n/\\r",
+                len(sel) == 1 and "'gh\\nost'" in sel[0][2]
+                and "\n" not in sel[0][2] and "\r" not in sel[0][2])
+    rc, data, seen, sel = run(["--scenarios=psm-universal-smoke,ghost"], nr)
+    ok &= check("seed smoke,ghost: fallback, alasan hanya 'ghost'",
+                seen["scenario_set"] == "full"
+                and sel == [("END", "select-scenarios", "fallback-full: unknown: 'ghost'")])
+    rc, data, seen, sel = run(["--scenarios="], nr)
+    ok &= check("--scenarios= (kosong): fallback empty seed, set penuh, full",
+                seen["scenario_set"] == "full" and len(seen["names"]) == 4
+                and sel == [("END", "select-scenarios", "fallback-full: empty seed")])
+    rc, data, seen, sel = run(["--scenarios", "psm-universal-smoke"], nr)
+    ok &= check("Smoke only seed (ada spec sah): smoke saja, partial",
+                seen["names"] == ["psm-universal-smoke"] and seen["scenario_set"] == "partial"
+                and sel == [] and data["scenario_sources"] == ["builtin:psm-universal-smoke"])
+    rc, data, seen, sel = run(["--scenarios", "psm-universal-smoke"], {})
+    ok &= check("Smoke only seed (tanpa spec sah): smoke saja, full",
+                seen["names"] == ["psm-universal-smoke"] and seen["scenario_set"] == "full")
+    return ok
+
+
+def test_cap4_stamping():
+    ok = True
+    print("\n[CAP-4: stempel scenario_set di tiap jenis sel _new_cell; not-run tetap null]")
+
+    def stamped(r):
+        return {e: c.get("scenario_set") for e, c in r["cells"].items()}
+
+    with _infra():
+        r = _rov(["chromium", "firefox"], scenario_set="partial")
+    ok &= check("di-drive (paralel): kedua sel partial",
+                stamped(r) == {"chromium": "partial", "firefox": "partial"})
+    with _infra():
+        r = _rov(["chromium"])
+    ok &= check("default (tanpa keyword): full", stamped(r) == {"chromium": "full"})
+
+    def _bad_install(*a, **k):
+        with mod.fl.phase("install"):
+            return {"ok": False}, None
+    with _infra(mod_over={"install_module": _bad_install}):
+        r = _rov(["chromium", "firefox"], scenario_set="partial")
+    ok &= check("install gagal: partial", set(stamped(r).values()) == {"partial"})
+
+    def _unhealthy(*a, **k):
+        with mod.fl.phase("wait-healthy"):
+            return False, "unhealthy"
+    with _infra(fl_over={"wait_healthy": _unhealthy}):
+        r = _rov(["chromium"], scenario_set="partial")
+    ok &= check("boot gagal: partial", stamped(r) == {"chromium": "partial"})
+    with _infra(mod_over={"drive_engine": _page_drive({}, {"firefox": "binary hilang"})}):
+        r = _rov(["chromium", "firefox"], scenario_set="partial", sequential_browsers=True)
+    ok &= check("launch error: partial", r["cells"]["firefox"]["launch_error"] == "binary hilang"
+                and stamped(r)["firefox"] == "partial")
+    scen = [mod.universal_smoke(), _FO_X, _BO_CFG]
+    with _infra(mod_over={"drive_engine": _scripted_drive({}),
+                          "run_parallel_workers": _emulated_workers({"firefox"})}), \
+            contextlib.redirect_stderr(io.StringIO()):
+        r = _rov(["chromium", "firefox"], scen, scenario_set="partial")
+    ok &= check("worker crash: partial", r["cells"]["firefox"]["reason"] == "crash"
+                and stamped(r)["firefox"] == "partial")
+    with _infra(fl_over={"_exec": _exec_stub({"reset-db"})},
+                mod_over={"drive_engine": _scripted_drive({})}), \
+            contextlib.redirect_stderr(io.StringIO()):
+        r = _rov(["chromium", "firefox"], scen, scenario_set="partial", sequential_browsers=True)
+    ok &= check("sequential-reset: partial", r["cells"]["firefox"]["reason"] == "sequential-reset"
+                and stamped(r)["firefox"] == "partial")
+    with _infra(fl_over={"_exec": _exec_stub({"reset-db"})},
+                mod_over={"drive_engine": _scripted_drive(
+                    {("chromium", "first"): {"fail": {("x", 1)}}})}), \
+            contextlib.redirect_stderr(io.StringIO()):
+        r = _rov(["chromium", "firefox"], scen, scenario_set="partial")
+    ok &= check("parallel-unconfirmed: partial",
+                r["cells"]["chromium"]["reason"] == "parallel-unconfirmed"
+                and stamped(r) == {"chromium": "partial", "firefox": "partial"})
+    with _infra(mod_over={"drive_engine": _scripted_drive(
+            {("chromium", "first"): {"fail": {("x", 1)}}})}), \
+            contextlib.redirect_stderr(io.StringIO()):
+        r = _rov(["chromium", "firefox"], scen, scenario_set="partial", sequential_browsers=True)
+    ok &= check("sel not-run tetap scenario_set null pada run partial",
+                r["cells"]["firefox"]["state"] == "not-run"
+                and stamped(r) == {"chromium": "partial", "firefox": None})
+    return ok
+
+
 def main():
     ok = True
 
@@ -2440,6 +2831,10 @@ def main():
     ok &= test_cap7_worker_dispatch()
     ok &= test_cap7_worker_main_inprocess()
     ok &= test_cap7_worker_spawn()
+    ok &= test_cap4_discover()
+    ok &= test_cap4_select()
+    ok &= test_cap4_main()
+    ok &= test_cap4_stamping()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1

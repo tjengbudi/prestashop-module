@@ -1,0 +1,56 @@
+[
+  {
+    "location": "Design Notes > Check universe + Field values ('psm-universal-smoke entries are removed ... cleaned list') vs Boundaries > Always bullet 1 ('psm-universal-smoke inside requires is a valid no-op')",
+    "issue": "Two rules can both apply and the spec does not order them. Take a file `x.json` whose effective name is `psm-universal-smoke`. Check (1) drops it. Another spec declares `\"requires\": [\"psm-universal-smoke\"]`. Under Field values the entry is removed as a no-op before the graph is built. Under Check universe it matches only the effective name of a file dropped by check (1), which gives the check-(4) 'prerequisite skipped' note and skips the dependent. The spec never says whether resolution runs on the raw list or on the cleaned list.",
+    "implementation_impact": "Depending on the order the implementer picks, a valid dependent either survives or is skipped, and the plan's `e2e_scenario_notes` differ. No test pins this case, so either choice passes.",
+    "suggestion": "State that `psm-universal-smoke` entries are removed before resolution, so they are always a no-op even when a file claims that name (that file still gets its check-(1) note). Add one discover_scenarios test for it."
+  },
+  {
+    "location": "Boundaries > Always bullet 1, check (1) ('a spec whose effective name ... equals another spec's name')",
+    "issue": "The left side is the effective name and the right side is 'another spec's name'. One reading compares only against the other spec's `name` field. Then `foo.json` (no `name`, effective `foo`) and `bar.json` (`\"name\": \"foo\"`) would be a duplicate only from one side. The contract says 'equals another spec's' (effective name), and the Notes rule ('one note per shared name listing its files') assumes the comparison is symmetric.",
+    "implementation_impact": "An implementer who compares against the raw `name` field misses stem-versus-name collisions. Two specs with the same effective name then both survive, and `requires`/seed resolution becomes ambiguous.",
+    "suggestion": "Reword to 'equals another surviving spec's effective name' and add a test with a stem-only file and a file whose `name` equals that stem."
+  },
+  {
+    "location": "Design Notes > Check universe ('a file that did not parse has its stem as effective name') + Field values",
+    "issue": "The spec defines the effective name of a dropped file only for files that did not parse. It does not cover a file that parsed but is not a JSON object (for example a top-level list or string, which today's code drops with the 'tak ada steps list' note), and the code cannot call `.get('name')` on it. It also does not say whether the Field values rule ('name present but not a non-empty string counts as absent') applies to dropped files when they are matched by a `requires` entry.",
+    "implementation_impact": "Whether a `requires` entry that names such a file gets the check-(2) note or the check-(4) note depends on the implementer's guess. A naive `data.get` on a list crashes discovery.",
+    "suggestion": "Add: 'any file whose content is not a JSON object, or whose `name` is not a non-empty string, has its file stem as effective name; the same rule applies to dropped and surviving files.'"
+  },
+  {
+    "location": "Code Map ('main (`--scenarios`, `scenario_set` stamping)') vs Design Notes > `scenario_set` stamping ('Every cell built from `_new_cell` ... carries `partial` or `full` from it')",
+    "issue": "The Code Map puts stamping in `main`, which suggests rewriting the cells `run_one_version` returns when their `scenario_set` is not null. Design Notes describe the value as produced where `_new_cell` builds the cell, which suggests a new parameter threaded through `run_one_version`, `_run_one_version_inner` and `_new_cell`. The spec names neither the plumbing nor the default. Existing tests call `_rov(...)` and `e2e._new_cell()` (test-ps-run-layer `_child_payload`) without any such argument and assert `full`.",
+    "implementation_impact": "The choice decides which harness can prove the AC (b) / `not-run`-stays-null cases. If stamping is post-hoc in `main`, a `_rov`-level test never sees `partial`. If it is inside `_new_cell`, the `_main` harness (which fakes `run_one_version`) never sees it. A wrong guess either breaks 'existing assertions are not modified' (if the new parameter has no `full` default) or produces tests that do not cover the real path.",
+    "suggestion": "Pick one: for example, add `run_one_version(..., scenario_set='full')` passed down to `_new_cell(scenario_set='full')`, with `main` passing the computed value. Say which harness each of the stamping tests uses."
+  },
+  {
+    "location": "Tasks > tests ('Exact values: the \"Bankwire seed\" row expects `scenarios_run` = [...]'; 'No `requires`' row expects `scenarios_run` = ['psm-universal-smoke','b','c','a']; 'Bankwire real-spec test: copy modules/bankwire/tests/e2e into a plain (non-git) temp module dir')",
+    "issue": "`scenarios_run` is a cell field. Producing it from a seed needs `main` (selection) and a real `run_one_version` (cell building) in one test. Neither existing test-ps-e2e-run.py harness does both. `_main` replaces `run_one_version` with `fake_rov` (cells come from the test's `plan`, not from the scenarios) and hard-codes a temp module that contains only `broken.json`. `_rov`/`_cap7` call `run_one_version` directly with a scenario list and bypass `main` and `select_scenarios`. The spec also does not say which suite hosts the bankwire real-spec test: the sentence follows the test-ps-run-layer 'Bad runner input' text.",
+    "implementation_impact": "The implementer must design a new harness: `_main` plus the `_infra` stubs, with a module dir parameter. The alternative is to assert `scenarios_run` as `[smoke] + select_scenarios(...)` names fed into `_rov`, which does not exercise the `main` wiring the rows describe. Two implementers will write different, unequally strong tests.",
+    "suggestion": "State the harness: for example, 'extend `_main` with a `module_dir` argument and run it with `_infra` stubs (no `fake_rov`), so `main` → `select_scenarios` → `run_one_version` → `_fill_cell` is exercised'. Name test-ps-e2e-run.py as the home of the bankwire real-spec and Bankwire-seed tests."
+  },
+  {
+    "location": "Acceptance Criteria (a) ('the fake child receives `--scenarios=X` and the appended record has `scenario_set: partial`')",
+    "issue": "ps-run-layer never stamps `scenario_set`. It copies the child's cell (`CELL_KEYS`). The test-ps-run-layer fake child (`_child_payload`) builds cells with `e2e._new_cell()`, which is always `full`. The `partial` half of AC (a) therefore holds only if the test makes its fake child emit `partial`, so it checks the fake and not the runner. Also, `E2EChild.arg(flag)` reads the token after the flag, so it cannot read a single `--scenarios=X` token.",
+    "implementation_impact": "The implementer must guess whether the fake child should compute `partial` from its argv (more realistic) or hard-code it. Either way the assertion adds no runner coverage beyond 'copies CELL_KEYS', and the helper needs a new accessor.",
+    "suggestion": "Reword AC (a): the runner passes exactly one `--scenarios=X` token and copies the child's `scenario_set` verbatim (the fake emits `partial` when it sees `--scenarios=`). Add or allow a helper that reads `--flag=value` tokens."
+  },
+  {
+    "location": "Tasks > docs ('after a failed-only `partial` pass the plan never derives `done`, `gate` or `failed-only` for that cell but a cold full run: `cold-version` ..., `cold-canary` ..., or a cold full `focus` on the canary')",
+    "issue": "The docs sentence presents the three cold full steps as the only outcomes. `derive_e2e_step` checks step 3 (`blocked-infra`) first, and run scope can turn any tier step into `blocked-by-scope`. A partial `pass` with non-empty `inconclusive` (for example a BO login failure) has infra cause `inconclusive-steps`. If the record before it in the same session and on the same fingerprint also has an infra cause (for example an earlier failed-only attempt that ended `no-slots`), the next step is `blocked-infra`, not a cold full run.",
+    "implementation_impact": "The orchestrator docs would promise a cold full run where the plan reports a blocked step. An operator or model that follows the docs literally misreads the plan.",
+    "suggestion": "Add 'unless a `blocked-*` step applies (`blocked-infra`, `blocked-by-scope`)' to the docs sentence, or limit it to 'among the tier steps'."
+  },
+  {
+    "location": "Code Map (run-phases.md '... the Fase 1 E2E command') vs Tasks > docs",
+    "issue": "The Code Map lists the Fase 1 E2E command block in run-phases.md (`ps-run-layer.py --layer e2e ... --cells <e2e_cells_arg> --tier <e2e_tier> --session <t> --config <cfg> -- --screenshot-dir ...`) as a place to change. The Tasks only say to rewrite the interim paragraph and to 'say that `e2e_scenarios: failed-only` adds `--scenarios-from-failed`'. They do not say whether the command block (and the matching SKILL.md Lapis 4 command) gets a conditional `[--scenarios-from-failed]` before `--`, or what interactive versus headless wording to use there.",
+    "implementation_impact": "The implementer may leave the copy-paste command unchanged, so the orchestrator never adds the flag, or put it after `--`. That placement sends it to the child as an unknown flag: the child exits 2 and the E2E loop ends for the session.",
+    "suggestion": "Spell out the edit: the Fase 1 command and the SKILL.md Lapis 4 command gain '`--scenarios-from-failed` (only when the plan's `e2e_scenarios` is `failed-only`, interactive only; always before `--`)'."
+  },
+  {
+    "location": "Boundaries > Always bullet 4 (RESERVED_PASSTHROUGH gains `--scenarios`, min prefix `--sce`) / Bad runner input row",
+    "issue": "The reserved check catches `--scenarios` and its prefixes only. If the orchestrator puts the new runner flag after `--` (`-- --scenarios-from-failed`), the head `--scenarios-from-failed` is not a prefix of `--scenarios`, so it is not reserved and passes through to the child. The child's argparse rejects it (exit 2). Under run-phases.md 'Hasil run', a child exit 2 ends the E2E loop for the whole session. The cell-contract.md reserved list does not cover this, and the spec says nothing about it.",
+    "implementation_impact": "One misplaced flag stops E2E convergence for the session, where a pre-spawn input error (exit 2, no output line, retry allowed) would have been the better outcome.",
+    "suggestion": "Either reject `--scenarios-from-failed` (and its prefixes) in passthrough as a pre-spawn input error and test it with the other 'Bad runner input' cases, or record the decision not to as deferred work."
+  }
+]

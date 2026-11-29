@@ -1,0 +1,11 @@
+{"round": 1, "critical_high": 16, "fixed": 15, "escalated": 1, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [{"id": "20261128-200647.r1-q1", "finding": "Spec tanpa key `requires`: prasyarat implisit (semua spec yang nama filenya lebih awal) hanya memengaruhi seleksi, bukan urutan. Akibatnya bisa jalan SESUDAH seed (a requires c, b tanpa key, seed b -> urutan b, c, a). Juga belum jelas: aturan 'tanpa key' berlaku hanya untuk seed, atau juga untuk prasyarat yang ikut ditarik. Ada di blok frozen (Always bullet 2) dan kontrak.", "options": ["Literal: hanya untuk seed, hanya seleksi; urutan b, c, a didokumentasikan + dites", "Edge implisit untuk tiap spec tanpa key, ikut urutan & deteksi siklus (ubah kontrak)"], "recommended": "Literal: hanya untuk seed, hanya seleksi; urutan b, c, a didokumentasikan + dites", "oscillation": false}],
+ "medium_low": [
+  {"location": "Code Map / ps-plan-layers", "issue": "adversarial-6: helper latest_full_record bersama plan & runner supaya tak drift (refactor opsional)"},
+  {"location": "Always bullet 3", "issue": "edge-case-9: failed set dibaca sebelum tunggu slot, bisa basi bila job lain menulis sel yang sama"},
+  {"location": "Always bullet 3 / runner flags", "issue": "edge-case-13, implementer-12(a,b): --scenarios-from-failed dengan --tier 1 tak dibatasi; allow_abbrev membuat `--scenarios` sebelum `--` menyalakan flag"},
+  {"location": "Boundaries", "issue": "implementer-7: kalimat kontrak 'dependent yang prasyaratnya gagal tetap jalan' tak diulang di spec (sudah di cell-contract.md yang otoritatif)"},
+  {"location": "Always bullet 4 (frozen)", "issue": "implementer-11: alasan '--scr…' keliru; token yang dijaga sebenarnya `--sc`; aturan --sce sendiri jelas"},
+  {"location": "Always bullet 3 (frozen)", "issue": "implementer-17: alasan fallback runner hanya ke stderr, tak ke progress log versi"},
+  {"location": "modules/bankwire/tests/e2e descriptions", "issue": "implementer-20: deskripsi spec bankwire masih menyebut urutan nama file; opsional diperbarui menyebut requires"}
+ ]}

@@ -1,0 +1,80 @@
+[
+ {
+  "location": "Tasks & Acceptance > Execution, docs task (run-phases.md interim rewrite: 'after a failed-only partial pass the plan derives cold-version (focus cell not the canary) or cold-canary before tier 1')",
+  "issue": "The statement is not true for every reachable history. In ps-plan-layers.derive_e2e_step, cold-canary needs `not any(failing[c] for c != canary)`. When V is the canary version, the step-2 cold-version run drives all of V's browsers in one boot. If the canary cell and (V, firefox) both fail in that run, _focus_cell breaks the tie by psm_e2e_browsers order and picks the canary. After a failed-only partial pass on the canary, (V, firefox) is still failing, so cold-canary is blocked. focus == canary rules out cold-version. The plan therefore derives `focus` with `e2e_scenarios: full`, because has_recorded_failure now sees the partial pass as the newest conclusive record.",
+  "implementation_impact": "The orchestrator docs would promise a step the plan does not emit. An operator or model that follows run-phases.md would read the plan's `focus`/full output as a contradiction, or would 'correct' it by judgment. That breaks the 'Run E2E = persis plan' rule the same paragraph sets out.",
+  "suggestion": "Reword it as: after a failed-only partial pass the plan never returns `done` or `failed-only` for that cell. It derives a cold full run: `cold-version` (focus not the canary), `cold-canary`, or a cold full `focus` run when another cell is still failing. Add that third case to the AC (c) test as a second fixture."
+ },
+ {
+  "location": "Tasks & Acceptance > Acceptance Criteria (c) and I/O matrix row 'Invalid requires' ('the plan's e2e_scenario_notes shows it') vs Execution test task and Code Map",
+  "issue": "AC (c) requires a new test in test-ps-plan-layers.py. The matrix row requires proof that the plan's e2e_scenario_notes shows the new skip notes, and the test task says to cover every matrix row. But the Execution test task lists only test-ps-e2e-run.py and test-ps-run-layer.py, and the Code Map marks ps-plan-layers.py as 'reuse only'. No task owns the plan-side tests.",
+  "implementation_impact": "An implementer who works through the task checklist can tick every box and still skip the AC (c) plan test and the notes-propagation test, and the review loop has no task-level item to hold them to. AC (c) is the only check that partial evidence cannot short-circuit the gate.",
+  "suggestion": "Add `scripts/tests/test-ps-plan-layers.py` to the Execution test task. Name the two cases: AC (c), the partial pass after the cold full fail with canary and non-canary focus, and `e2e_scenario_notes` carrying one note for each of checks (1)-(4)."
+ },
+ {
+  "location": "Design Notes > `scenario_set` stamping ('Every cell whose `scenario_set` is not null (boot or install failure, launch error and `not-run` cells included)')",
+  "issue": "The sentence contradicts itself. Today ps-e2e-run._not_run_cell builds a not-run cell with `dict.fromkeys(_new_cell())`, so its `scenario_set` is null by design, and its docstring says so. Counting not-run cells among the cells 'whose scenario_set is not null' means one of two things. Either not-run cells must now be stamped `partial`/`full`, which changes CAP-3's record shape. Or the parenthetical is wrong.",
+  "implementation_impact": "Two implementers would build different records. One stamps not-run cells, which changes CAP-3 behavior and possibly breaks existing not-run tests that the AC says must 'pass unchanged'. The other leaves them null. A test written from the spec text fails against one of the two.",
+  "suggestion": "Drop 'and `not-run` cells' from the parenthetical and state that not-run cells (sequential fallback, fail-fast) keep `scenario_set: null` as today. Or, if stamping is intended, say so explicitly and list the CAP-3 test updates."
+ },
+ {
+  "location": "Boundaries > Always bullet 1 (checks (1)-(4)) and Design Notes > Notes ('one note per skipped spec')",
+  "issue": "Today discover_scenarios emits a per-file note for a spec with no expect_* action ('tetap dijalankan', meaning it still runs) and keeps the spec. Under the Check universe rule that spec takes part in checks (1)-(4). If one of them then skips it (duplicate name, bad requires, cycle, skipped prerequisite), the note list holds two notes for the same file, 'still runs' and 'dilewati' (skipped), which contradict each other. 'One note per skipped spec' does not say whether the no-expect note is kept or dropped.",
+  "implementation_impact": "The notes reach the plan's e2e_scenario_notes and are compared order-sensitively (_notes_equal) for not-gradeable / scenario-notes. An ambiguous rule gives implementation-dependent note lists and a misleading message to the spec author.",
+  "suggestion": "Say it outright: the no-expect note of a spec that a later check skips is dropped, so the skip note is its only note. Or say it is kept and reworded. Add a test case with a no-expect spec that also has an invalid `requires`."
+ },
+ {
+  "location": "Tasks & Acceptance > Acceptance Criteria (b) ('`select_scenarios` returns exactly X's prerequisites then X in run order')",
+  "issue": "'Prerequisites then X' holds only when X declares `requires`. For an X without the key, the documented and tested rule (No-`requires` matrix row: seed b gives b, c, a) lets pulled-in specs run after X. AC (b) does not say which kind of X its fixture uses, so as written it states an order the spec itself contradicts elsewhere.",
+  "implementation_impact": "A test author who takes the AC literally may assert that every selected spec precedes X. That fails for an absent-key X, or it pushes the implementer to reorder the selection, which the agreed contract forbids.",
+  "suggestion": "Reword to: 'returns exactly X plus its prerequisites, filtered from the discover_scenarios run order (for an X that declares `requires`, every prerequisite precedes X)'. Pin the AC fixture to an X with a declared `requires`."
+ },
+ {
+  "location": "Tasks & Acceptance > Execution, docs task (Visual review: 'only appended driven cells whose newest record has `scenario_set: full` are reviewed')",
+  "issue": "The new rule keys only on `scenario_set`. tier-matrix.md > Visual review limits review to cold full-scenario runs and 'never of warm' runs. CAP-5 is the next slice and produces warm full runs (e2e_warm true with e2e_scenarios full). Docs written now would tell the orchestrator to review them. The rule also adds a second field read from the history line, while run-phases.md says results are never read from history, with one exception: `screenshots` of the newest line.",
+  "implementation_impact": "The CAP-5 implementer inherits a doc rule that silently breaks tier-matrix. The 'single legitimate history read' exception in run-phases.md and SKILL.md becomes inaccurate unless someone widens it.",
+  "suggestion": "Write the condition as `boot: cold` and `scenario_set: full` on the newest record. Widen the documented history-read exception to 'the newest line's `screenshots`, `boot` and `scenario_set`' in both SKILL.md and run-phases.md."
+ },
+ {
+  "location": "Code Map / docs task (SKILL.md, run-phases.md, e2e-quickstart.md)",
+  "issue": "None of the psm-validate docs mention `partial` today, and the spec adds no explanation. After a failed-only run the operator sees plan reason `partial` for the focus cell, `scenario_set: partial` in history and aggregate `e2e_cells`, and `ready=false` even when every driven scenario passed. Nothing explains that partial evidence is convergence-only and that a cold full run is still required.",
+  "implementation_impact": "The model or operator may read a green partial pass as 'fixed' and try to promote, or may treat the plan's next cold run as a regression loop. The terms section (run-phases.md > Istilah E2E) has no entry for the new reason.",
+  "suggestion": "Add one line to the run-phases.md E2E terms (and a pointer in SKILL.md Lapis 4). Plan reason `partial` / `scenario_set: partial` means a failed-only run; it is convergence evidence only, never gate-grade, and is always followed by a cold full run of that cell."
+ },
+ {
+  "location": "Verification / Tasks (bankwire `requires` fixture)",
+  "issue": "The whole safety argument of a subset run rests on the declared `requires` being sufficient. Nothing checks that against a real PrestaShop. The unit tests check only that selection follows the declarations. The live suite (test-cap7-live.py) runs only full runs. Whether smoke + bo-activate + bo-allow + checkout-empty-banks + checkout-with-bank, without admin-config-reachable, actually passes on a clean container is never exercised.",
+  "implementation_impact": "A missing implicit dependency, such as BO session state or a configuration side effect of a skipped spec, would surface only in a real fix loop. It would show up as a spurious partial failure that keeps the loop in failed-only mode, or the reverse. The bankwire fixture is the reference example that other module authors copy.",
+  "suggestion": "Add an optional live case that skips like the others without Docker, browsers or images. On the plain temp bankwire copy without the fault, run `ps-e2e-run.py --scenarios bankwire-checkout-with-bank` on the newest default tag and assert `state: pass`, `scenario_set: partial` and the expected `scenarios_run`. List it in Verification."
+ },
+ {
+  "location": "Design Notes > Fallback reporting (`fl.progress(\"END\", \"select-scenarios\", \"fallback-full: <reason>\")`)",
+  "issue": "The line is an END with no matching START, and its detail does not follow the `<outcome> <N>s` shape that every other END carries (wait_phase.end, phase END). run-phases.md describes END as closing a phase. Existing tests and readers pair START/END and parse the detail prefix, for example `d.startswith(\"wait-slots …\")`. In a ps-run-layer child the orphan END lands between `END wait-slots ok` and the child's first START.",
+  "implementation_impact": "A log reader or a future phase-pairing check (CAP-6 style) may report an unclosed or unopened phase, or misparse the outcome. 'Token grammar unchanged' holds only nominally.",
+  "suggestion": "Emit a well-formed zero-length phase, `START select-scenarios` followed by `END select-scenarios fallback-full 0s` with the reason after it, or open and close it with fl.phase. State in run-phases.md that this phase appears only on a fallback."
+ },
+ {
+  "location": "Design Notes > Selection (`select_scenarios(authored, seed)`; 'Seed parsing: split on `,`, strip each fragment, drop empty fragments, dedupe')",
+  "issue": "The spec does not say whether `seed` is the raw `--scenarios` string, with parsing inside select_scenarios, or an already parsed list, with parsing in main. The tests then call `select_scenarios(..., seed b)` and expect '(authored, reason)' for an empty seed. It also does not separate `--scenarios` absent (no selection, no log line) from `--scenarios=` present but empty (fallback with a log line).",
+  "implementation_impact": "Tests written against one signature fail against the other. The empty-string case decides whether a progress line is written, and the fallback line is an observable output.",
+  "suggestion": "Fix the signature as `select_scenarios(authored, seed: str)`, with parsing inside it, and say that main calls it only when `--scenarios` is present (`args.scenarios is not None`), so `--scenarios=` is the empty-seed fallback. Add the empty-string case to the test list."
+ },
+ {
+  "location": "Design Notes > Check universe ('A `requires` entry resolves to the surviving spec with that effective name … If it matches no file at all, it gets the check-(2) \"names a missing spec\" note')",
+  "issue": "Entries resolve only by effective name, but authors naturally write file stems. The bankwire specs show this: file bo-setup-country.json has name bankwire-bo-activate-indonesia. 'Matches no file at all' is ambiguous: an entry equal to a stem of a spec that has a different `name` can be read as matching a file. The spec does not say which note it gets or whether the note hints at the right name.",
+  "implementation_impact": "The most likely authoring mistake gets either an ambiguous classification or a note that does not tell the author what to write, so every dependent of the spec is skipped with no clear fix.",
+  "suggestion": "State that resolution is by effective name only, and that an entry equal to the stem of a surviving spec whose `name` differs gets the check-(2) note with a hint, e.g. `requires 'bo-setup-country' tidak dikenal — maksudnya 'bankwire-bo-activate-indonesia' (name bo-setup-country.json)?`. Test it."
+ },
+ {
+  "location": "Design Notes > Notes ('one note per skipped spec, except check (1) … each group in file-name order (check (3) by its first file)') and Cycles ('Every member of a component … gets a cycle note naming the component's files')",
+  "issue": "Check (3) produces one note per cycle member, so a component of k specs yields k notes. 'Check (3) by its first file' can be read as sorting components by their first file, which leaves the order of a component's k member notes open. It can also be read as sorting all check-(3) notes by the skipped spec's file. With two interleaved components (a↔c, b↔d) the two readings give different lists.",
+  "implementation_impact": "The note list is compared order-sensitively (_notes_equal), and tests assert exact lists. Two faithful implementations can disagree, and an exact-list test then fails on one of them.",
+  "suggestion": "Pick one: 'check-(3) notes sorted by the skipped spec's file name' (simplest, matches the other groups), or 'components by first file, members by file within each'. Add the interleaved two-cycle fixture to the tests."
+ },
+ {
+  "location": "Boundaries > Always bullet 2 / ps-e2e-run.py `main` (result field `scenario_sources`)",
+  "issue": "The child result still sets `scenario_sources` to the smoke plus every authored spec's source. For a partial run this claims sources that were never driven, while `scenarios_run` in each cell lists only the selection. The spec does not say whether `scenario_sources` follows the selection, stays as the full discovery list, or now reflects run order rather than file order.",
+  "implementation_impact": "Anyone reading the raw child JSON, or a future aggregate change, sees two contradictory coverage claims for one run. The field's ordering also silently changes from file order to Kahn order.",
+  "suggestion": "Define it: `scenario_sources` = sources of the driven list (smoke + selection) in run order, or keep it as all valid specs in run order and document that, and assert it in the partial-run test."
+ }
+]

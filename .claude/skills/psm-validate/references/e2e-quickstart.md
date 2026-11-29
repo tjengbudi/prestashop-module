@@ -98,7 +98,7 @@ plan). Static dibaca dari `<module>-static.json` (atau `--static`); agregat tanp
 
 ### Format spec skenario (`<module>/tests/e2e/*.json`)
 
-Satu file = satu skenario `{ "name", "steps":[...] }`. Aksi yang didukung:
+Satu file = satu skenario `{ "name", "requires", "steps":[...] }` (`requires` opsional). Aksi yang didukung:
 
 | action | field | arti |
 |---|---|---|
@@ -123,7 +123,32 @@ tombolnya ada, bukan hasilnya benar. Spec tanpa satu pun `expect_*` tetap dijala
 sama dengan module yang tak punya spec sama sekali (`e2e_smoke_only`), dan pra-pass
 `ps-plan-layers.py` menandainya sebelum container boot. Assertion yang hasilnya tak konklusif
 (mis. area `bo` saat login admin gagal) juga tak dihitung.
-Spec tak valid (JSON rusak / tanpa `steps` / aksi tak dikenal) dilewati dengan catatan, bukan crash.
+Spec tak valid (JSON rusak / tanpa `steps` / aksi tak dikenal; nama efektif ganda atau =
+`psm-universal-smoke` yang dicadangkan; `requires` tak sah; anggota siklus `requires`; prasyaratnya
+dilewati) dilewati dengan catatan, bukan crash.
+
+**Prasyarat `requires`.** List nama skenario (nama efektif: `name`, atau stem file bila `name`
+absen) yang menyiapkan state yang dibutuhkan spec ini. Contoh bankwire `checkout-with-bank.json`
+(name `bankwire-checkout-with-bank`):
+
+```json
+"requires": ["bankwire-bo-activate-indonesia", "bankwire-bo-allow-indonesia-payment",
+             "bankwire-checkout-empty-banks-safe"]
+```
+
+- **Urutan jalan**: smoke universal dulu, lalu urut topologis atas `requires` yang selalu mengambil
+  spec siap dgn nama file terkecil — prasyarat jalan sebelum dependennya walau nama filenya
+  sesudahnya; nama file hanya pemutus seri. `requires` hanya mengubah seleksi & urutan: dependen
+  yang prasyaratnya gagal tetap jalan dan dinilai seperti biasa.
+- **Rerun failed-only** (`ps-run-layer.py --scenarios-from-failed`): di-drive skenario gagal +
+  `requires` transitifnya + smoke. Skenario gagal **tanpa** kunci `requires` juga menarik setiap
+  spec sah yang nama filenya lebih kecil (beserta prasyaratnya) — aman tapi lebar; `"requires": []`
+  = tak butuh apa pun. Aturan kunci-absen itu hanya untuk skenario gagal itu sendiri (prasyarat yang
+  tertarik hanya menyumbang `requires` deklarasinya) dan tak mengubah urutan jalan.
+- **Tak sah** (spec dilewati dgn catatan): bukan list string, menyebut spec yang tak ada atau
+  dirinya sendiri, siklus (semua anggotanya), atau prasyaratnya dilewati. `psm-universal-smoke` di
+  `requires` sah dan no-op (smoke selalu jalan pertama).
+
 Rujukan otoritatif: `uv run scripts/ps-e2e-run.py --help`.
 
 ### Pola BO lintas-versi (tanpa ini, skenario configure gagal di 1.7/8)
@@ -217,10 +242,12 @@ agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
   menjalankan skenario yang sama atas DB yang sama (skenario FO-only bahkan serentak), jadi
   skenario yang membuat data tetap bisa menghasilkan duplikat. Beri nama data ber-placeholder
   `{browser}` supaya unik per-engine, atau assertion yang toleran duplikat.
-- **Jangan percaya `overall pass` saja.** Cek: (1) `scenario_sources` memuat semua skenario
-  yang diharapkan — tanpa spec authored, `e2e_smoke_only` true & `ready` jatuh (hanya terbukti
-  "shop tak rusak"); (2) `scenario_notes` kosong (isi = spec dilewati: aksi tak dikenal/JSON
-  rusak — `ps-plan-layers.py` menandainya sebelum container boot); (3) pisahkan `findings`
+- **Jangan percaya `overall pass` saja.** Cek: (1) run penuh: `scenario_sources` memuat semua
+  skenario yang diharapkan — tanpa spec authored, `e2e_smoke_only` true & `ready` jatuh (hanya
+  terbukti "shop tak rusak"); run `--scenarios` hanya mendaftar spec yang di-drive; (2)
+  `scenario_notes` kosong (isi = spec dilewati: aksi tak dikenal/JSON rusak, nama ganda atau
+  dicadangkan (`psm-universal-smoke`), `requires` tak sah, siklus `requires`, prasyarat dilewati —
+  `ps-plan-layers.py` menandainya sebelum container boot); (3) pisahkan `findings`
   konklusif vs `inconclusive` (login BO gagal → langkah BO inconclusive, bukan lolos).
 - **Config keys.** `psm_e2e_enabled` (false → lewati Lapis 4) & `psm_e2e_browsers` di section
   `psm` `{project-root}/_bmad/config.yaml`; default kanonik dari resolver. Base URL memakai

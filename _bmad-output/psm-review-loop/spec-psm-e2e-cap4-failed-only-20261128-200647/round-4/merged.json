@@ -1,0 +1,173 @@
+{
+ "run_id": "20261128-200647",
+ "round": 4,
+ "complete": true,
+ "lenses": {
+  "adversarial": {
+   "reported": 8,
+   "valid": true,
+   "count": 8
+  },
+  "edge-case": {
+   "reported": 2,
+   "valid": true,
+   "count": 2
+  },
+  "implementer": {
+   "reported": 8,
+   "valid": true,
+   "count": 8
+  }
+ },
+ "invalid": [],
+ "missing": [],
+ "unexpected": [],
+ "findings": [
+  {
+   "id": "adversarial-1",
+   "lens": "adversarial",
+   "location": "Design Notes > Notes ('Order: deleted-spec notes, today's per-file notes in file order, then the notes of checks (1), (2), (3), (4)') + 'Today's \"tak ada aksi expect_*\" note is kept only for a spec that survives checks (1)-(4)'",
+   "issue": "The order rule does not place the 'tak ada aksi expect_* … (tetap dijalankan)' note. Today discover_scenarios emits it inline during the per-file loop, interleaved in file order with parse, steps and unknown-action notes. Under the new rule it can only be decided after checks (1)-(4), so it is no longer a plain per-file note. The spec does not say whether it stays in the per-file group at its file position, or goes after the check-(4) notes, or into a group of its own.",
+   "implementation_impact": "Two valid implementations emit the same notes in different orders. scenario_notes is compared as an ordered list (ps-plan-layers _notes_equal, used for `not-gradeable` and `scenario-notes`), and the plan pre-pass e2e_scenario_notes is shown verbatim. The order chosen also decides which exact-list assertions the new tests can make (for example the no-expect spec with an invalid `requires`, and the bankwire 'no notes' test).",
+   "suggestion": "State the position explicitly, e.g. 'the no-expect note of a surviving spec stays in the per-file group at its file position (computed after checks (1)-(4))', and add one test with a parse failure, a no-expect survivor and a check-(2) skip that asserts the full ordered notes list."
+  },
+  {
+   "id": "adversarial-2",
+   "lens": "adversarial",
+   "location": "Boundaries > Always bullet 1 ('discover_scenarios stays the single owner of spec validity'); Design Notes > Check universe ('a file that could not be read or parsed … has its stem')",
+   "issue": "Today discover_scenarios catches only (OSError, json.JSONDecodeError) around f.read_text(encoding='utf-8') and json.loads. A spec file that is not valid UTF-8 raises UnicodeDecodeError, which is neither of those, so discover_scenarios crashes. The plan pre-pass (ps-plan-layers calls e2e.discover_scenarios) crashes with it. The spec rewrites this function and says an unreadable file is skipped with its stem as effective name, but it neither names this case nor requires a test for it. A rewrite that keeps today's except clause keeps the crash.",
+   "implementation_impact": "One mis-encoded *.json in tests/e2e (for example saved as Latin-1 or UTF-16 by an editor) gives a traceback, not a note, in both the plan and the child. That breaks the 'skipped with a note, never a crash' promise this slice extends to the new checks. Check (1) and requires resolution also never see the file's stem.",
+   "suggestion": "Add UnicodeDecodeError (or ValueError) to the per-file parse failure in Design Notes > Check universe, with the 'gagal parse' note and stem as effective name, and add one test case: a file with invalid UTF-8 bytes that another spec names by stem in `requires` (check-(4) note, no crash)."
+  },
+  {
+   "id": "adversarial-3",
+   "lens": "adversarial",
+   "location": "Design Notes > Fallback reporting ('`<reason>` is `empty seed`, or `unknown: <frag>, <frag>` naming every unmatched fragment')",
+   "issue": "A fragment can be unmatched for two different reasons: no file has that effective name, or a file has it but discover_scenarios skipped it (duplicate name, invalid requires, cycle, skipped prerequisite, or a per-file failure). The second case is the likely one in a fix loop: the failed spec is edited, picks up an invalid `requires`, and its name from the latest full record no longer matches a valid spec. Both cases are labelled `unknown:`.",
+   "implementation_impact": "The progress log and stderr tell the operator the name is unknown, which points to a typo or a rename. The real cause is a skip note somewhere else (e2e_scenario_notes). The failed-only rerun silently turns into a full run, and the log points the wrong way.",
+   "suggestion": "Split the reason: `skipped: <frag>` for a fragment that matches a dropped or skipped file's effective name, and `unknown: <frag>` otherwise. If both occur, write both parts in one line in seed order. Add a test where the seed names a cycle member. Keep the `bo-setup-country` stem case as `unknown`."
+  },
+  {
+   "id": "adversarial-4",
+   "lens": "adversarial",
+   "location": "Tasks > tests ('`main`-level rows … use `_main` extended with an optional `specs` argument …'); Design Notes > Fallback reporting ('the same reason once on stderr', 'exactly one progress line')",
+   "issue": "test-ps-e2e-run.py `_main` runs mod.main() under contextlib.redirect_stderr(io.StringIO()), throws that buffer away, and returns only (rc, data, seen). It does not save or restore fl._PROGRESS, unlike the other in-process main harnesses in the same file (around lines 825-880 and 966-975). The spec extends `_main` only with `specs`. With that harness the stderr half of fallback reporting cannot be asserted. The 'exactly one progress line' case also needs `--progress-file` in argv, and then fl.progress_init leaves _PROGRESS pointing at the deleted temp dir for later tests. progress_to recreates parent directories, so a later test's progress write can leave stray directories in /tmp.",
+   "implementation_impact": "The 'once on stderr' and 'never into scenario_notes/errors' rules can ship untested even though the Tasks say every Design Notes rule is covered. Or the implementer works around the harness ad hoc, and test isolation leaks across tests.",
+   "suggestion": "Extend `_main` to return the captured stderr text, accept an optional progress-file path, and save and restore fl._PROGRESS as the other harnesses do. Then assert: exactly one 'fallback-full:' stderr line, exactly one progress line, and the reason absent from scenario_notes and errors in the output JSON."
+  },
+  {
+   "id": "adversarial-5",
+   "lens": "adversarial",
+   "location": "Tasks > docs ('Rewrite the whole run-phases.md interim paragraph (\"Interim sampai CAP-4/5 …\") … keep \"`e2e_warm` ignored until CAP-5, every run cold\", drop \"`failed-only` diabaikan\" and its consequence')",
+   "issue": "That paragraph also carries live CAP-7 content that has nothing to do with the CAP-4/5 interim: 'satu boot per versi — browser paralel bila versi diadmisi biaya n, berurutan dengan reset ke snapshot di antara engine bila biaya 1 (Slot sedaemon, di bawah)'. The keep list names only the cold-boot statement. An implementer who follows 'rewrite the whole paragraph' with the listed keep and drop items can drop the parallel/sequential explanation, and the run-phases reader then loses the only statement of the boot shape in 'Run E2E = persis plan'.",
+   "implementation_impact": "Docs regress on CAP-7 behaviour (one boot per version, parallel for cost n, sequential with reset for cost 1) while editing for CAP-4. No test guards that prose.",
+   "suggestion": "Add to the keep list: 'one boot per version — parallel browsers at cost n, sequential with snapshot reset at cost 1 (Slot sedaemon)'. Or narrow the instruction to rewriting only the clauses that mention CAP-4/5 and failed-only."
+  },
+  {
+   "id": "adversarial-6",
+   "lens": "adversarial",
+   "location": "Tasks > docs ('drop \"`failed-only` diabaikan\" and its consequence (\"pass dingin penuh di loop perbaikan sudah membersihkan sel gagal: `cold-version` terlewati\")')",
+   "issue": "The consequence sentence is still true for every fix-loop run that is cold full. That covers `focus` steps where the plan emits `e2e_scenarios: full` (no recorded failure, diverges, empty failed set), and `--scenarios-from-failed` calls that fall back to full. A cold full pass there makes the focus cell's newest cold full record a pass, so it is no longer failing, and `cold-version` is skipped as before. Only the failed-only `partial` path changes. Dropping the sentence outright removes accurate guidance. It also implies `cold-version` now always follows a fix, which contradicts the plan whenever the fix-loop run was full.",
+   "implementation_impact": "An orchestrator or reviewer reading the new docs expects a `cold-version` step after every fixed focus cell, and sees the plan skip it after a full-scenario pass. That looks like a plan bug, or the reviewer misjudges whether the other browsers were re-proven.",
+   "suggestion": "Qualify the sentence instead of dropping it: 'a cold full pass in the fix loop (e2e_scenarios full, or a failed-only call that fell back to full) still clears the failing cell: cold-version is skipped and the version's other browsers are re-proven in tier 1; only a `partial` pass is followed by cold-version / cold-canary / cold full focus'."
+  },
+  {
+   "id": "adversarial-7",
+   "lens": "adversarial",
+   "location": "Boundaries > Always bullet 3 (runner passes `pl.failed_set` sorted as `--scenarios`); Design Notes > Selection ('The runner passes the value as one argv token, `--scenarios=<joined>`'); Design Notes > Fallback reporting (repr() so control characters never split a line)",
+   "issue": "The spec handles newlines and control characters in failed-spec names for log lines, but not for argv. A spec `name` may legally contain U+0000 (JSON \"\\u0000\"). It then appears in findings[].scenario and in pl.failed_set. The runner joins it into one argv token, and subprocess raises ValueError ('embedded null byte') before the child starts. ps-run-layer treats that as a runner failure, so the cell gets a `crash` record with null scenario_set. The latest full record is unchanged, so the plan emits failed-only again and the same crash repeats until blocked-infra.",
+   "implementation_impact": "One odd spec name turns every failed-only iteration into an infra crash instead of the documented fallback to a full run. The cause shows only as a Python ValueError in stderr.",
+   "suggestion": "Make the runner drop failed-set names that cannot be an argv token (containing NUL) and, if any are dropped, fall back to a full run with one stderr reason (repr of the name), like the other runner fallbacks. Add a runner test with a name containing NUL: no `--scenarios` token, stderr reason, no crash record."
+  },
+  {
+   "id": "adversarial-8",
+   "lens": "adversarial",
+   "location": "Tasks > tests ('Bad runner input' / single-cell rule) and Boundaries > Always bullet 3 ('layer `e2e` only, never with `--merge-only`')",
+   "issue": "ps-run-layer's main checks e2e-only flags by listing them explicitly: the non-e2e branch rejects `--cells`, `--session`, `--slots`, `--tier`, and the `--merge-only --layer e2e` branch builds a `given` list from `--cells`, `--versions`, `--session`, `--tier`. The spec requires that `--scenarios-from-failed` with another layer or with `--merge-only` exits 2, but the Code Map names only 'main flag check' and the test list covers only the cell-count cases ('0 cells' already rejected, '2 cells'). Nothing pins the other-layer and `--merge-only` rejections, although the frozen 'Bad runner input' row lists both.",
+   "implementation_impact": "If `--scenarios-from-failed` is not added to both explicit lists, `--layer flashlight --scenarios-from-failed` and `--merge-only --layer e2e --scenarios-from-failed` are silently accepted (flag ignored, exit 0 or a merge). That contradicts the frozen matrix row, and no planned test would catch it.",
+   "suggestion": "Name both places in the Code Map (the non-e2e flag loop and the `--merge-only --layer e2e` `given` list), and add two runner tests: `--layer flashlight --scenarios-from-failed` → exit 2, and `--merge-only --layer e2e --scenarios-from-failed` → exit 2 with the flag named in the error."
+  },
+  {
+   "id": "edge-case-1",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap4-failed-only.md: Design Notes > Notes (checks (1), (3), (4) wording)",
+   "issue": "Only the check-(2) note has fixed reason text. Three cases are left open. (a) The check-(1) note covers several files, so the `<file>: <reason> — dilewati` prefix does not say whether it starts with the first file or with all files joined. (b) A lone file whose effective name is `psm-universal-smoke` (reserved) has no reason text that tells it apart from a duplicate name. (c) The cycle note (3) and the 'prerequisite skipped' note (4) have no reason text either.",
+   "implementation_impact": "Two implementations write different note strings, so tests can assert only substrings. The plan's `scenario-notes` and `not-gradeable` checks compare note text exactly against the current `e2e_scenario_notes`, so any later wording change flags cells for a rerun. The e2e-quickstart skip-reason lists the spec asks for cannot quote the real text.",
+   "suggestion": "Fix the four forms in Design Notes > Notes, e.g. check (1) duplicate: `<f1>, <f2>: nama '<n>' dipakai bersama — dilewati`; check (1) reserved: `<f>: nama '<n>' dicadangkan (psm-universal-smoke) — dilewati`; check (3): `<f>: bagian siklus requires (<fa>, <fb>) — dilewati`; check (4): `<f>: prasyarat dilewati (<n1>, <n2>) — dilewati`. Assert each form exactly in test-ps-e2e-run.py."
+  },
+  {
+   "id": "edge-case-2",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap4-failed-only.md: Tasks & Acceptance > Acceptance Criteria (c) and docs task ('after a failed-only `partial` pass ...')",
+   "issue": "AC (c), the tests and the docs cover only a `partial` pass after the cold full fail. A failed-only run that ends in a `partial` fail or a `partial` inconclusive, or whose failures fall in a different scenario (for example a prerequisite P instead of X), has no matrix row, no test and no doc sentence. In that case the next plan derives `focus` + `failed-only` again, and the runner reseeds from the older full record, not from the newer partial record.",
+   "implementation_impact": "Nothing pins the rule that the newest `partial` record is never the seed source. A runner change that uses the newest failing record (`has_recorded_failure`-style) instead of the newest `scenario_set: full` record would seed from P only and still pass every listed test. The operator docs also leave the partial-fail loop undescribed, including that its screenshots are never reviewed.",
+   "suggestion": "Add a test-ps-plan-layers.py case: cold full fail on X, then a `partial` fail on P gives step `focus` with `e2e_scenarios: failed-only`. Add a test-ps-run-layer.py case: the same history gives `--scenarios=X` (from the full record), not `--scenarios=P`. Add one docs sentence: after a failed-only `partial` fail the loop stays failed-only, seeded from the latest full record."
+  },
+  {
+   "id": "implementer-1",
+   "lens": "implementer",
+   "location": "Tasks & Acceptance > Execution, docs task (SKILL.md, run-phases.md): 'drop \"failed-only diabaikan\" and its consequence (\"pass dingin penuh di loop perbaikan sudah membersihkan sel gagal: cold-version terlewati\")'",
+   "issue": "The consequence the task tells me to drop is still true after CAP-4 whenever a fix-loop run is cold and full. I checked ps-plan-layers.derive_e2e_step. Take a non-canary focus cell 8.1:firefox with a cold full fail, then a patch, then a cold full pass. The pass can come from a `--scenarios-from-failed` call that fell back (unknown name, no full record, empty set), from a `focus` step with `e2e_scenarios: full` (diverges), or from any headless run. After that pass the cell is no longer failing, so `_focus_cell` returns the canary. Step 5 (`cold-version`) needs focus != canary, so it is skipped. Step 6 gives `cold-canary`, and 8.1:chromium is re-proved in tier 1. That is exactly the sentence being deleted. The replacement text only lists the outcomes after a `partial` pass (cold-version / cold-canary / cold full focus).",
+   "implementation_impact": "If I follow the task literally, the docs explain only the partial-pass path. For the cold full pass path, which still happens in interactive runs (fallback, diverges) and in every headless run, they say nothing, or wrongly imply that `cold-version` always follows a fix-loop pass. The orchestrator runs exactly what the plan says, so behaviour does not change. But the docs no longer describe what an operator sees after a fallback-full pass.",
+   "suggestion": "Don't drop the consequence. Restrict it: 'a cold full pass in the fix loop (no failed-only, a fallback to full, a diverged focus, or headless) still clears the failing cell: cold-version is skipped and the other browsers of that version are re-proved in tier 1; only a failed-only partial pass leads to cold-version / cold-canary / a cold full focus (below).'"
+  },
+  {
+   "id": "implementer-2",
+   "lens": "implementer",
+   "location": "Boundaries > Always bullet 2 ('`full` when the driven set equals the full set') + docs task (visual review: 'a `--scenarios-from-failed` call that fell back to `full` is an ordinary cold full run and is reviewed'; 'after a failed-only `partial` pass the plan never derives done, gate or failed-only') vs SPEC.md Constraints ('failed-only (CAP-4) evidence serve[s] convergence only') and tier-matrix.md > Visual review ('never of warm or failed-only runs')",
+   "issue": "A `--scenarios-from-failed` call can end up stamped `full` in two ways. One is a fallback. The other is a valid selection that happens to equal the full set, for example a failed spec without a `requires` key whose file name sorts last, or one whose prerequisites cover every spec. In both cases the record is cold and full, so it is gate-grade, and a pass can lead the plan straight to `gate` or `done`. This is the contract's own rule. But SPEC.md says failed-only evidence serves convergence only, and tier-matrix.md says visual review never looks at failed-only runs. The spec never says that these two source statements are being read as 'partial' only. The docs task names only the fallback case for visual review. Its 'never derives done/gate' sentence covers only `partial` passes, so the docs say nothing about a failed-only call that comes back `full` and passes.",
+   "implementation_impact": "I have to guess whether the selection-equals-full case is reviewed. The rule 'newest record cold + full' says yes, but the prose names only the fallback. I also have to guess what the docs should say happens to the plan after such a pass. A reviewer who checks the docs against SPEC.md and tier-matrix.md will see a contradiction that the spec does not explain.",
+   "suggestion": "Add one sentence to Design Notes or the docs task: 'a failed-only call stamped `full` (fallback, or a selection equal to the full set) is a cold full-scenario run in every respect: gate-grade, visually reviewed, and the plan may derive gate/done from it; SPEC.md's \"failed-only evidence\" and tier-matrix.md's \"failed-only runs\" mean `partial` records.' Then state the visual-review rule without singling out the fallback."
+  },
+  {
+   "id": "implementer-3",
+   "lens": "implementer",
+   "location": "Acceptance Criteria (a) ('pass-through check: the fake child emits `partial` when its argv has a `--scenarios=` token') vs tests/test-ps-run-layer.py `E2EChild`",
+   "issue": "`E2EChild.__call__` passes only `(ver, engines)` to `behave` (line 962), and `hook` receives only `ver`. The fake child therefore cannot see its argv when it builds its payload. `_child_payload` always produces `_new_cell()` cells with `scenario_set: full`. The spec asks for a fake child that reacts to its argv, but it does not say how to change the harness. It also says existing assertions must not be modified.",
+   "implementation_impact": "I have to choose between changing `E2EChild`'s `behave` signature (which touches every existing call that uses a two-argument behave lambda), adding an optional third parameter, or writing a subclass for this one test. A careless signature change breaks existing tests.",
+   "suggestion": "State the harness change: e.g. 'E2EChild gains an optional `behave_cmd(ver, engines, cmd)` (used instead of `behave` when set); existing callers unchanged', or 'a local subclass overriding __call__ in the new test'."
+  },
+  {
+   "id": "implementer-4",
+   "lens": "implementer",
+   "location": "Design Notes > Check universe ('A cleaned `requires` entry resolves to the surviving spec with that effective name. If it matches only the effective name of a dropped file (dropped by a per-file check or by check (1)) ... If it matches no file's effective name ...')",
+   "issue": "'surviving spec' is never defined. If it means 'survived the per-file checks and check (1)', every case is covered. If it means 'survived every check', an entry that names a spec skipped by check (2) or check (3) falls into a gap. Such a spec is not a survivor, it was not 'dropped by a per-file check or by check (1)', and yet a file does have that effective name, so neither the check-(4) branch nor the check-(2) branch applies. The Precedence paragraph and the 'cycle member that also requires a check-(2)-skipped spec' test only make sense under the first reading. Check (2) also has to resolve entries for all specs in one pass, before the check-(2) results of the other specs are known.",
+   "implementation_impact": "I could resolve against the final survivors. Then a dependent of a check-(2)-skipped spec would get the 'names a missing spec' note (check 2) instead of 'prerequisite skipped' (check 4). Notes would differ from the intended ones, and the test with two skipped prerequisites would fail or be written against the wrong note.",
+   "suggestion": "Define it: 'surviving spec = one that passed the per-file checks and check (1); entries are resolved once, before checks (2)-(4) run; an entry resolving to a spec later skipped by (2)/(3)/(4) only removes the edge, and the dependent is handled by check (3) or (4).'"
+  },
+  {
+   "id": "implementer-5",
+   "lens": "implementer",
+   "location": "Design Notes > Notes ('Wording follows today's style, `<file>: <reason> — dilewati`'; 'Order: deleted-spec notes, today's per-file notes in file order, then the notes of checks (1)...(4)'; the 'tak ada aksi expect_*' note 'kept only for a spec that survives checks (1)-(4)')",
+   "issue": "Exact reason text is given only for check (2). Checks (1), (3) and (4) have no wording. Check (1) is worse: its note names several files, and `<file>: <reason>` does not say which file leads or how the others are listed, for example `a.json, b.json: nama 'foo' dipakai lebih dari satu spec — dilewati`. The reserved-name case (`psm-universal-smoke`, possibly a single file) needs its own reason. The no-expect note is a per-file note today, emitted inline in the loop. Now it can only be decided after checks (1)-(4). The spec does not say whether it stays at its file-order position inside the 'today's per-file notes' group or moves to the end.",
+   "implementation_impact": "These notes go into records (`scenario_notes`), into the plan's `e2e_scenario_notes`, and into the not-gradeable equality comparison, so they act as a user-visible contract. I would invent the wording and the placement, and the tests the spec asks for (cycle notes in file order, two prerequisites in requires order, the collision note) would be pinned to my invention.",
+   "suggestion": "Give templates in the check-(2) style, e.g. (1) `<f1>, <f2>: nama '<name>' dipakai lebih dari satu spec — dilewati` / `<f>: nama 'psm-universal-smoke' dicadangkan — dilewati`; (3) `<f>: requires membentuk siklus (<f1>, <f2>, …) — dilewati`; (4) `<f>: prasyarat dilewati (<name1>, <name2>) — dilewati`. Also state that the no-expect note keeps its file-order slot among the per-file notes."
+  },
+  {
+   "id": "implementer-6",
+   "lens": "implementer",
+   "location": "Tasks & Acceptance > Execution, docs task ('Rewrite the whole run-phases.md interim paragraph (\"Interim sampai CAP-4/5 …\") ... keep \"`e2e_warm` ignored until CAP-5, every run cold\"')",
+   "issue": "The paragraph (run-phases.md lines 156-161) also says 'tiap run ... skenario penuh, satu boot per versi — browser paralel bila versi diadmisi biaya n, berurutan dengan reset ke snapshot di antara engine bila biaya 1 (Slot sedaemon, di bawah)'. The task names what to keep (warm ignored, cold) and what to drop (failed-only ignored and its consequence). It says nothing about the CAP-7 clause on one boot per version and parallel versus sequential browsers. It also does not say outright that 'skenario penuh' must go, although after CAP-4 it is false for failed-only runs.",
+   "implementation_impact": "Since the task says 'rewrite the whole paragraph', I might delete the CAP-7 boot and browser description, which is not covered anywhere else in that bullet. Or I might keep 'skenario penuh' next to the new failed-only text and leave a contradiction.",
+   "suggestion": "List what survives: 'keep the CAP-7 clause (one boot per version, parallel at cost n, sequential with snapshot reset at cost 1); replace \"tiap run dingin dan skenario penuh\" with \"tiap run dingin (e2e_warm diabaikan sampai CAP-5); skenario penuh kecuali e2e_scenarios failed-only (di bawah)\"'."
+  },
+  {
+   "id": "implementer-7",
+   "lens": "implementer",
+   "location": "Tasks > ps-e2e-run.py ('add `--scenarios` ... update the docstring') vs ps-e2e-run.py module docstring section 'FLAG ANAK (diset ps-run-layer ...)' and references/e2e-quickstart.md",
+   "issue": "The spec does not say whether `ps-e2e-run.py --scenarios` is a runner-only child flag or a flag users may pass. The contract lists it in RESERVED_PASSTHROUGH, so it is set by ps-run-layer, but not under 'Child flags, set only by ps-run-layer'. Runner > `--scenarios` describes it as a general seed. The docstring has a 'FLAG ANAK (diset ps-run-layer…)' section (--run-id, --slot-cost, --progress-append, --sequential-browsers). The quickstart TDD loop runs ps-e2e-run.py directly, and the quickstart task covers only `requires`.",
+   "implementation_impact": "I have to guess where `--scenarios` goes in the docstring and argparse help: under FLAG ANAK, or as a user flag. I also have to guess whether the quickstart should show a direct `--scenarios` run for TDD. If I guess wrong, operators either never learn about a useful direct-run flag, or learn to use a flag the contract treats as runner-owned.",
+   "suggestion": "State it: e.g. '`--scenarios` is documented in the docstring next to the spec format as a seed usable in direct runs (never evidence) and set by ps-run-layer via `--scenarios-from-failed`; the quickstart mentions it in one line under the TDD loop', or 'runner-only: listed under FLAG ANAK, not in the quickstart'."
+  },
+  {
+   "id": "implementer-8",
+   "lens": "implementer",
+   "location": "Design Notes > Check universe / Field values ('Effective name ... `name` when the file's content is a JSON object whose `name` is a non-empty string, else the file stem')",
+   "issue": "Today `discover_scenarios` uses `data.get(\"name\") or f.stem` (ps-e2e-run.py:466). A truthy non-string `name`, such as `5` or `[\"x\"]`, currently becomes the scenario name, and that value ends up in `scenarios_run` and in findings' `scenario`. The new rule silently changes this to the file stem for surviving specs too. That changes evidence content, and a failed set taken from an older record would no longer match. The spec does not call this a behaviour change, and no test is listed for it.",
+   "implementation_impact": "This is minor, but I cannot tell whether the change to the found dict's `name` is intended or applies only to the validity checks. If it is intended, an older history record's failed set with the non-string name falls back to a full run.",
+   "suggestion": "Say explicitly that the found dict's `name` uses the same effective-name rule (a deliberate change for non-string names), and add one test line (`\"name\": 5` → name = stem)."
+  }
+ ],
+ "duplicates_removed": [],
+ "clusters": []
+}

@@ -2589,6 +2589,225 @@ def test_e2e_cap7_engine_worker_reserved():
     return ok
 
 
+# ---------------------------------------------------------------------------
+# CAP-4: --scenarios-from-failed (failed set dari histori sel -> --scenarios=<seed> anak)
+# ---------------------------------------------------------------------------
+def _flag_eq(cmd, flag):
+    """Nilai token `--flag=value` di argv (E2EChild.arg hanya membaca token SESUDAH flag)."""
+    vals = [tok.split("=", 1)[1] for tok in cmd if tok.startswith(flag + "=")]
+    return vals[0] if len(vals) == 1 else (None if not vals else vals)
+
+
+def _scen_tokens(cmd):
+    return [tok for tok in cmd if tok.startswith("--scenarios")]
+
+
+def _rec_full(rep, ver, browser, state="fail", findings=(), inconclusive=(), scenario_set="full",
+              **more):
+    """Rekaman minimal yang valid di histori sel (scenario_set/failed set yang dibaca runner)."""
+    path = PL.history_path(rep, "mymod", ver, browser)
+    n = len(PL.read_history(path, ver, browser)[0])
+    rec = {"version": ver, "browser": browser, "started_at": _iso(100 + n), "state": state,
+           "reason": None, "scenario_set": scenario_set,
+           "findings": [{"scenario": s, "step": 1, "action": "expect_text"} for s in findings],
+           "inconclusive": [{"scenario": s} for s in inconclusive]}
+    rec.update(more)
+    PL.append_record(path, rec)
+
+
+def _partial_child(fake_ref):
+    """behave anak palsu: sel mencap `partial` bila argv-nya membawa token `--scenarios=`."""
+    def behave(ver, engines):
+        payload = _child_payload(ver, engines)
+        if any(t.startswith("--scenarios=") for t in fake_ref[0].cmds[-1]):
+            for cell in payload["versions"][ver]["cells"].values():
+                cell["scenario_set"] = "partial"
+        return payload, 0
+    return behave
+
+
+def _sff_lines(err):
+    return [ln for ln in err.splitlines() if ln.startswith("scenarios-from-failed:")]
+
+
+def test_e2e_cap4_scenarios_from_failed():
+    """AC (a) + baris 'Runner resolve' / 'Runner fallback' / 'Runner pick'."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        sff = ["--scenarios-from-failed"]
+
+        def run(more=sff):
+            ref = [None]
+            fake = E2EChild(behave=_partial_child(ref))
+            ref[0] = fake
+            rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium", more=more),
+                                     fake)
+            return rc, err, fake
+
+        # AC (a): rekaman full terbaru gagal di X -> tepat satu token --scenarios=X
+        _rec_full(rep, "9.1", "chromium", findings=["X"])
+        rc, err, fake = run()
+        ok &= check("AC (a): argv anak punya TEPAT satu elemen --scenarios*, = --scenarios=X",
+                    rc == 0 and len(fake.cmds) == 1
+                    and _scen_tokens(fake.cmds[0]) == ["--scenarios=X"]
+                    and _flag_eq(fake.cmds[0], "--scenarios") == "X")
+        ok &= check("AC (a): scenario_set rekaman yang di-append disalin verbatim dari anak (partial)",
+                    _hist(rep, "9.1", "chromium")[-1]["scenario_set"] == "partial")
+        rc, err, fake = run(more=())
+        ok &= check("AC (a): tanpa --scenarios-from-failed tak ada elemen argv --scenarios*",
+                    rc == 0 and _scen_tokens(fake.cmds[0]) == []
+                    and _hist(rep, "9.1", "chromium")[-1]["scenario_set"] == "full"
+                    and _sff_lines(err) == [])
+        # Runner resolve: findings X + inconclusive Y (urut) -> --scenarios=X,Y
+        _rec_full(rep, "9.1", "chromium", findings=["Y"], inconclusive=["X"])
+        _rec_full(rep, "9.1", "chromium", findings=["Y", "X"], inconclusive=["Y"])
+        rc, err, fake = run()
+        ok &= check("Runner resolve: findings + inconclusive, diurutkan, satu token --scenarios=X,Y",
+                    _scen_tokens(fake.cmds[0]) == ["--scenarios=X,Y"])
+
+    def pick(*recs, label, want, reason=None):
+        nonlocal ok
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _cfg(tmp)
+            for kw in recs:
+                _rec_full(rep, "9.1", "chromium", **kw)
+            fake = E2EChild()
+            rc, err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                           more=["--scenarios-from-failed"]), fake)
+            toks = _scen_tokens(fake.cmds[0]) if fake.cmds else None
+            if want is None:
+                lines = _sff_lines(err)
+                ok &= check(f"Runner pick: {label} -> tanpa --scenarios, satu baris alasan stderr",
+                            rc == 0 and toks == [] and len(lines) == 1
+                            and (reason is None or reason in lines[0]))
+            else:
+                ok &= check(f"Runner pick: {label} -> --scenarios={want}",
+                            rc == 0 and toks == [f"--scenarios={want}"])
+
+    fx = {"findings": ["X"]}
+    pick(fx, {"state": "fail", "findings": ["Z"], "scenario_set": "partial"},
+         label="full fail {X} lalu partial fail {Z} lebih baru", want="X")
+    pick(fx, {"state": "inconclusive", "reason": "crash", "scenario_set": None},
+         label="full fail {X} lalu rekaman crash (scenario_set null) lebih baru", want="X")
+    pick({"findings": ["X"], "source_fingerprint": "basi"},
+         label="full fail {X} ber-source_fingerprint beda (basi)", want="X")
+    pick({"findings": ["X"], "boot": "warm"}, label="full fail {X} warm", want="X")
+    pick(fx, {"state": "pass"}, label="full fail {X} lalu full pass lebih baru", want=None,
+         reason="kosong")
+    pick({"findings": ["X", "a,b"]}, label="failed set {X, 'a,b'}", want=None, reason="'a,b'")
+    pick({"findings": ["X", " a"]}, label="failed set {X, ' a'} (spasi depan)", want=None,
+         reason="' a'")
+    pick({"findings": ["X", "a "]}, label="failed set {X, 'a '} (spasi belakang)", want=None,
+         reason="'a '")
+    # Item 26 (party-mode 2026-11-29): rekaman full terbaru APA PUN state-nya — inconclusive full
+    # dgn failed set kosong sesudah fail {X} -> run penuh, alasan di stderr.
+    pick(fx, {"state": "inconclusive", "reason": "errors"},
+         label="full fail {X} lalu full inconclusive (failed set kosong)", want=None,
+         reason="kosong")
+    pick({"state": "fail", "findings": ["Z"], "scenario_set": "partial"},
+         label="hanya rekaman partial (tak ada rekaman full)", want=None, reason="belum punya")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        argv = _e2e(rep, m, cfg, "--cells", "9.1:chromium", more=["--scenarios-from-failed"])
+        fake = E2EChild()
+        rc, err, _out = _run_full(argv, fake)
+        lines = _sff_lines(err)
+        ok &= check("Runner fallback: tanpa histori -> tanpa --scenarios, satu baris alasan stderr",
+                    rc == 0 and _scen_tokens(fake.cmds[0]) == [] and len(lines) == 1
+                    and "belum punya rekaman scenario_set full" in lines[0])
+        # Ekor rusak tak mengubah apa pun (rekaman valid saja)
+        _rec_full(rep, "9.1", "chromium", findings=["X"])
+        with open(PL.history_path(rep, "mymod", "9.1", "chromium"), "a", encoding="utf-8") as f:
+            f.write("{rusak\n")
+        fake = E2EChild()
+        rc, err, _out = _run_full(argv, fake)
+        ok &= check("ekor histori rusak: rekaman valid tetap dibaca -> --scenarios=X",
+                    _scen_tokens(fake.cmds[0]) == ["--scenarios=X"])
+        # Docker absen: dilewati SEBELUM resolve -> tak ada baris alasan, tak ada anak
+        fake = E2EChild()
+        rc, err, out = _run_full(argv, fake, docker=False)
+        ok &= check("Docker absen: skipped, histori tak dibaca (tanpa baris scenarios-from-failed)",
+                    rc == 0 and fake.cmds == [] and _sff_lines(err) == []
+                    and _line(out)["e2e_status"] == "skipped")
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        # Histori tak terbaca (path = folder) -> PlanInputError -> run penuh, satu baris path+alasan
+        hp = PL.history_path(rep, "mymod", "9.1", "chromium")
+        hp.mkdir(parents=True)
+        fake = E2EChild()
+        rc, err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                       more=["--scenarios-from-failed"]), fake)
+        lines = _sff_lines(err)
+        ok &= check("histori tak terbaca -> tanpa --scenarios, satu baris menyebut path & alasan",
+                    len(fake.cmds) == 1 and _scen_tokens(fake.cmds[0]) == [] and len(lines) == 1
+                    and str(hp) in lines[0] and "tak terbaca" in lines[0])
+    return ok
+
+
+def test_e2e_cap4_bad_input():
+    """Baris 'Bad runner input': --scenarios-from-failed > 1 sel, lapis lain, --merge-only;
+    `--scenarios`/`--sce` di passthrough -> exit 2 sebelum spawn."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        sff = ["--scenarios-from-failed"]
+        cases = [
+            ("--cells 9.1:chromium+firefox", _e2e(rep, m, cfg, "--cells", "9.1:chromium+firefox",
+                                                  more=sff), "TEPAT SATU sel"),
+            ("--versions 9.1 dgn dua browser terkonfigurasi",
+             _e2e(rep, m, cfg, "--versions", "9.1", more=sff), "TEPAT SATU sel"),
+            ("--cells dua versi", _e2e(rep, m, cfg, "--cells", "9.1:chromium,8.1:firefox",
+                                       more=sff), "TEPAT SATU sel"),
+            ("lapis flashlight", ["--layer", "flashlight", "--module", m, "--reports-dir", rep,
+                                  "--versions", "9.1", *sff], "--scenarios-from-failed"),
+            ("--merge-only e2e", ["--layer", "e2e", "--module", m, "--reports-dir", rep,
+                                  "--config", cfg, "--merge-only", *sff],
+             "--scenarios-from-failed"),
+            ("-- --scenarios x", _e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                      extra=["--scenarios", "x"]), "--scenarios"),
+            ("-- --sce x", _e2e(rep, m, cfg, "--cells", "9.1:chromium", extra=["--sce", "x"]),
+             "--scenarios"),
+            ("-- --scenarios=x", _e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                      extra=["--scenarios=x"]), "--scenarios"),
+        ]
+        for name, argv, needle in cases:
+            fake = E2EChild()
+            rc, err, out = _run_full(argv, fake)
+            ok &= check(f"input: {name} -> exit 2, tak spawn, tanpa baris output, menyebut {needle}",
+                        rc == 2 and fake.cmds == [] and out.strip() == "" and needle in err
+                        and _sff_lines(err) == [])
+        ok &= check("tak ada histori tertulis/dibaca oleh error input --scenarios-from-failed",
+                    not list(Path(rep).glob("*.jsonl")))
+        ok &= check("RESERVED_PASSTHROUGH memuat --scenarios", "--scenarios" in mod.RESERVED_PASSTHROUGH)
+        ok &= check("singkatan minimum --sce: --sce/--scenario tertangkap, --scr/--sc tidak",
+                    mod.reserved_in_passthrough(["--sce"]) == ["--scenarios"]
+                    and mod.reserved_in_passthrough(["--scenario=a"]) == ["--scenarios"]
+                    and mod.reserved_in_passthrough(["--scr", "x"]) == []
+                    and mod.reserved_in_passthrough(["--sc", "x"]) == [])
+        # Kontrol positif: --scr… tetap sampai ke --screenshot-dir anak; --versions satu browser sah
+        shots = str(Path(rep) / "shots")
+        fake = E2EChild()
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                        extra=["--scr", shots]), fake)
+        got = fake.arg("--screenshot-dir")
+        ok &= check("kontrol: passthrough --scr <dir> tetap jadi --screenshot-dir anak (distempel)",
+                    rc == 0 and len(fake.cmds) == 1 and got[0] is not None
+                    and got[0].startswith(shots + "/run-") and _scen_tokens(fake.cmds[0]) == [])
+        one = _cfg(tmp, name="one.json", browsers="firefox")
+        fake = E2EChild()
+        rc, _err, _out = _run_full(_e2e(rep, m, one, "--versions", "9.1", more=sff), fake)
+        ok &= check("kontrol: --versions 9.1 dgn satu browser terkonfigurasi = satu sel, sah",
+                    rc == 0 and len(fake.cmds) == 1)
+    return ok
+
+
 def main():
     ok = True
     for name, fn in (("test_pure", test_pure),
@@ -2644,6 +2863,9 @@ def main():
                      ("test_e2e_cap7_child_set_states", test_e2e_cap7_child_set_states),
                      ("test_e2e_cap7_engine_worker_reserved",
                       test_e2e_cap7_engine_worker_reserved),
+                     ("test_e2e_cap4_scenarios_from_failed",
+                      test_e2e_cap4_scenarios_from_failed),
+                     ("test_e2e_cap4_bad_input", test_e2e_cap4_bad_input),
                      ("test_help_prints_docstring", test_help_prints_docstring)):
         print(f"{name}:")
         ok &= fn()

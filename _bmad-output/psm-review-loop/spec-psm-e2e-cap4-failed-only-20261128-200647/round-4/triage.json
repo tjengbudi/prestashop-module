@@ -1,0 +1,14 @@
+{"round": 4, "critical_high": 5, "fixed": 5, "escalated": 0, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [],
+ "medium_low": [
+  {"location": "Design Notes > Check universe", "issue": "adversarial-2: UnicodeDecodeError tak ditangkap discover_scenarios hari ini (bug lama); teks spec 'could not be read' sudah mencakupnya, uji tambahan = perluasan"},
+  {"location": "Design Notes > Fallback reporting", "issue": "adversarial-3: pisah alasan 'skipped:' vs 'unknown:' (perluasan/poles)"},
+  {"location": "Boundaries Always bullet 3", "issue": "adversarial-7: nama spec ber-NUL memecah argv runner (kasus ekstrem, perluasan)"},
+  {"location": "Code Map ps-run-layer main", "issue": "adversarial-8: sebut dua daftar flag eksplisit (non-e2e, --merge-only) dan uji layer lain/--merge-only; sudah wajib lewat 'cover every matrix row'"},
+  {"location": "Tasks tests / docs", "issue": "edge-case-2: uji + kalimat docs untuk partial fail sesudah failed-only (seed tetap dari record full terbaru; aturan sudah jelas di Always bullet 3)"},
+  {"location": "Design Notes > Notes", "issue": "edge-case-1, implementer-5: teks alasan cek (1)/(3)/(4) bebas gaya hari ini (bentuk prefix cek (1) sudah dipatok)"},
+  {"location": "Boundaries Always bullet 2 / docs", "issue": "implementer-2: panggilan failed-only yang ber-stempel full = gate-grade; aturan per field sudah jelas, kalimat visual diperluas sambil lalu"},
+  {"location": "AC (a) / E2EChild", "issue": "implementer-3: fake child bisa membaca argv lewat child.cmds[-1] di closure behave; detail harness"},
+  {"location": "Tasks ps-e2e-run.py docstring", "issue": "implementer-7: penempatan --scenarios di docstring (FLAG ANAK vs flag pengguna) dan quickstart"},
+  {"location": "Design Notes > Field values", "issue": "implementer-8: name non-string kini jadi stem juga di dict found (perubahan perilaku kecil, tak disebut eksplisit)"}
+ ]}

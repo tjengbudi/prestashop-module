@@ -1,0 +1,8 @@
+[
+  {
+    "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always bullet 3 (\"Before admission it reads that cell's history\") + Design Notes > Fallback reporting (runner PlanInputError)",
+    "issue": "The spec says the history read and failed-set resolve happen 'before admission'. It does not place them against the two earlier exits in ps-run-layer: the remaining input-error checks (exit 2, no output line) and the `docker_available()` skip, which runs before slot counting and prints `e2e_status: skipped`. So when Docker is absent, or a later input check fails, it is unspecified whether the runner still reads history and writes its stderr reason line (`no full record`, `empty failed set`, or the PlanInputError path).",
+    "implementation_impact": "Implementers may put the read before or after these exits. Then the stderr of skipped or exit-2 runs differs, and stderr-asserting tests disagree.",
+    "suggestion": "State the order: resolve the failed set only after every input check has passed and after the docker_available() skip, right before slot counting. A skipped or exit-2 run never reads history and writes no fallback line."
+  }
+]
