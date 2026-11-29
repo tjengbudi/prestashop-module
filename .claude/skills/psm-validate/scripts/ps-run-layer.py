@@ -1609,7 +1609,8 @@ class _SlotRun:
             res = self.fl.cleanup_orphans()
             self.log(f"cleanup-orphans otomatis: {res.get('status')} — dihapus "
                      f"{len(res.get('removed') or [])}, dilewati {len(res.get('skipped') or [])}, "
-                     f"galat {len(res.get('errors') or [])}")
+                     f"galat {len(res.get('errors') or [])}, entri registry mati dibuang "
+                     f"{res.get('registry_pruned') or 0}")
         except Exception as e:  # noqa: BLE001 — pembersihan tak boleh menggagalkan run
             self.log(f"cleanup-orphans otomatis gagal (diabaikan): {e}")
 

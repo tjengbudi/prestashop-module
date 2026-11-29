@@ -30,6 +30,18 @@ import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+# Jaring pengaman: suite ini tak pernah menyentuh <tmp>/psm-jobs, psm-locks, psm-warm ASLI.
+# Dulu tes yang lupa mengalihkan JOB_REGISTRY membocorkan ~1120 entri registry mati (dan
+# --list-jobs jadi ~25 menit), dan cleanup_orphans dgn _pid_alive tiruan bisa menyapu entri job
+# sungguhan. tempfile.tempdir dipasang SEBELUM modul dimuat (konstanta registry ikut), TMPDIR
+# diwarisi proses anak.
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+_TEST_TMP = tempfile.mkdtemp(prefix="psm-unit-")
+os.environ["TMPDIR"] = _TEST_TMP
+tempfile.tempdir = _TEST_TMP
+_atexit.register(_shutil.rmtree, _TEST_TMP, True)
+
 MOD_PATH = SCRIPTS / "ps-run-layer.py"
 spec = importlib.util.spec_from_file_location("ps_run_layer", MOD_PATH)
 assert spec and spec.loader

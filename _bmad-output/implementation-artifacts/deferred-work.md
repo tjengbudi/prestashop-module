@@ -108,3 +108,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
   summary: `/tmp/psm-jobs` holds ~1120 dead registry entries (modules mymod/moda/modb, 2026-11-26) leaked by older unit tests, and `--list-jobs` makes two docker calls per entry (~25 min on this host); find the leaking tests, prune dead entries (or make `--list-jobs` skip dead ones cheaply), because SKILL.md On Activation now lists foreign keepers through `--list-jobs`.
   evidence: Found while running `test-cap5-live.py` (it redirects TMPDIR to avoid it); Blind Hunter flagged the activation stall.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
+  summary: RESOLVED 2026-11-30 — the `/tmp/psm-jobs` stale-registry entry above: `--list-jobs` now makes two docker calls in total (`_labelled_artifacts`), `--cleanup-orphans` (and so every `wait-slots`) prunes `dead` registry entries (`registry_pruned`), and the run-layer/e2e/flashlight suites redirect TMPDIR before loading the scripts so they never touch the real `<tmp>/psm-jobs|psm-locks|psm-warm`. The CAP-5 leftovers entry's "keeper -9 … recorded as keeper-start" item was already fixed by step-04 review patch #3.
+  evidence: 1120 dead entries (all pid-gone, test-ps-run-layer.py of 2026-11-26) were pruned; `--list-jobs` on this host 3.8 s; a dead canary entry in the real registry survived all eight unit suites and was then pruned by the real `--cleanup-orphans`.
