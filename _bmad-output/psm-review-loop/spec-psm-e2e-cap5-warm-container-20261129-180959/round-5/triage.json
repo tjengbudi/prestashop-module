@@ -1,0 +1,25 @@
+{"round": 5, "critical_high": 6, "fixed": 5, "escalated": 1, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [
+  {"id": "20261129-180959.r5-q1",
+   "finding": "Boundaries > Iteration (frozen): pada kasus container hilang, `stopped` 'menimpa temuan apa pun' tapi tak bilang apakah `findings`/`inconclusive`/`scenario_set` sel dikosongkan. Bila dibiarkan (scenario_set full), rekaman itu jadi 'rekaman full terbaru' CAP-4 dan rerun failed-only berikutnya diseed dari temuan palsu container yang sedang hilang (adversarial-1, implementer-3).",
+   "options": ["findings, inconclusive, parallel_only, scenario_set = null (seed tetap dari rekaman full sebelumnya)", "findings/inconclusive = [] dengan scenario_set full (failed set kosong -> rerun penuh)", "biarkan apa adanya, terima seed dari temuan itu"],
+   "recommended": "findings, inconclusive, parallel_only, scenario_set = null (seed tetap dari rekaman full sebelumnya)",
+   "oscillation": false}
+ ],
+ "medium_low": [
+  {"location": "Runner chain > keeper spawn (adversarial-3, edge-case-4)", "issue": "JobStopped inside Popen before the handle/starting is stored can orphan a keeper until TTL or the next Teardown/orchestrator stop; pthread_sigmask around mkdir->Popen->starting suggested (rare race, bounded leak)."},
+  {"location": "Matrix Mismatch 'not healthy' (adversarial-5)", "issue": "Image healthcheck is static (robots.txt); checking DB container / php-fpm health would extend the contract's pre-iteration check (scope)."},
+  {"location": "Iteration reset-opcache (adversarial-6)", "issue": "Reload completion not verified; a 502 after USR2 becomes a module finding. Same family as the CAP-7 deferred 'post-reset 5xx' entry."},
+  {"location": "Keeper after session.json (adversarial-7, edge-case-9, implementer-6)", "issue": "Unexpected exception in the idle hold not specified (delete dir then teardown in finally?); existing dead-keeper lookup / keeper-dead / cleanup-orphans rules cover both outcomes. Dead dirs of other owners never cleaned."},
+  {"location": "Records > stopped in keeper-wait (adversarial-8)", "issue": "Second SIGTERM during the longer stop handling aborts it midway; _run still returns 143. Re-entry guard suggested."},
+  {"location": "Boundaries > Teardown (adversarial-9)", "issue": "Keeper stop time counted in the first wait-slots duration; could be stated as interim deviation (contract already runs cleanup-orphans inside wait-slots)."},
+  {"location": "Iteration reset-files (adversarial-10)", "issue": "Baseline files deleted in iteration N are not restored nor documented as residue (contract-level wording)."},
+  {"location": "Lease open/flock errors (edge-case-1, implementer-7)", "issue": "OSErrors other than ENOENT/EWOULDBLOCK unmapped; a cold fallback with log lease-error suggested (rare, multi-user /tmp)."},
+  {"location": "Runner chain executor task (edge-case-2)", "issue": "Task raising unexpectedly maps to rc None/crash via existing loop; lease/claim/keeper handling for that path unstated."},
+  {"location": "Keeper session.json write vs SIGTERM (edge-case-5)", "issue": "Window between os.replace and internal state flip; decide by on-disk existence at exit suggested. Self-heals via keeper-dead."},
+  {"location": "Keeper idle ALIVE detail (edge-case-6, implementer-8)", "issue": "Remaining TTL can go to 0/negative while the lease is busy; detail format past TTL undefined (cosmetic)."},
+  {"location": "Matrix Iteration lost (implementer-2)", "issue": "Iteration child exit 2 not explicitly excluded; natural reading of the enumerated rcs keeps the keeper and follows Runner > Output."},
+  {"location": "Keeper stop vs process exit (implementer-5)", "issue": "In-flight task-side keeper stop can delay exit past the outer grace; same as round-2 medium (only exit code at risk)."},
+  {"location": "Design Notes > session.json (implementer-9)", "issue": "`_health_status` takes a container name, not the session dict; reword to 'health checks use session.ps_container'."},
+  {"location": "Tasks > Docs > SKILL.md On Activation (implementer-10)", "issue": "Foreign-keeper listing could be marked interactive-only so headless callers skip it."}
+ ]}

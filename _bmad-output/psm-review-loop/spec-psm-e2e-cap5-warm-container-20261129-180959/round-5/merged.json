@@ -1,0 +1,261 @@
+{
+ "run_id": "20261129-180959",
+ "round": 5,
+ "complete": true,
+ "lenses": {
+  "adversarial": {
+   "reported": 10,
+   "valid": true,
+   "count": 10
+  },
+  "edge-case": {
+   "reported": 9,
+   "valid": true,
+   "count": 9
+  },
+  "implementer": {
+   "reported": 10,
+   "valid": true,
+   "count": 10
+  }
+ },
+ "invalid": [],
+ "missing": [],
+ "unexpected": [],
+ "findings": [
+  {
+   "id": "adversarial-1",
+   "lens": "adversarial",
+   "location": "Boundaries > Iteration (`stopped` overrides 'any findings'); cell-contract.md > Failed-only rerun",
+   "issue": "The spec says `stopped` overrides 'any findings (they may come from the vanishing container)' but never says whether the cell's `findings`, `inconclusive` and `scenario_set` are cleared. The existing `_child_state` only sets state/reason and keeps every other key, and `_new_cell` plus `run_one_version` stamp `scenario_set: full`. So a `stopped` iteration record keeps the vanishing container's findings/inconclusive steps and counts as the cell's 'latest full-scenario record'. CAP-4's `failed_set(latest_full)` (plan and `resolve_failed_seed`) then derives the next `--scenarios` seed from that noise, and the aggregate's `e2e_cells` shows those findings.",
+   "implementation_impact": "An implementer who reuses `_child_state` leaves the findings in place. The next `failed-only` warm run can then drive only the scenarios that happened to break while the container was going away, not the original failing scenario. Either result (seed from noise, or silently switching to full) is untested.",
+   "suggestion": "State what a `stopped` iteration cell keeps. Recommended: set `findings`, `inconclusive` and `parallel_only` to null and `scenario_set` to null (as `_not_run_cell` does), so the record is never a 'latest full-scenario record' and shows no findings. Add a matrix/test line: a stopped iteration does not change the next plan's `e2e_scenarios` seed."
+  },
+  {
+   "id": "adversarial-2",
+   "lens": "adversarial",
+   "location": "Design Notes > Runner chain ('from then until session.json exists or the keeper exits, a JobStopped is the Stopped in keeper-wait case') and > Records > `stopped` in keeper-wait (order)",
+   "issue": "Two things define where the 'Stopped in keeper-wait' case ends: a filesystem fact (session.json exists) and task state (the task closes keeper-wait `ok` only after checking the Event). Suppose the keeper writes session.json after the task's last ≤1 s tick but before the main thread handles JobStopped. Then by the session.json rule this is not the keeper-wait case: no record, no keeper stop. But the task never closed keeper-wait, never released the claim, and will now return 'with no side effect'. The opposite interleaving (the task closed keeper-wait `ok` just before the Event was set) makes main's idempotent `end('stopped')` return `ok`, so a stopped record would carry `keeper-wait: ok`. The spec gives no single decision point that the main thread and the task share.",
+   "implementation_impact": "Behaviour at the boundary depends on timing. keeper-wait can be left open with no END line (`finish` closes only `wait-slots`), a stopped record can contradict its own phase outcome, and the keeper may or may not be stopped. Tests of this row cannot be deterministic.",
+   "suggestion": "Use one lock-protected state transition. The task, under a small lock, either marks 'keeper-wait closed ok' or sees the Event and does nothing. Main sets the Event under the same lock and treats the stop as the keeper-wait case exactly when the task had not marked it. In the other branch, say explicitly that main closes nothing, appends no record and leaves the keeper. Define who releases the claim in both branches."
+  },
+  {
+   "id": "adversarial-3",
+   "lens": "adversarial",
+   "location": "Design Notes > Runner chain > `keeper` (spawn under slots.lock) / Warm directory; Records > `stopped` in keeper-wait",
+   "issue": "JobStopped is raised asynchronously by `fl._on_sigterm` at any bytecode boundary of the main thread. If it arrives inside `subprocess.Popen(...)` after fork/exec but before the Popen object is bound, or between Popen returning and the atomic `starting` write, the keeper runs with no recorded PID. There is no `starting` file and no registry entry yet. The handler's keeper stop ('signals and waits through its Popen', then `fl.stop_job(warm-id)`) has nothing to signal: stop_job returns `not-found`. Yet the spec appends a `stopped` record claiming the keeper was stopped. This differs from the already-triaged 'empty warm dir between mkdir and Popen' leak: here a live keeper boots, writes session.json and holds a slot until TTL or the next Teardown.",
+   "implementation_impact": "There is a rare but real orphan keeper holding a daemon-wide slot for up to `psm_e2e_warm_ttl`. The stopped record misstates the outcome. A plain `try/except` around the spawn cannot recover the PID.",
+   "suggestion": "Block SIGTERM with `signal.pthread_sigmask(SIG_BLOCK, {SIGTERM})` across mkdir → Popen → `starting` write, and unblock after, so a pending JobStopped is delivered only once the PID is recorded. Alternatively state that the keeper stop falls back to scanning `/proc` for a cmdline containing `--keep-warm` and the warm-id."
+  },
+  {
+   "id": "adversarial-4",
+   "lens": "adversarial",
+   "location": "Design Notes > Records > `keeper_boot` ('from session.json'; on every iteration record, `stopped` included); Matrix > Keeper stopped mid-iteration",
+   "issue": "`keeper_boot` is defined as read 'from session.json', and it must appear on the spawning run's `stopped` iteration records. But the 'Keeper stopped mid-iteration' case is exactly when the keeper deletes `<WARM_DIR>/<warm-id>/` (session.json included) before tearing down. If ps-run-layer reads session.json when it builds the records after reaping the child, the file is gone. The spec never says when `keeper_boot` is captured.",
+   "implementation_impact": "A straightforward implementation (read session.json in `_on_reaped`/`build_record`) produces `keeper_boot: null`, or an exception, on precisely the `stopped` records the spec promises it for. The keeper's boot phases then vanish from the evidence and from `e2e_phase_durations`.",
+   "suggestion": "State that the spawning run snapshots `{boot_id, boot_phases, wall_clock}` from session.json once, under the lease at the pre-iteration check (or when keeper-wait ends `ok`), keeps it in memory, and attaches that copy to the iteration's records."
+  },
+  {
+   "id": "adversarial-5",
+   "lens": "adversarial",
+   "location": "Matrix > Mismatch ('container not healthy'); Design Notes > Lookup and liveness; cell-contract.md > Pre-iteration check",
+   "issue": "The flashlight images' HEALTHCHECK is `curl -Isf http://localhost:80/admin-dev/robots.txt` (verified on 9.1.4-nginx and 1.7.8.11). That is a static file served without PHP or DB. 'Running and healthy' therefore proves neither that php-fpm/mod_php is alive nor that the DB container is up. In manual mode the DB is a separate container (`session.db`) whose health the pre-check never looks at. A dead DB or crashed php-fpm passes the pre-check. It then surfaces as `warm-reset` (the `reset-db` exec fails), which blocks `e2e_warm` for the whole session, or as cold-rule errors and 5xx findings, instead of a Mismatch → cold fallback.",
+   "implementation_impact": "An infra fault on an idle keeper is charged to the warm path in the worst way: warm is disabled for the session, or a non-module failure appears as a conclusive finding. Meanwhile the check the spec relies on cannot detect it.",
+   "suggestion": "Define 'healthy' for the pre-check as the PS container `healthy` plus the DB container healthy (manual: `_health_status(session['db'])`; compose: the `db` service container). Optionally add a php-fpm/apache process probe through `fl._exec`. Treat any failure as Mismatch. Note that the image healthcheck is static."
+  },
+  {
+   "id": "adversarial-6",
+   "lens": "adversarial",
+   "location": "Boundaries > Iteration (`reset-opcache` failure → `warm-reset`; `wait-http` follows cold rules, 'a responded non-200 continues'); Code Map > RESET_OPCACHE_SH",
+   "issue": "The reused `RESET_OPCACHE_SH` succeeds once `kill -USR2` or `apachectl -k graceful` has been issued. It never checks that the web tier came back. cell-contract.md says a failed reset *or reload* gives `warm-reset`. If php-fpm does not come back from USR2, nginx answers 502. `wait_http` counts 502 as 'responded' and keeps going (cold rule), then the universal smoke's `expect_no_fatal` records 'HTTP 502 (server error)' as a conclusive finding. The cell becomes a warm `fail` blamed on the module. `e2e_warm` stays true and the pre-check (static healthcheck) passes, so the next iterations reuse the broken keeper.",
+   "implementation_impact": "A reload failure, which is infra and should be `warm-reset`, is reported as a module failure, possibly on every later iteration of the session. The fix loop then chases a nonexistent bug.",
+   "suggestion": "Make `reset-opcache` verify that the reload completed before printing its sentinel. For example: poll until exactly one php-fpm master plus at least one worker exist again (or apache children are back), within the op timeout, else fail. Or add a post-reload PHP-served probe in which a 502 from the web tier gives `warm-reset`. State that a 502 seen during the iteration's `wait-http` is reload-infra, not a module finding."
+  },
+  {
+   "id": "adversarial-7",
+   "lens": "adversarial",
+   "location": "Boundaries > Keeper ('Once session.json exists, on SIGTERM or TTL expiry ... first deletes ... then tears down')",
+   "issue": "Keeper behaviour after session.json is defined only for SIGTERM and TTL expiry. The spec is silent on an unexpected exception in the idle hold, for example an OSError from stat/flock on `lease`, a bug, or a JobStopped raised inside the TTL teardown itself. It does not say whether the keeper still deletes its directory first, whether teardown runs (is the idle hold inside the cold path's `try/finally: _teardown`?), or what exit code it gives. 'Before that, it never deletes the directory' read together with 'From session.json on, the keeper owns it' leaves a crashed keeper's directory and session.json in place while its container may already be torn down by a finally.",
+   "implementation_impact": "Different implementers will produce different leftovers: a live container with no keeper (left to cleanup-orphans) or a session.json pointing at a removed container. Tests cannot pin either.",
+   "suggestion": "State that the idle hold runs inside the same `try/finally` as boot. On any exit after session.json the keeper deletes `<WARM_DIR>/<warm-id>/` first (best effort), then `_teardown`, and the progress log gets `DONE rc=crash`/`rc=stopped`. Add one keeper unit test for an exception raised in the idle loop."
+  },
+  {
+   "id": "adversarial-8",
+   "lens": "adversarial",
+   "location": "Design Notes > Records > `stopped` in keeper-wait (handler order: ... run the keeper stop ...); Keeper stop",
+   "issue": "The keeper-wait stop handler now runs a long operation, `fl.stop_job` of the keeper (up to `JOB_STOP_GRACE` plus container removal), inside the JobStopped handling path. `fl._on_sigterm` stays installed, so a second SIGTERM to ps-run-layer during that window (an operator re-running `--stop-job`) raises a fresh JobStopped inside the handler. That aborts the record append or keeper stop midway, skips `finish('stopped')`, and exits by traceback instead of 143 with a DONE line. The cold path's handler was short enough that this window did not matter.",
+   "implementation_impact": "A repeated stop can leave the stopped record unwritten, the keeper half-stopped, the version log without DONE, and the exit code wrong. Nothing in the spec tells the implementer to guard against re-entry.",
+   "suggestion": "State that once ps-run-layer starts stop handling, it ignores further SIGTERM (set the disposition to SIG_IGN, or make `_on_sigterm` a no-op flag after the first delivery) until `finish('stopped')` has run. Add one test that sends SIGTERM twice during keeper-wait."
+  },
+  {
+   "id": "adversarial-9",
+   "lens": "adversarial",
+   "location": "Boundaries > Teardown ('inside the first wait-slots ... before the first slot count'); cell-contract.md > Phase timings",
+   "issue": "Placing Teardown inside the first `wait-slots` means every keeper stop is counted in that phase's duration (stop_job waits up to 60 s per keeper, plus container removal, one after another). That duration goes into the cell's `phase_durations['wait-slots']` and into the aggregate's `e2e_phase_durations`. CAP-6 exists so the operator can see whether waiting, boot or browsers dominate. Keeper teardown time will be misreported as slot contention, and there is no separate phase or record marker for it.",
+   "implementation_impact": "The phase timings of the first cold run after a fix loop (the cold-version or cold-canary promotion) are inflated with keeper-stop time and labelled `wait-slots`, which misleads any timing analysis, including the deferred success-signal report.",
+   "suggestion": "Either log the keeper stops as their own phase (for example `keeper-stop`, a container phase in `boot_phases` or a non-cell phase that is not merged into `phase_durations`), or state explicitly as an interim deviation that `wait-slots` includes keeper-stop time. Keep the `ALIVE ... stopping keepers` detail either way."
+  },
+  {
+   "id": "adversarial-10",
+   "lens": "adversarial",
+   "location": "Boundaries > Iteration (reset sequence); cell-contract.md > Reset per iteration; Acceptance Criteria (live)",
+   "issue": "`reset-files` removes only docroot entries that are absent from the baseline list (`comm -13`). A baseline file that iteration N deleted (a module hook, a BO action or a test step removing an existing file, such as a theme asset, `.htaccess` or an override placeholder) is never restored. The spec, the contract and the SPEC success text all mention only 'files that existed at baseline and were modified' as the accepted residue. Deleted baseline files are neither restored nor documented as residue, and the live AC does not cover them.",
+   "implementation_impact": "Iteration N+1 can start from a state that differs from a cold boot in a way the docs claim cannot happen. The warm/cold divergence path then becomes the only safety net, and the operator is told the reset is stronger than it is.",
+   "suggestion": "Either add deleted baseline files to the documented residue ('modified or deleted'), in this spec's Boundaries and the SKILL.md/run-phases wording, or make `reset-files` report (or fail with `warm-reset`) when `comm -23 baseline current` is non-empty outside `var/cache` and `modules/<mod>`."
+  },
+  {
+   "id": "edge-case-1",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:88 (Keeper gone row), :176 (Lease and idle clock)",
+   "issue": "Opening `lease` is handled only for ENOENT, and `flock` only for busy (EWOULDBLOCK). Every other errno is an implicit branch with no outcome: EACCES/EPERM (a WARM_DIR shared by another user), EMFILE, ENOTDIR, or ENOLCK from flock.",
+   "implementation_impact": "The exception escapes the executor task. The main loop reads that as rc None, so the cell gets a `crash` record and the run keeps its diagnostics dir, where a cold fallback was the likely intent. If the error comes after the flock, nothing says the fd is closed.",
+   "suggestion": "Add to the Keeper gone row: any other OSError opening or locking `lease` -> close the fd if it is open, cold-boot fallback, log `lease-error: <errno>`; never `crash`, never a keeper stop."
+  },
+  {
+   "id": "edge-case-2",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:182 (Runner chain: executor task returns a child result, a keeper-start result or a fallback); ps-run-layer.py:1418-1422 (loop maps a raising future to rc None)",
+   "issue": "The warm task can return only three result kinds. The spec does not cover the task itself raising, for example: `session.json` unreadable during the pre-check, `fl.stop_job` raising on Mismatch, `os.replace`/JSON errors, or `_spawn` raising before any child exists.",
+   "implementation_impact": "The existing loop turns this into a `crash` record with the iteration's run_id, even when no child ran. Several things are left undefined: whether the lease is released, whether the keeper claim is released, whether the keeper is stopped, and whether a spawning run's keeper Popen is reaped.",
+   "suggestion": "Wrap the task body: on an unexpected exception, release the lease in `finally`, release any keeper claim, log `warm-task-error: <exc>`, keep the keeper (no stop), and return `fallback(warm-task-error)`. Or name the record it gets and its run_id/boot_id."
+  },
+  {
+   "id": "edge-case-3",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:182 ('from then until session.json exists or the keeper exits, a JobStopped is the Stopped in keeper-wait case'), :185 (stopped order)",
+   "issue": "`JobStopped` can land after `session.json` is on disk but before the task's ≤1 s tick has seen it, so `keeper-wait` is still open. The spec does not say which signal decides. One option is the filesystem (`session.json` exists, so this is not the keeper-wait case). The other is task state (keeper-wait still open, so it is).",
+   "implementation_impact": "The two readings differ. In one, the run writes a `stopped` record and stops the keeper. In the other, it writes no record and leaves the keeper to the TTL. The open `keeper-wait` phase then gets no outcome: once the Event is set the task never closes it, and `finish` closes only `wait-slots`.",
+   "suggestion": "State the deciding signal: e.g. the main thread decides on task state ('keeper-wait not yet closed ok' = Stopped in keeper-wait, even when session.json exists). Otherwise close `keeper-wait` `stopped` and append no record."
+  },
+  {
+   "id": "edge-case-4",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:178 (Runner chain > keeper: Popen and `starting` under slots.lock), :174 (spawning run signals and waits through its Popen)",
+   "issue": "The SIGTERM handler raises `JobStopped` in the main thread, and spawn runs in the main thread under `slots.lock`. `JobStopped` can be raised inside `subprocess.Popen()` after fork/exec, or before the handle is stored or `starting` is written.",
+   "implementation_impact": "The keeper then runs with no Popen handle, no `starting` and no registry entry yet. The Stopped-in-keeper-wait keeper stop cannot reach it. It boots, takes a slot and idles until the TTL or the orchestrator's stop. The warm dir is left with no owner file.",
+   "suggestion": "Block SIGTERM with `signal.pthread_sigmask(SIG_BLOCK, {SIGTERM})` from mkdir until the Popen handle and `starting` are both stored, then unblock, so the pending JobStopped lands in the defined Stopped in keeper-wait path."
+  },
+  {
+   "id": "edge-case-5",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:43 ('Once session.json exists, on SIGTERM ...'), :44 (-o only before session.json), :167 (atomic tmp + os.replace)",
+   "issue": "The keeper's own idea of whether `session.json` exists can drift from the disk. A SIGTERM can land between `os.replace(session.json)` and the keeper updating its internal state, or the other way round. Nothing makes the two happen as one step.",
+   "implementation_impact": "In one window the keeper takes the pre-session exit path. It writes `-o`, tears down and leaves the directory in place with `session.json`. The spawning run has already seen `session.json`, attaches and hits `keeper-dead`, and the `-o` file leaks, because the Keeper dead row deletes only the session dir. In the other window the keeper deletes a directory that ps-run-layer still owns.",
+   "suggestion": "Block SIGTERM around `os.replace` + the state flip, or decide by `session.json` existence on disk at exit time; and make the Keeper dead row also delete `<warm-id>.result.json`."
+  },
+  {
+   "id": "edge-case-6",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:42 (idle ALIVE detail = remaining TTL), :176 (busy lease past TTL -> keeps waiting)",
+   "issue": "When an iteration holds the lease past the TTL, the keeper keeps waiting with an idle age ≥ TTL. Remaining TTL is then zero or negative, and the spec gives no ALIVE detail for that state.",
+   "implementation_impact": "The keeper log, which the docs tell operators to watch, shows a negative or frozen countdown and reads like a keeper that will never expire. Tests that assert the ALIVE detail have no defined value.",
+   "suggestion": "Define the detail at or past the TTL, e.g. `ttl expired, waiting for lease` (remaining clamped at 0)."
+  },
+  {
+   "id": "edge-case-7",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:38 (`--warm-ttl` without `--keep-warm` = exit 2), :61 (psm_e2e_warm_ttl read in read_e2e_config); cell-contract.md > Config keys ('Maps to the keeper's --warm-ttl'); ps-flashlight-run.py:1531 (shared CONFIG_KEY_TO_DEST)",
+   "issue": "The spec does not say that `psm_e2e_warm_ttl` stays out of the child's `CONFIG_KEY_TO_DEST`, even though the contract says it 'maps to the keeper's --warm-ttl'. `PSM_DEFAULTS` now puts `psm_e2e_warm_ttl: \"60\"` into every config JSON, and every child receives `--config`.",
+   "implementation_impact": "If the key is added to the map (`--engines` is explicitly called out as outside it), `apply_config_file` fills `warm_ttl` for every cold version process and iteration. Each one then fails 'warm-ttl without keep-warm' with exit 2, so every E2E run ends in input-error.",
+   "suggestion": "State: `psm_e2e_warm_ttl` is NOT in `CONFIG_KEY_TO_DEST`; only ps-run-layer reads it and passes `--warm-ttl` explicitly to the keeper. Add a test: a cold child with a config containing the key does not exit 2."
+  },
+  {
+   "id": "edge-case-8",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:178 ('The claim is released when session.json appears or the keeper exits'), :182 (executor task); ps-run-layer.py:1336-1370 (_pass iterates own_claims), :1270-1290 (_release_claim)",
+   "issue": "Only the executor task, a worker thread, sees `session.json` appear or the keeper exit, so it would release the keeper claim. The spec does not say which thread mutates `own_claims` and rewrites the registry `slot_claims`. Today only the main thread does both.",
+   "implementation_impact": "If the task releases the claim directly, `own_claims` changes size while `_pass` iterates it (RuntimeError). The `_release_claim` OSError path also pops without the lock, and `slot_claims` writes can interleave, so slot accounting drifts.",
+   "suggestion": "Specify that the task only signals; the main loop releases the keeper claim (e.g. task sets a per-version flag or queue item checked each loop pass), or that every own_claims mutation holds one threading.Lock plus slots.lock."
+  },
+  {
+   "id": "edge-case-9",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap5-warm-container.md:43 (keeper deletes the dir and tears down only on SIGTERM or TTL once session.json exists), :176 (idle loop)",
+   "issue": "After `session.json`, the keeper's exit paths are defined only for SIGTERM and TTL expiry. Any other exception in the idle loop is unhandled: a progress-log write error (reports dir removed, disk full), a `fl.wait_phase` failure, or a lease `stat`/`flock` OSError.",
+   "implementation_impact": "The keeper may die and leave `session.json` with its container running, or tear down and leave the directory behind. Either way, attach hits `keeper-dead`/Mismatch, and the container holds a slot until `--cleanup-orphans`. Implementers may or may not reuse the SIGTERM delete-then-teardown order.",
+   "suggestion": "State that after session.json every keeper exit (exception included) follows the SIGTERM order (delete <WARM_DIR>/<warm-id>/, then teardown) in a `finally`, and that heartbeat/progress OSErrors are logged and ignored."
+  },
+  {
+   "id": "implementer-1",
+   "lens": "implementer",
+   "location": "Design Notes > Records > `stopped` in keeper-wait (\"from then until session.json exists or the keeper exits, a JobStopped is the Stopped in keeper-wait case\"; \"Order, all in the main thread ...\"; \"once the Event is set the task never closes keeper-wait\")",
+   "issue": "The spec never says when or how the main thread decides that a JobStopped is the keeper-wait case. There is a race window. The keeper writes session.json at T. The task's tick sees it and closes keeper-wait `ok` a moment later, then re-checks the Event before it takes the lease. If JobStopped lands between T and the lease, one of two things happens, depending on whether the main thread checks the file (session.json exists, so not the keeper-wait case) or the task state (keeper-wait not yet closed, so the keeper-wait case). (a) If the task has not closed keeper-wait yet, it obeys 'never closes keeper-wait once the Event is set' and returns. The main thread sees session.json, treats the stop as not the keeper-wait case, and skips its own close. keeper-wait is then left with no END line and no `phase_durations` entry. (b) If the main thread reads the file first and the task's state second, it can append a `stopped` record and stop a keeper that just became usable. Or it can append nothing and leave keeper_boot unrecorded.",
+   "implementation_impact": "Two developers would code different predicates: file existence at signal time, file existence after the task returns, or the task's keeper-wait outcome. The tests for the 'Stopped in keeper-wait' row cannot pin one behaviour, and the progress log can be left with an unterminated keeper-wait phase.",
+   "suggestion": "Make the task's keeper-wait result the only predicate. After the Event is set and the task returns, it is the keeper-wait case exactly when the task had not closed keeper-wait `ok`, keeper-wait never opened, or the keeper exited. Only then does the main thread close `stopped`, append and stop the keeper. When the task had already closed `ok`, the stop is outside this slice's two cases: no record and no keeper stop, but say so explicitly."
+  },
+  {
+   "id": "implementer-2",
+   "lens": "implementer",
+   "location": "I/O matrix row 'Iteration lost' (\"iteration child reaped without a parseable result (crash, rc in STOPPED_CODES, rc None)\"); Design Notes > Keeper stop",
+   "issue": "An iteration child that exits 2 also has no parseable result. Examples: argparse or apply_config_file rejecting its argv, a `--use-warm`/`--warm-owner` validation error, or uv's own exit 2 (deferred-work notes uv's own rc 2 cannot be told from the child's). The row's parenthesis lists crash, STOPPED_CODES and None, but the definition is 'without a parseable result', and that literally includes rc 2. cell-contract.md > Runner > Output says a child exit 2 leaves no record and ps-run-layer exits 2. Nothing says whether ps-run-layer stops the keeper first. A child exit 2 normally fails before it reads session.json, so the container is untouched.",
+   "implementation_impact": "One reading stops a healthy keeper on every iteration input error. Booting it again costs a cold boot plus a `wait-slots` wait. The other reading keeps it. There is no test row to arbitrate.",
+   "suggestion": "State that a child exit 2 is not Iteration lost: no keeper stop, lease released, no record, and ps-run-layer exits 2 per Runner > Output. Or list rc 2 explicitly among the Iteration-lost rcs if stopping is intended. Add the case to the runner tests."
+  },
+  {
+   "id": "implementer-3",
+   "lens": "implementer",
+   "location": "Always > Iteration (\"Every cell then gets `inconclusive` with reason `stopped`, which overrides `warm-reset`, the cold reasons and any findings (they may come from the vanishing container)\")",
+   "issue": "'Overrides any findings' says what happens to the state but not whether the cell's `findings`/`inconclusive` lists are emptied or kept. This matters downstream. ps-plan-layers `e2e_scenarios` and ps-run-layer `resolve_failed_seed` (CAP-4) both take the newest record with `scenario_set: full`, whatever its state or boot, and seed from `failed_set` = union of `findings[].scenario` and `inconclusive[].scenario`. Suppose a full warm iteration whose keeper was stopped mid-run keeps the findings it saw while the container vanished. The next failed-only rerun is then seeded from those artefacts, and the aggregate's `e2e_cells` shows them as the cell's findings.",
+   "implementation_impact": "Keeping the lists makes vanished-container noise the seed of the next fix-loop run. Clearing them hides what the run actually observed. The spec gives no basis for choosing.",
+   "suggestion": "Say explicitly that a `stopped` cell gets `findings: []` and `inconclusive: []`, with the original findings logged to stderr or progress only. Or say that the lists are kept and accept the CAP-4 seeding consequence, noting it in Design Notes. Either way, add a test that pins the record's lists."
+  },
+  {
+   "id": "implementer-4",
+   "lens": "implementer",
+   "location": "Design Notes > Records (\"A keeper that exits 2 is a child exit 2 (cell-contract.md > Runner > Output): no record, and ps-run-layer exits 2\"); Runner chain (keeper stderr appended to `<reports>/<warm-id>.stderr.log`; keeper-wait outcomes)",
+   "issue": "For a cold child, exit 2's diagnostics reach ps-run-layer's stderr, because `_spawn` routes child stdout to stderr and stderr is inherited. run-phases.md tells the orchestrator '2 dengan baris output (anak exit 2) -> loop E2E berakhir; laporkan stderr-nya'. A keeper's stderr goes only to `<reports>/<warm-id>.stderr.log`, and the spec never makes ps-run-layer log that path or its tail. The orchestrator therefore has nothing to report. Separately, the keeper-wait END outcome for a keeper exit 2 is not in the list (`ok`, `keeper-start`, `keeper-stopped`, `keeper-gone`, `stopped`).",
+   "implementation_impact": "The E2E loop ends on a keeper input error with no visible reason in the run's stderr. The developer has to guess the keeper-wait outcome token for this path.",
+   "suggestion": "On a keeper exit 2 (and on keeper-start), ps-run-layer logs the stderr-log path plus its last N lines to its own stderr. Name the keeper-wait outcome for exit 2, for example `input-error`."
+  },
+  {
+   "id": "implementer-5",
+   "lens": "implementer",
+   "location": "Design Notes > Keeper stop (\"Before every keeper stop it makes (Mismatch, Reset fails, Iteration lost), the task first checks the run's stop threading.Event ...\")",
+   "issue": "The check runs only before the stop starts. Suppose JobStopped arrives while the executor task is already inside `fl.stop_job(warm-id)`, which waits for the keeper's teardown, up to JOB_STOP_GRACE plus artifact removal. The main thread returns 143, but interpreter shutdown joins the ThreadPoolExecutor worker (`ex.shutdown(wait=False)` does not prevent that). The process exits only when the keeper stop finishes. The outer `--stop-job` gives ps-run-layer the same 60 s grace before SIGKILL. The task also still holds the lease fd during that time.",
+   "implementation_impact": "The developer must guess whether an in-flight keeper stop should be abandoned, for example by running it in a daemon thread or polling the Event between `stop_job` phases, or allowed to finish. A slow `compose down -v` can turn exit 143 into -9. This is the same family as the deferred 'worker threads block in subprocess.run' item, but new for keeper stops.",
+   "suggestion": "State the intended behaviour. Either accept that an in-flight keeper stop finishes and say so in the spec (the exit code is preserved while keeper teardown stays under the grace), or run task-side keeper stops so that they cannot block process exit. Add a deferred-work entry if it is accepted."
+  },
+  {
+   "id": "implementer-6",
+   "lens": "implementer",
+   "location": "Always > Keeper (\"Once `session.json` exists, on SIGTERM or TTL expiry ... it first deletes `<tmp>/psm-warm/<warm-id>/`, then tears down\"); Design Notes > Lookup and liveness (dead dirs)",
+   "issue": "Only SIGTERM and TTL are specified as keeper exits after session.json. An uncaught exception in the idle loop is not. Examples: an OSError on stat or utime other than a missing lease, a bug, or a MemoryError. For that case the spec does not say whether the keeper tears down (a `finally`), deletes its directory, or exits with which rc. The directory is then only cleaned when a lookup by the same owner finds it dead. Owner tokens are minted per psm-validate invocation, and only this owner's lookups or Teardown delete dead dirs. So a dead dir left by an earlier invocation is never deleted by anyone: `--list-jobs` only reads.",
+   "implementation_impact": "The developer must decide the crash path, whether to wrap the idle loop in try/finally with teardown and dir deletion. Stale `<WARM_DIR>` entries and `.result.json` files accumulate across sessions.",
+   "suggestion": "Specify that any keeper exit after session.json goes through the same 'delete dir, then teardown' finally as SIGTERM. Note that dead dirs of other owners are left as a known leak (deferred-work), or let the lookup also delete dead dirs regardless of owner. Dead dirs are safe to delete, because only `foreign` needs protection."
+  },
+  {
+   "id": "implementer-7",
+   "lens": "implementer",
+   "location": "Design Notes > Lease and idle clock (\"opens it without O_CREAT (Keeper gone row) ...\"); I/O matrix rows 'Lease held' / 'Keeper gone'",
+   "issue": "Only two outcomes are mapped: ENOENT on open means Keeper gone, and a busy non-blocking flock means Lease held. Other errors are unmapped: EACCES or EPERM on open (another user's keeper in a shared /tmp, since WARM_DIR has no 1777 handling), ENOTDIR, or a flock error other than EWOULDBLOCK/EAGAIN. Fallback, crash or `keeper-gone` are all possible readings.",
+   "implementation_impact": "An unhandled OSError inside the executor task would surface as rc None (`crash` record) or an uncaught exception. Two developers would map these differently.",
+   "suggestion": "Add one sentence: any other OSError opening or locking the lease is a cold-boot fallback, logging `lease-error: <errno>`, and the keeper is not stopped."
+  },
+  {
+   "id": "implementer-8",
+   "lens": "implementer",
+   "location": "Always > Keeper (\"holds the container in the never-SLOW wait phase `idle` through `fl.wait_phase`, with the remaining TTL as its `ALIVE` detail\"); Design Notes > Lease and idle clock",
+   "issue": "The keeper stays in `idle` while an iteration holds the lease, and the idle clock is `max(session.json mtime, lease mtime)`, with the lease touched at acquire. So during a long iteration the 'remaining TTL' detail counts down to 0 and then goes negative, even though nothing will tear down until the lease is released. The spec does not say what the ALIVE detail shows while the lease is busy, or after the TTL elapsed with the lease held. SKILL.md and run-phases.md are told to explain `ALIVE idle` to the operator.",
+   "implementation_impact": "The keeper log will tell the operator that teardown is imminent or overdue during every long iteration. The developer must guess a format: clamp at 0, print 'ttl elapsed, lease busy', or something else.",
+   "suggestion": "Define the detail. For example, `ttl <remaining>m` while idle and not leased, `ttl elapsed, waiting for lease` once the TTL has elapsed with the lease busy, and never a negative value. Optionally the keeper can probe the lease non-blocking only for display. Note that this is cosmetic and must not take the lease before the TTL."
+  },
+  {
+   "id": "implementer-9",
+   "lens": "implementer",
+   "location": "Design Notes > session.json (\"`session`: the flashlight session dict as-is ... `fl._exec` and `_health_status` need it verbatim\")",
+   "issue": "Only `fl._exec(session, env, inner, timeout)` takes the session dict. `fl._health_status(container)` (ps-flashlight-run.py l.888) takes a container name. The iteration's gone check and ps-run-layer's pre-check must call it with `session[\"ps_container\"]`. In manual mode that checks only the PS container, never `session[\"db\"]`. The spec does not say whether 'container is running and healthy' (Mismatch row; cell-contract.md > Pre-iteration check) also covers the DB container.",
+   "implementation_impact": "This is a minor inaccuracy, but a developer following the text literally passes the dict and gets `docker inspect` on a non-string. It is also unclear whether a dead DB container in manual mode counts as a Mismatch.",
+   "suggestion": "Reword to '`fl._exec` needs it verbatim; health checks use `session.ps_container`', and state that only the PS container's health is compared, as the CAP-7 `reset_routine` does."
+  },
+  {
+   "id": "implementer-10",
+   "lens": "implementer",
+   "location": "Tasks > Docs > SKILL.md (\"On Activation, after step 2 (module known), runs `uv run scripts/ps-flashlight-run.py --list-jobs` and lists live keepers of other owner tokens for the module with their `--stop-job` command; stopping one needs Budi's OK\")",
+   "issue": "SKILL.md On Activation is shared with headless runs: step 1 already branches with 'headless: salinannya'. headless.md says a headless run has no operator and never touches a job it did not start. The task does not say whether headless runs skip the foreign-keeper listing, or what they do with it, since no one can give 'Budi's OK'.",
+   "implementation_impact": "A doc writer might add an interactive prompt to a path that headless callers (psm-develop, psm-cross-version, psm-scaffold, psm-optimize) also follow, which would make them stall or improvise.",
+   "suggestion": "Make the listing 'interactive only; headless skips it (a foreign keeper is never touched and only costs a slot until its TTL)', and add the matching sentence to headless.md next to 'tak ada warm container'."
+  }
+ ],
+ "duplicates_removed": [],
+ "clusters": []
+}

@@ -1,0 +1,62 @@
+[
+ {
+  "location": "I/O matrix 'Iteration lost' (rc in STOPPED_CODES) + Design Notes > Runner chain (stop threading.Event checkpoints) + ps-run-layer.py run_e2e/_SlotRun.finish (ex.shutdown(wait=False, cancel_futures=True))",
+  "issue": "The Event is re-checked only before the lease and before `_spawn`, never after `_spawn` returns. `--stop-job <ps-run-layer job>` SIGTERMs ps-run-layer and the iteration child together, because they share the Job ID. The child then exits 143, which is exactly the 'Iteration lost' rc that requires stopping the keeper. The spec does not say whether that keeper stop runs inside the executor task or in `_on_reaped`. `_on_reaped` runs on the main thread and never runs after JobStopped. `finish()` cannot cancel a running task, and concurrent.futures joins its worker threads at interpreter exit, so a keeper stop inside the task (`fl.stop_job`, up to JOB_STOP_GRACE) runs during shutdown. The same applies to a Mismatch `stop_job` already in progress.",
+  "implementation_impact": "Two implementers get opposite results. In one the keeper survives an operator stop. In the other, ps-run-layer hangs at exit while stopping the keeper, the outer --stop-job SIGKILLs it after its own 60 s grace, and the exit is -9 instead of 143. Neither is testable as specified.",
+  "suggestion": "State that the task checks the Event after `_spawn` returns and before any keeper stop, and returns with no side effect once it is set. Also say whether an operator stop mid-iteration leaves the keeper to TTL or orchestrator cleanup (deferred) or stops it, and from which thread. Add a runner test: JobStopped while the stubbed iteration is running gives exit 143 within the grace, and `fl.stop_job` is not called for the keeper (or is, per the decision)."
+ },
+ {
+  "location": "Design Notes > Records (keeper-start vs STOPPED_CODES exception); ps-flashlight-run.py stop_job (SIGKILL after JOB_STOP_GRACE)",
+  "issue": "The keeper-stopped exception covers only rc 143/-15. A keeper SIGTERMed by another party during `bring-up` or `wait-healthy` runs its `finally` teardown (`docker compose down -v`, bounded only by DOCKER_CMD_TIMEOUT = 120 s). If that exceeds stop_job's 60 s grace, stop_job escalates to SIGKILL, and the spawning run reaps rc -9. That falls into the generic 'Keeper start fails' row and appends a `keeper-start` record, which blocks `e2e_warm` for the rest of the session even though it was an external stop. This is not the decided 143/-15 case; it is the same situation surfacing with another exit code.",
+  "implementation_impact": "An operator stop or another run's Teardown during a slow keeper boot silently disables warm for the session, through a different path than the one Budi decided.",
+  "suggestion": "Have the keeper record that it was stopped as soon as SIGTERM arrives, before teardown starts: for example, write `-o` with `stopped: true` first. ps-run-layer then treats a keeper exit with that marker (whatever its rc) like 143/-15. Alternatively, document -9 as an accepted interim limitation."
+ },
+ {
+  "location": "Design Notes > Keeper stop ('SIGTERMs its keeper_pid ..., waits up to fl.JOB_STOP_GRACE for it to exit')",
+  "issue": "In the spawning run, the keeper is ps-run-layer's own unreaped Popen child. Once it exits it stays a zombie until `Popen.poll()/wait()` reaps it. `_pid_alive` uses `os.kill(pid, 0)`, which succeeds on a zombie. If the 'wait for it to exit' check uses `_pid_alive` or `/proc` existence instead of the Popen, it waits the full 60 s grace and then SIGKILLs a zombie. The spec says how a non-spawning run detects exit (the live rule) but not how the spawning run's stop path waits.",
+  "implementation_impact": "Every stop the spawning run makes on its own starting keeper (Stopped in keeper-wait, Mismatch during the starting window) can take the full grace. That races the outer --stop-job grace on ps-run-layer itself.",
+  "suggestion": "Say that when this run holds the keeper's Popen, it waits for exit with `Popen.wait(timeout=JOB_STOP_GRACE)` (which also reaps), and uses the cmdline-checked live rule only when there is no Popen. Add a unit test with a real short-lived child that exits on SIGTERM and assert the stop returns well under the grace."
+ },
+ {
+  "location": "Always > Shared state (`fl.WARM_DIR`) + Tasks > Tests ('WARM_DIR/JOB_REGISTRY/LOCK_DIR redirection in _run_full'); ps-run-layer.py flashlight() vs e2e_module()",
+  "issue": "The ps-run-layer process holds two separate ps-flashlight-run module objects. One is `flashlight()` = `plan_layers().fl`. The other is ps-e2e-run's own `fl`, reached through `e2e_module().fl`, which it loads with its own `spec_from_file_location`. The spec puts shared warm logic in ps-e2e-run: `warm_requested`, and implicitly any session.json/starting reader the keeper also needs. ps-run-layer reaches that logic through `e2e_module()`. Any of it that touches `fl.WARM_DIR`, `fl.stop_job`, `entry_state` or `_registry_entries` would use the e2e instance, whose paths the test redirection does not cover.",
+  "implementation_impact": "Runner tests can read or write the real `<tmp>/psm-warm` and `<tmp>/psm-jobs` (flaky, and dangerous on a host with live keepers). Production behaviour can also split across two WARM_DIR values if one is ever overridden.",
+  "suggestion": "State that ps-run-layer uses only `flashlight()` for WARM_DIR, registry, stop and health calls. Anything it imports from ps-e2e-run (`warm_requested`, session.json parsing) must be pure or take the directory and fl functions as parameters. Add a test that redirects `flashlight().WARM_DIR` and asserts that nothing is created under the real temp dir."
+ },
+ {
+  "location": "Tasks > ps-e2e-run.py ('Parameterize the CAP-7 snapshot and reset builders ... CAP-7 behaviour stays byte-identical') + Acceptance ('Existing assertions stay unmodified') + Verification",
+  "issue": "test-ps-e2e-run.py (around l.1234–1279) references `mod.snapshot_db_sh(prelude)`, `mod.reset_db_sh(prelude)` and the module constant `mod.RESET_FILES_SH` directly, and runs RESET_FILES_SH locally under `sh`. The spec does not require these names and one-argument signatures to survive the parameterization, so turning RESET_FILES_SH into a function silently breaks unmodified assertions. 'Byte-identical' also has no check: Verification does not rerun `tests/live/test-cap7-live.py`, the only test that runs the CAP-7 reset against real images.",
+  "implementation_impact": "Either existing tests break (which the acceptance criteria forbid), or the implementer keeps duplicate builders. A CAP-7 regression from the refactor can then go undetected.",
+  "suggestion": "Require keeping `RESET_FILES_SH`, `snapshot_db_sh(prelude)` and `reset_db_sh(prelude)` as the CAP-7 defaults (new keyword parameters only). Add a unit test asserting the default outputs equal pinned strings captured at baseline 9867e85. Add `test-cap7-live.py` to Verification (expected exit 0 or SKIPPED)."
+ },
+ {
+  "location": "Always > ps-run-layer (`keeper-wait` as fl.wait_phase) + Always > Keeper (`idle` wait phase) + Design Notes > Records",
+  "issue": "Phase entries are `{seconds, outcome}`, and the outcome is whatever `wait_phase.end(outcome)` is given. The spec names only `stopped` (keeper-wait closed on JobStopped). It does not name the keeper-wait outcome for session.json appearing, keeper-start, keeper-stopped, keeper-gone or keeper-dead, or the keeper's `END idle` outcome for TTL versus SIGTERM.",
+  "implementation_impact": "Records and progress logs carry ad-hoc strings, so tests cannot assert them and operators reading `END keeper-wait <x>` get inconsistent vocabulary between implementations.",
+  "suggestion": "Fix the vocabulary. keeper-wait: `ok` (session.json), `keeper-exit` (keeper-start), `keeper-stopped`, `keeper-gone`, `stopped`. idle: `ttl`, `stopped`. Assert these in the matrix tests."
+ },
+ {
+  "location": "Design Notes > Records > `stopped` in keeper-wait ('A run that did not spawn the keeper uses its own RUN_ID for boot_id and run_id')",
+  "issue": "'Its own RUN_ID' is ambiguous. It could mean ps-run-layer's process RUN_ID (`fl.RUN_ID`, the `ctx['run_id']` that build_record uses when no child ran) or the cell's claim RUN_ID (`claim_of[ver]`). For an attach-kind cell the Runner chain says the claim is dropped, but the claim id still exists in `claim_of`.",
+  "implementation_impact": "Different implementations emit different `boot_id`/`run_id` values, and a test written against one fails on the other.",
+  "suggestion": "Say 'ps-run-layer's own process RUN_ID (`fl.RUN_ID`, as for records of cells whose child never ran)' and assert it in the 'Starting keeper found + stopped' test."
+ },
+ {
+  "location": "Intent ('plan ... not changed') vs Boundaries (keeper per (module, V, owner)); ps-plan-layers.py l.786–788 (WARM_BLOCK_REASONS checked on focus_recs only)",
+  "issue": "The plan checks `warm-reset`/`keeper-start` only in the focus cell's own history, but the keeper and its reset are per version, shared by every browser of V. After a `warm-reset` on V:chromium, for example `reset-opcache` failing on that tag's web tier, which is deterministic per image, a loop-back to V:firefox (a tier-1 failure on the canary version's other browser) derives `e2e_warm: true` again. A new keeper is booted on the same tag and fails the same way, costing a full boot and another infra-cause record.",
+  "implementation_impact": "Predictable wasted keeper boots, and an extra infra-cause record that pushes the cell toward `blocked-infra`. The spec neither handles nor acknowledges this.",
+  "suggestion": "Changing the plan is Ask First, so either ask Budi to widen the WARM_BLOCK check to every configured browser of the focus version, or record it explicitly in the deferred list or Spec Change Log as a known interim limitation."
+ },
+ {
+  "location": "Design Notes > Runner chain (keeper stderr to `<reports>/<warm-id>.stderr.log`) + cell-contract Chain (`--progress-file <reports>/<warm-id>.progress.log`) + Records > keeper-start (`errors: [\"keeper exited rc=<rc> without result\"]`)",
+  "issue": "Each keeper leaves two files in the shared reports dir. A new warm-id is minted on every start, and nothing ever deletes them: the spec deletes `-o` and the warm directory, never these. Separately, when `-o` is missing, the keeper-start `errors` entry does not name the stderr log, which is the only place the keeper's traceback lives.",
+  "implementation_impact": "Unbounded growth of `*-e2e-warm-*.{progress,stderr}.log` across sessions (the reports dir may sit inside the module and is copied into containers by `install`). A keeper-start record is not diagnosable from the record alone.",
+  "suggestion": "Say that ps-run-layer deletes `<warm-id>.stderr.log` when it is empty, together with `-o`, and either prunes keeper logs older than N days at Teardown or documents them as operator-cleaned. Make the fallback error `keeper exited rc=<rc> without result (see <reports>/<warm-id>.stderr.log)`."
+ },
+ {
+  "location": "Tasks > Docs (SKILL.md / run-phases.md: keepers 'found with --list-jobs by owner token and module'); Always > --list-jobs (job-level `module` = realpath)",
+  "issue": "The orchestrator is an LLM that must filter `--list-jobs` JSON by the job-level `module`, which is a realpath. It usually holds the module path as given, which can be a symlink, a relative path, or `~`. The docs tasks do not tell it to compare against the realpath. They also do not mention that the job-level `module` differs from the process-level `module` (basename) in the same JSON.",
+  "implementation_impact": "Keepers are missed at hosting-loop end, stop convergence and session end. They then hold a daemon-wide slot until TTL (60 min), or the orchestrator stops the wrong job.",
+  "suggestion": "Have the docs state: compare `jobs[].owner` to the session token and `jobs[].module` (job level, not `processes[].module`) to `realpath(<module>)`. Alternatively, have them use the warm Job ID that ps-run-layer logs on stderr at each warm run, and give the exact jq-free selection rule."
+ }
+]

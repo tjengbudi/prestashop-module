@@ -1,0 +1,87 @@
+{
+ "round": 1,
+ "critical_high": 11,
+ "fixed": 11,
+ "escalated": 0,
+ "dropped": 0,
+ "code_defects": 0,
+ "questions_for_budi": [],
+ "medium_low": [
+  {
+   "location": "adversarial-4",
+   "issue": "Stopped mid-iteration leaves in-container reset/install orphans that can race the next attach (rare; scope: dirty marker or in-container flock)."
+  },
+  {
+   "location": "adversarial-5",
+   "issue": "Lease held only by ps-run-layer; SIGKILL of ps-run-layer orphans the iteration child (rare; pass_fds suggestion)."
+  },
+  {
+   "location": "adversarial-6",
+   "issue": "Container vanishes while keeper stays alive: later runs pay a Mismatch stop before cold (handled, cost only)."
+  },
+  {
+   "location": "adversarial-7",
+   "issue": "Image tag compared, not image ID (scope expansion)."
+  },
+  {
+   "location": "adversarial-8",
+   "issue": "Pristine keeper still runs the three resets on its first iteration (optimisation, scope)."
+  },
+  {
+   "location": "adversarial-9",
+   "issue": "Probe reload target at baseline (scope)."
+  },
+  {
+   "location": "adversarial-11",
+   "issue": "No TTL ceiling (scope)."
+  },
+  {
+   "location": "adversarial-12",
+   "issue": "Foreign-uid WARM_DIR test mechanism unnamed (patch os.geteuid)."
+  },
+  {
+   "location": "adversarial-13",
+   "issue": "Runner chain bullet too long; split into labelled sub-bullets (structure)."
+  },
+  {
+   "location": "edge-case-6",
+   "issue": "Task result kinds list omits input-error/stopped (behaviour specified in Records/Runner chain)."
+  },
+  {
+   "location": "edge-case-7",
+   "issue": "Module path retargeted/renamed leaves old keeper until TTL (rare)."
+  },
+  {
+   "location": "implementer-12",
+   "issue": "Live test docroot artefact location and positive control for the to-be-deleted module file."
+  },
+  {
+   "location": "implementer-13",
+   "issue": "_exec_stub keys baseline as snapshot-db (sentinel-keyed); note for test authors."
+  },
+  {
+   "location": "implementer-14",
+   "issue": "Drift test file is test-ps-flashlight-run.py (findable via 'next to DEFAULT_E2E_SLOTS')."
+  },
+  {
+   "location": "implementer-15",
+   "issue": "SKILL.md Lapis 4 command could show [--warm] too."
+  },
+  {
+   "location": "implementer-16",
+   "issue": "Spawn-failure keeper-start boot_id = claim RUN_ID though no bring-up ran."
+  },
+  {
+   "location": "implementer-17",
+   "issue": "Lease held row names no log token (e.g. lease-held)."
+  },
+  {
+   "location": "implementer-18",
+   "issue": "Stopped in keeper-wait order list omits dir/-o deletion (covered by Warm directory general rule)."
+  },
+  {
+   "location": "implementer-19",
+   "issue": "Keeper dead row wording could include a keeper spawned by this run."
+  }
+ ]
+}

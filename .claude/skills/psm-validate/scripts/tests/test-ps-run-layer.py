@@ -91,7 +91,29 @@ def _no_cleanup():
     return {"mode": "cleanup-orphans", "status": "ran", "removed": [], "skipped": [], "errors": []}
 
 
-def _run_full(argv, fake, docker=True, *, usage=None, cleanup=None, seed=None):
+class _EmptyDir:
+    """Pengganti WARM_DIR yang tak pernah dibuat (iterdir kosong, path apa pun tak ada)."""
+
+    def iterdir(self):
+        return iter(())
+
+    def glob(self, pattern):
+        return iter(())
+
+    def __truediv__(self, other):
+        return Path("/nonexistent-psm-warm") / other
+
+
+def _no_keeper(cmd, stderr):
+    raise AssertionError("keeper Popen tak diharapkan di test ini")
+
+
+def _no_stop(job_id, *a, **k):
+    return {"mode": "stop-job", "job": job_id, "status": "not-found"}
+
+
+def _run_full(argv, fake, docker=True, *, usage=None, cleanup=None, seed=None, keeper=None,
+              stop=None, health=None, liveness=None, warm_seed=None, after=None):
     """Jalankan main() dengan anak palsu & Docker di-stub. Return (exit_code, stderr, stdout).
 
     stderr ikut dikembalikan karena beberapa gerbang menghasilkan exit code yang SAMA lewat
@@ -103,10 +125,20 @@ def _run_full(argv, fake, docker=True, *, usage=None, cleanup=None, seed=None):
     (`usage`, default daemon kosong) dan `--cleanup-orphans` (`cleanup`) di-stub; JOB_REGISTRY
     dan LOCK_DIR menunjuk folder temp BARU per panggilan (`seed(registry_dir)` boleh mengisinya
     dulu); SLOT_POLL & PROGRESS_HEARTBEAT dikecilkan.
+
+    Warm (CAP-5): WARM_DIR ikut dialihkan ke folder temp itu (`warm_seed(warm_dir)` boleh
+    mengisinya); Popen keeper (`keeper`, default: gagal keras), `fl.stop_job` (`stop`, default
+    no-op `not-found` — tak pernah menyentuh daemon), `fl._health_status` (`health`, default
+    `healthy`) dan helper liveness (`liveness`, default asli) di-stub; KEEPER_WAIT_TICK,
+    WARM_STOP_SETTLE dan JOB_STOP_GRACE dikecilkan. `after(warm_dir)` dipanggil sesudah main()
+    selagi folder temp & pengalihan masih ada (untuk memeriksa sisa direktori warm / registry).
     """
     fl = mod.flashlight()
     saved = (mod._spawn, fl.docker_available, fl.daemon_slot_usage, fl.cleanup_orphans,
              fl.JOB_REGISTRY, fl.LOCK_DIR, mod.SLOT_POLL, fl.PROGRESS_HEARTBEAT)
+    saved_warm = (fl.WARM_DIR, fl.stop_job, fl._health_status, mod._keeper_popen,
+                  mod.keeper_liveness, mod.KEEPER_WAIT_TICK, mod.WARM_STOP_SETTLE,
+                  fl.JOB_STOP_GRACE)
     reg_tmp = tempfile.mkdtemp(prefix="psm-test-reg-")
     mod._spawn = fake
     fl.docker_available = lambda: docker
@@ -116,15 +148,31 @@ def _run_full(argv, fake, docker=True, *, usage=None, cleanup=None, seed=None):
     fl.LOCK_DIR = Path(reg_tmp) / "psm-locks"
     mod.SLOT_POLL = 0.02
     fl.PROGRESS_HEARTBEAT = 0.02
+    fl.WARM_DIR = Path(reg_tmp) / "psm-warm"
+    fl.stop_job = stop or _no_stop
+    fl._health_status = health or (lambda container: "healthy")
+    mod._keeper_popen = keeper or _no_keeper
+    if liveness is not None:
+        mod.keeper_liveness = liveness
+    mod.KEEPER_WAIT_TICK = 0.02
+    mod.WARM_STOP_SETTLE = 0.5
+    fl.JOB_STOP_GRACE = 3
     if seed:
         seed(fl.JOB_REGISTRY)
+    if warm_seed:
+        warm_seed(fl.WARM_DIR)
     buf, out = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(out):
             rc = mod.main(argv)
+        if after:
+            after(fl.WARM_DIR if fl.WARM_DIR.is_dir() else _EmptyDir())
     finally:
         (mod._spawn, fl.docker_available, fl.daemon_slot_usage, fl.cleanup_orphans,
          fl.JOB_REGISTRY, fl.LOCK_DIR, mod.SLOT_POLL, fl.PROGRESS_HEARTBEAT) = saved
+        (fl.WARM_DIR, fl.stop_job, fl._health_status, mod._keeper_popen,
+         mod.keeper_liveness, mod.KEEPER_WAIT_TICK, mod.WARM_STOP_SETTLE,
+         fl.JOB_STOP_GRACE) = saved_warm
         import shutil as _sh0
         _sh0.rmtree(reg_tmp, ignore_errors=True)
     kept = re.search(r"DIPERTAHANKAN untuk diagnosis: (\S+)", buf.getvalue())
@@ -2808,6 +2856,1590 @@ def test_e2e_cap4_bad_input():
     return ok
 
 
+# ---------------------------------------------------------------------------
+# CAP-5: container warm (--warm) — rantai runner, rekaman, Teardown, input error
+# ---------------------------------------------------------------------------
+import fcntl as _fcntl
+import signal as _signal
+import threading as _threading
+
+WARM_CELL = "9.1:chromium"
+WARM_ID_RE = re.compile(r"^mymod-e2e-warm-\d{4}-[0-9a-f]{4}$")
+# PID di atas pid_max Linux terbesar (2^22): kill() selalu ESRCH — keeper palsu tak pernah
+# menyinyal proses nyata.
+SAFE_PID = 4194304 + 4242
+
+
+class FakeProc:
+    """Proses keeper palsu (Popen): poll/wait/terminate/kill; `exit(rc)` = keeper keluar."""
+
+    def __init__(self, pid=SAFE_PID):
+        self.pid, self.returncode = pid, None
+        self.terminated = self.killed = False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        deadline = time.monotonic() + (timeout or 0)
+        while self.returncode is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("keeper", timeout)
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+        if self.returncode is None:
+            self.returncode = -15
+
+    def kill(self):
+        self.killed = True
+        if self.returncode is None:
+            self.returncode = -9
+
+    def exit(self, rc):
+        self.returncode = rc
+
+
+class FakeKeeper:
+    """Popen keeper palsu: merekam argv; `act(proc, wid, cmd)` (perilaku keeper) jalan di thread
+    sesudah `delay`. `exc` = Popen melempar (spawn gagal)."""
+
+    def __init__(self, act=None, delay=0.0, exc=None):
+        self.cmds, self.procs, self.wids = [], [], []
+        self.act, self.delay, self.exc = act, delay, exc
+        self.starting_seen = []
+
+    def __call__(self, cmd, stderr):
+        if self.exc is not None:
+            raise self.exc
+        self.cmds.append(list(cmd))
+        wid = cmd[cmd.index("--job-id") + 1]
+        self.wids.append(wid)
+        proc = FakeProc()
+        self.procs.append(proc)
+        if self.act:
+            _threading.Thread(target=self._run, args=(proc, wid, list(cmd)), daemon=True).start()
+        return proc
+
+    def _run(self, proc, wid, cmd):
+        time.sleep(self.delay)
+        self.starting_seen.append(FL.read_private_json(FL.WARM_DIR / wid / "starting"))
+        self.act(proc, wid, cmd)
+
+
+class StopRec:
+    """`fl.stop_job` palsu: merekam warm-id (+ hook saat dipanggil)."""
+
+    def __init__(self, hook=None):
+        self.calls, self.hook = [], hook
+
+    def __call__(self, job_id, *a, **k):
+        self.calls.append(job_id)
+        if self.hook:
+            self.hook(job_id)
+        return {"mode": "stop-job", "job": job_id, "status": "stopped"}
+
+
+def _live(fl, wid, info):
+    return "live"
+
+
+def _tag(ver):
+    return FL.resolve_tag(FL.parse_tag_map(None, None), ver)
+
+
+def _session_payload(m, ver, *, cmd=None, cfg=None, owner=SESSION, **over):
+    """session.json keeper yang LOLOS pre-iteration check (requested = warm_requested argv keeper)."""
+    argv = cmd[2:] if cmd else [m, "--versions", ver, *(["--config", cfg] if cfg else [])]
+    st = os.stat(os.path.realpath(m))
+    p = {"owner": owner, "keeper_pid": SAFE_PID, "module": os.path.realpath(m),
+         "module_inode": [st.st_dev, st.st_ino], "version": ver, "image_tag": _tag(ver),
+         "requested": mod.e2e_module().warm_requested(argv),
+         "resolved": {"orchestrator": "compose", "ps_domain": "localhost:8123", "port": 8123},
+         "session": {"mode": "compose", "project": "p", "compose_file": "/x/c.yml",
+                     "tmpdir": "/x", "ps_container": "psm-fl-x-ps"},
+         "progress_file": None, "boot_id": "keeperboot01",
+         "boot_phases": {"pull": {"seconds": 1.0, "outcome": "ok"},
+                         "wait-healthy": {"seconds": 20.0, "outcome": "ok"}},
+         "wall_clock": 33.5}
+    p.update(over)
+    return p
+
+
+def _trusted_dir(warm_dir):
+    if not warm_dir.exists():
+        os.mkdir(warm_dir, 0o700)
+        os.chmod(warm_dir, 0o700)
+
+
+def _write_keeper(wid, *, session=None, starting=None, lease=True, register=True):
+    """Direktori keeper di WARM_DIR (dialihkan). Keeper ber-session.json juga terdaftar di
+    registry (seperti keeper nyata: job_register sebelum boot), kecuali `register=False`."""
+    _trusted_dir(FL.WARM_DIR)
+    d = FL.WARM_DIR / wid
+    d.mkdir(mode=0o700, exist_ok=True)
+    if lease and not (d / "lease").exists():
+        os.close(os.open(d / "lease", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    if starting is not None:
+        FL.write_private_json(d / "starting", starting)
+    if session is not None:
+        FL.write_private_json(d / "session.json", session)
+        if register:
+            _seed_entry(FL.JOB_REGISTRY, wid, session.get("keeper_pid") or SAFE_PID, [],
+                        run=session.get("boot_id"), script="ps-e2e-run.py")
+
+
+def _act_session(m, **over):
+    """Perilaku keeper: lease + session.json (boot_id = RUN_ID klaimnya)."""
+    def act(proc, wid, cmd):
+        ver = cmd[cmd.index("--versions") + 1]
+        payload = _session_payload(m, ver, cmd=cmd, keeper_pid=proc.pid,
+                                   boot_id=cmd[cmd.index("--run-id") + 1])
+        payload.update(over)
+        _write_keeper(wid, session=payload)
+    return act
+
+
+def _act_exit(rc, result=None, raw=None):
+    """Perilaku keeper: keluar `rc` sebelum session.json; `-o` = result (dict) / raw (teks)."""
+    def act(proc, wid, cmd):
+        out = Path(cmd[cmd.index("-o") + 1])
+        if result is not None:
+            FL.write_private_json(out, result)
+        elif raw is not None:
+            out.write_text(raw, encoding="utf-8")
+        proc.exit(rc)
+    return act
+
+
+def _warm_behave(ref, *, kind="pass", cell_reason=None, cell_errors=None, rc=None):
+    """Anak palsu: iterasi (`--use-warm` di argv) -> payload boot warm; selain itu dingin."""
+    def behave(ver, engines):
+        cmd = ref[0].cmds[-1]
+        p = _child_payload(ver, engines, kind=kind if "--use-warm" in cmd else "pass",
+                           tag=_tag(ver))
+        code = 3 if kind == "fail" else 0
+        if "--use-warm" in cmd:
+            vres = p["versions"][ver]
+            run = cmd[cmd.index("--run-id") + 1]
+            vres.update(boot="warm", boot_id=f"keeperboot01#{run}", run_id=run)
+            if cell_reason:
+                e2e = mod.e2e_module()
+                for e in engines:
+                    cell = vres["cells"][e]
+                    e2e._child_state(cell, cell_reason, cell_errors)
+                    if cell_errors is None:
+                        cell.pop("errors", None)
+                    for k in ("findings", "inconclusive", "parallel_only", "scenario_set"):
+                        cell[k] = None
+                code = 1
+        return p, (code if rc is None else rc)
+    return behave
+
+
+def _warm_child(**kw):
+    ref = [None]
+    fake = E2EChild(_warm_behave(ref, **kw))
+    ref[0] = fake
+    return fake
+
+
+def _warm_argv(rep, m, cfg, cell=WARM_CELL, more=(), extra=()):
+    return _e2e(rep, m, cfg, "--cells", cell, more=["--warm", *more], extra=extra)
+
+
+def _iter_cmds(fake):
+    return [c for c in fake.cmds if "--use-warm" in c]
+
+
+def _cold_cmds(fake):
+    return [c for c in fake.cmds if "--use-warm" not in c]
+
+
+def _phase_tokens(rep, ver):
+    return [(_tok(ln)[0], ln.split()[6] if len(ln.split()) > 6 else "") for ln in
+            _log_lines(rep, ver)]
+
+
+def _warm_cfg(tmp, **more):
+    return _cfg(tmp, versions="8.1,9.1", browsers="chromium,firefox", **more)
+
+
+def test_e2e_warm_start():
+    """Baris Start + AC `boot: warm` / is_gate_grade false + argv keeper + dua Job ID."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper(_act_session(m), delay=0.15)
+        fake = _warm_child()
+        stop = StopRec()
+        after = {}
+
+        def inspect(warm_dir):
+            after["session"] = any(warm_dir.glob("*/session.json"))
+            ents = [json.loads(f.read_text()) for f in FL.JOB_REGISTRY.glob("*/*.json")]
+            after["claims"] = [c for e in ents if e.get("pid") == FL.OWNER_PID
+                               for c in (e.get("slot_claims") or [])]
+        rc, err, out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, stop=stop,
+                                 liveness=_live, after=inspect)
+        ok &= check("Start: exit 0, satu keeper di-spawn, satu iterasi, tanpa anak dingin",
+                    rc == 0 and len(keeper.cmds) == 1 and len(_iter_cmds(fake)) == 1
+                    and _cold_cmds(fake) == [])
+        kc = keeper.cmds[0] if keeper.cmds else []
+        wid = keeper.wids[0] if keeper.wids else ""
+
+        def val(flag):
+            return kc[kc.index(flag) + 1] if flag in kc else None
+        ok &= check("keeper: Job ID warm <module>-e2e-warm-<HHMM>-<hex>", bool(WARM_ID_RE.match(wid)))
+        ok &= check("keeper argv: sys.executable ps-e2e-run.py <module> --versions 9.1 --keep-warm",
+                    kc[:3] == [sys.executable, str(SCRIPTS / "ps-e2e-run.py"), m]
+                    and val("--versions") == "9.1" and "--keep-warm" in kc)
+        ok &= check("keeper argv: --slot-cost 1, --warm-ttl 60 (default), --warm-owner <session>",
+                    val("--slot-cost") == "1" and val("--warm-ttl") == "60"
+                    and val("--warm-owner") == SESSION)
+        ok &= check("keeper argv: --progress-file <reports>/<warm-id>.progress.log, -o "
+                    "<WARM_DIR>/<warm-id>.result.json, --config diteruskan",
+                    val("--progress-file") == str(Path(rep) / f"{wid}.progress.log")
+                    and val("-o").endswith(f"/psm-warm/{wid}.result.json")
+                    and val("--config") == cfg)
+        ok &= check("keeper argv: tanpa --engines/--scenarios/--progress-append",
+                    not any(t.startswith(("--engines", "--scenarios", "--progress-append"))
+                            for t in kc))
+        st = keeper.starting_seen[0] if keeper.starting_seen else None
+        ok &= check("`starting` ditulis sesudah Popen: owner, module realpath, versi, keeper_pid",
+                    st == {"owner": SESSION, "module": os.path.realpath(m), "version": "9.1",
+                           "keeper_pid": SAFE_PID})
+        ic = _iter_cmds(fake)[0] if _iter_cmds(fake) else []
+        claim = val("--run-id")
+        irun = ic[ic.index("--run-id") + 1] if "--run-id" in ic else None
+        ok &= check("iterasi: --use-warm <warm-id>, tanpa --slot-cost, RUN_ID baru != klaim",
+                    ic[ic.index("--use-warm") + 1] == wid and "--slot-cost" not in ic
+                    and irun and irun != claim and "--progress-append" in ic
+                    and ic[ic.index("--engines") + 1] == "chromium")
+        recs = _hist(rep, "9.1", "chromium")
+        r = recs[0] if recs else {}
+        ok &= check("rekaman: satu, boot warm, run_id = RUN_ID iterasi, kunci persis",
+                    len(recs) == 1 and r.get("boot") == "warm" and r.get("run_id") == irun
+                    and set(r) == RECORD_FIELDS and r.get("state") == "pass")
+        ok &= check("AC: rekaman warm nyata -> is_gate_grade false",
+                    r and not PL.is_gate_grade(r, PL.source_fingerprint(m, rep), _tag("9.1")))
+        ok &= check("keeper_boot = {boot_id, boot_phases, wall_clock} dari session.json",
+                    r.get("keeper_boot") == {"boot_id": claim,
+                                             "boot_phases": _session_payload(m, "9.1")["boot_phases"],
+                                             "wall_clock": 33.5})
+        pd = r.get("phase_durations") or {}
+        ok &= check("phase_durations: wait-slots & keeper-wait outcome ok",
+                    pd.get("wait-slots", {}).get("outcome") == "ok"
+                    and pd.get("keeper-wait", {}).get("outcome") == "ok"
+                    and "browser:chromium" in pd and "wait-slots#2" not in pd)
+        lines = _log_lines(rep, "9.1")
+        kw_alive = [ln for ln in lines if " ALIVE keeper-wait " in ln]
+        ok &= check("log versi: START/END keeper-wait; ALIVE menyebut <reports>/<warm-id>.progress.log",
+                    any(" START keeper-wait " in ln for ln in lines)
+                    and any(" END keeper-wait ok" in ln for ln in lines)
+                    and bool(kw_alive) and all(f"{wid}.progress.log" in ln for ln in kw_alive))
+        both = [ln for ln in err.splitlines() if wid in ln and "mymod-e2e-" in ln.replace(wid, "")]
+        ok &= check("SATU baris log memuat Job ID run ini DAN warm Job ID (stderr)", len(both) >= 1)
+        ok &= check("stdout = hanya baris output JSON", len(out.strip().splitlines()) == 1
+                    and _line(out)["appended"] == [WARM_CELL])
+        ok &= check("keeper tak dihentikan (pass); klaim keeper dilepas, direktori milik keeper tetap",
+                    stop.calls == [] and after.get("session") is True
+                    and after.get("claims") == [])
+    # psm_e2e_warm_ttl dari config -> --warm-ttl
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp, psm_e2e_warm_ttl="15")
+        keeper = FakeKeeper(_act_session(m))
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                                   liveness=_live)
+        kc = keeper.cmds[0] if keeper.cmds else []
+        ok &= check("psm_e2e_warm_ttl=15 di config -> keeper --warm-ttl 15",
+                    rc == 0 and "--warm-ttl" in kc and kc[kc.index("--warm-ttl") + 1] == "15")
+    # no-slots seperti sel dingin
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper(_act_session(m))
+        rc, _err, _out = _run_full(
+            _warm_argv(rep, m, cfg, more=["--slots", "1"], extra=["--startup-timeout", "0"]),
+            _warm_child(), keeper=keeper, liveness=_live,
+            usage=_usage(1, [{"job": "other", "host": "h", "cost": 1, "run": "r1"}]))
+        recs = _hist(rep, "9.1", "chromium")
+        ok &= check("cap penuh: keeper tak di-spawn, rekaman no-slots (seperti sel dingin), exit 1",
+                    rc == 1 and keeper.cmds == [] and [x["reason"] for x in recs] == ["no-slots"])
+    return ok
+
+
+def _reuse_seed(m, wid="mymod-e2e-warm-1200-aaaa", **over):
+    def seed(warm_dir):
+        _trusted_dir(warm_dir)
+        _write_keeper(wid, session=_session_payload(m, "9.1", **over))
+    return seed
+
+
+def test_e2e_warm_reuse():
+    """Baris Reuse: keeper hidup ber-session.json -> tanpa admisi/keeper-wait, keeper_boot null."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        wid = "mymod-e2e-warm-1200-aaaa"
+        counts = []
+
+        def usage():
+            counts.append(1)
+            return (0, [], None)
+        fake = _warm_child()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, usage=usage, liveness=_live,
+                                  warm_seed=_reuse_seed(m, wid))
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("Reuse: exit 0, tanpa keeper Popen (default gagal keras), tanpa hitungan slot",
+                    rc == 0 and counts == [])
+        ic = _iter_cmds(fake)
+        ok &= check("Reuse: satu iterasi --use-warm <warm-id> yang ada",
+                    len(fake.cmds) == 1 and len(ic) == 1 and ic[0][ic[0].index("--use-warm") + 1] == wid)
+        pd = r.get("phase_durations") or {}
+        ok &= check("Reuse: wait-slots ok, tanpa keeper-wait; keeper_boot null; boot warm",
+                    pd.get("wait-slots", {}).get("outcome") == "ok" and "keeper-wait" not in pd
+                    and r.get("keeper_boot") is None and r.get("boot") == "warm")
+        toks = _phase_tokens(rep, "9.1")
+        ok &= check("Reuse: log versi tanpa keeper-wait / bring-up / wait-healthy (sisi runner)",
+                    not any(ph in ("keeper-wait", "bring-up", "wait-healthy") for _t, ph in toks))
+        ok &= check("Reuse: satu baris log dgn kedua Job ID", any(wid in ln and "mymod-e2e-" in
+                                                                  ln.replace(wid, "") for ln in
+                                                                  err.splitlines()))
+    return ok
+
+
+def test_e2e_warm_lease_touch():
+    """Lease: diambil non-blocking selama iterasi, mtime di-utime (jam idle keeper)."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        wid = "mymod-e2e-warm-1200-aaaa"
+        seen = {}
+
+        def hook(ver):
+            lease = FL.WARM_DIR / wid / "lease"
+            fd = os.open(lease, os.O_RDWR)
+            try:
+                try:
+                    _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    seen["busy"] = False
+                except BlockingIOError:
+                    seen["busy"] = True
+            finally:
+                os.close(fd)
+            seen["mtime"] = os.stat(lease).st_mtime
+
+        def seed(warm_dir):
+            _reuse_seed(m, wid)(warm_dir)
+            os.utime(warm_dir / wid / "lease", (1000, 1000))
+        ref = [None]
+        fake = E2EChild(_warm_behave(ref), hook=hook)
+        ref[0] = fake
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live, warm_seed=seed)
+        ok &= check("lease dipegang selama anak iterasi jalan (flock lain = sibuk)",
+                    rc == 0 and seen.get("busy") is True)
+        ok &= check("lease di-utime sesudah flock (mtime bukan lagi 1000)",
+                    seen.get("mtime", 1000) > 1000)
+    return ok
+
+
+def test_e2e_warm_keeper_start():
+    """Baris Keeper start fails + Spawn gagal + keeper exit 2."""
+    ok = True
+    res = {"errors": ["wait-healthy: timeout"], "boot_phases": {"pull": {"seconds": 2.0,
+                                                                          "outcome": "ok"}}}
+    # "-o hilang" (rc 1 tanpa berkas -o) kini = keeper-gone (fallback dingin), bukan keeper-start:
+    # keeper menulis -o SETIAP keluar sebelum session.json, jadi -o yang tak ada berarti ia sudah
+    # melewati session.json — diuji di test_e2e_warm_review_patches.
+    for label, act, exp_err, exp_bp in (
+            ("-o sah", _act_exit(1, result=res), res["errors"], res["boot_phases"]),
+            ("-o salah bentuk", _act_exit(1, raw='{"errors": "x"}'),
+             ["keeper exited rc=1 without result"], None)):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            keeper = FakeKeeper(act, delay=0.05)
+            fake = _warm_child()
+            stop = StopRec()
+            left = {}
+            rc, err, out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, stop=stop,
+                                     liveness=_live,
+                                     after=lambda wd: left.setdefault("x", sorted(
+                                         x.name for x in wd.iterdir())))
+            recs = _hist(rep, "9.1", "chromium")
+            r = recs[0] if recs else {}
+            claim = keeper.cmds[0][keeper.cmds[0].index("--run-id") + 1] if keeper.cmds else None
+            ok &= check(f"keeper-start ({label}): exit 1, tanpa anak, satu rekaman inconclusive",
+                        rc == 1 and fake.cmds == [] and len(recs) == 1
+                        and (r.get("state"), r.get("reason")) == ("inconclusive", "keeper-start"))
+            ok &= check(f"keeper-start ({label}): errors/boot_phases dari -o",
+                        r.get("errors") == exp_err and r.get("boot_phases") == exp_bp)
+            pd = r.get("phase_durations") or {}
+            ok &= check(f"keeper-start ({label}): boot warm, boot_id = run_id = klaim keeper; "
+                        "wait-slots + keeper-wait(keeper-start); sesi ini",
+                        r.get("boot") == "warm" and r.get("boot_id") == claim
+                        and r.get("run_id") == claim and r.get("session") == SESSION
+                        and set(pd) == {"wait-slots", "keeper-wait"}
+                        and pd["keeper-wait"]["outcome"] == "keeper-start"
+                        and r.get("keeper_boot") is None)
+            ok &= check(f"keeper-start ({label}): -o & direktori warm dihapus, keeper tak "
+                        "dihentikan", stop.calls == [] and left.get("x") == [])
+    # Popen OSError -> keeper-start `keeper spawn failed`, tanpa keeper-wait
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper(exc=OSError("no such interpreter"))
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                                   liveness=_live)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("spawn gagal: keeper-start, errors [keeper spawn failed: ...], boot_phases "
+                    "null, tanpa keeper-wait, exit 1",
+                    rc == 1 and r.get("reason") == "keeper-start"
+                    and r.get("errors") == ["keeper spawn failed: no such interpreter"]
+                    and r.get("boot_phases") is None
+                    and set(r.get("phase_durations") or {}) == {"wait-slots"})
+    # keeper exit 2 -> tanpa rekaman, keeper-wait input-error, log stderr keeper, exit 2
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper(_act_exit(2), delay=0.05)
+        rc, err, out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                                 liveness=_live)
+        wid = keeper.wids[0] if keeper.wids else "x"
+        ok &= check("keeper exit 2: exit 2, tanpa rekaman, log menyebut <warm-id>.stderr.log",
+                    rc == 2 and _hist(rep, "9.1", "chromium") == []
+                    and f"{wid}.stderr.log" in err)
+        ok &= check("keeper exit 2: keeper-wait END input-error",
+                    any(" END keeper-wait input-error" in ln for ln in _log_lines(rep, "9.1")))
+    return ok
+
+
+def test_e2e_warm_plan_ac():
+    """AC plan: cold full fail -> e2e_warm true; keeper stub keluar sebelum session.json ->
+    rekaman keeper-start (sesi ini, boot warm) -> plan berikut e2e_warm false."""
+    ok = True
+
+    def plan(m, rep, cfg):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = PL.main([m, "--session", SESSION, "--reports-dir", rep, "--config", cfg])
+        return json.loads(buf.getvalue()) if rc == 0 else {}
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp, versions="9.1", browsers="chromium")
+        rc, _e, _o = _run_full(_e2e(rep, m, cfg, "--cells", WARM_CELL),
+                               E2EChild(lambda v, e: (_child_payload(v, e, kind="fail",
+                                                                     tag=_tag(v)), 3)))
+        d0 = plan(m, rep, cfg)
+        ok &= check("kontrol: satu rekaman cold full fail -> focus, e2e_warm true",
+                    rc == 3 and d0.get("e2e_step") == "focus" and d0.get("e2e_warm") is True)
+        keeper = FakeKeeper(_act_exit(1, result={"errors": ["bring-up: boom"],
+                                                 "boot_phases": None}))
+        rc, _e, _o = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                               liveness=_live)
+        recs = _hist(rep, "9.1", "chromium")
+        last = recs[-1] if recs else {}
+        ok &= check("rekaman ter-append: keeper-start, sesi ini, boot warm",
+                    rc == 1 and len(recs) == 2 and last.get("reason") == "keeper-start"
+                    and last.get("session") == SESSION and last.get("boot") == "warm")
+        d1 = plan(m, rep, cfg)
+        ok &= check("plan berikut (sesi sama): e2e_warm false", d1.get("e2e_warm") is False)
+    return ok
+
+
+def test_e2e_warm_keeper_stopped_by_other():
+    """Baris Keeper stopped by another: rc 143/-15 sebelum session.json -> tanpa keeper-start,
+    -o & direktori dihapus, log keeper-stopped, fallback dingin (wait-slots#2)."""
+    ok = True
+    for code in (143, -15):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            keeper = FakeKeeper(_act_exit(code, result={"errors": [], "boot_phases": None}),
+                                delay=0.05)
+            fake = _warm_child()
+            stop = StopRec()
+            cleanups = []
+
+            def cleanup():
+                cleanups.append(1)
+                return _no_cleanup()
+            left = {}
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, stop=stop,
+                                      liveness=_live, cleanup=cleanup,
+                                      after=lambda wd: left.setdefault("x", sorted(
+                                          x.name for x in wd.iterdir())))
+            recs = _hist(rep, "9.1", "chromium")
+            r = recs[0] if recs else {}
+            wid = keeper.wids[0] if keeper.wids else "x"
+            claim = keeper.cmds[0][keeper.cmds[0].index("--run-id") + 1] if keeper.cmds else None
+            cc = _cold_cmds(fake)
+            ok &= check(f"rc {code}: tanpa keeper-start; satu rekaman dingin dari fallback; exit 0",
+                        rc == 0 and len(recs) == 1 and r.get("boot") == "cold"
+                        and r.get("reason") is None and "keeper-stopped" in err)
+            ok &= check(f"rc {code}: anak dingin --slot-cost 1, RUN_ID baru (bukan klaim keeper), "
+                        "tanpa --use-warm",
+                        len(cc) == 1 and _iter_cmds(fake) == [] and "--slot-cost" in cc[0]
+                        and cc[0][cc[0].index("--run-id") + 1] not in (claim, None)
+                        and r.get("run_id") == cc[0][cc[0].index("--run-id") + 1])
+            pd = r.get("phase_durations") or {}
+            ok &= check(f"rc {code}: phase_durations wait-slots, keeper-wait(keeper-stopped), "
+                        "wait-slots#2",
+                        set(pd) >= {"wait-slots", "keeper-wait", "wait-slots#2"}
+                        and pd["keeper-wait"]["outcome"] == "keeper-stopped"
+                        and pd["wait-slots#2"]["outcome"] == "ok")
+            ok &= check(f"rc {code}: -o & direktori warm dihapus; keeper tak dihentikan run ini; "
+                        "cleanup-orphans jalan lagi sebelum hitungan wait-slots#2",
+                        left.get("x") == [] and stop.calls == [] and len(cleanups) == 2)
+            toks = _phase_tokens(rep, "9.1")
+            ok &= check(f"rc {code}: log versi tak dikosongkan lagi (wait-slots, keeper-wait, "
+                        "wait-slots#2 berurutan)",
+                        [ph for t, ph in toks if t == "START" and ph.startswith(("wait-slots",
+                                                                                 "keeper-wait"))]
+                        == ["wait-slots", "keeper-wait", "wait-slots#2"])
+    return ok
+
+
+def test_e2e_warm_starting_found():
+    """Baris Starting keeper found: keeper-wait tanpa keeper kedua; keluar tanpa session.json ->
+    fallback keeper-gone (tanpa keeper-start)."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-bbbb"
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        starting = {"owner": SESSION, "module": os.path.realpath(m), "version": "9.1",
+                    "keeper_pid": SAFE_PID + 1}
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(wid, starting=starting, lease=False)
+
+            def later():
+                time.sleep(0.2)
+                _write_keeper(wid, session=_session_payload(m, "9.1"))
+            _threading.Thread(target=later, daemon=True).start()
+        fake = _warm_child()
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live,
+                                   warm_seed=seed)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        pd = r.get("phase_durations") or {}
+        ok &= check("starting ditemukan: tak ada keeper kedua (Popen gagal keras), keeper-wait ok "
+                    "lalu iterasi di keeper itu",
+                    rc == 0 and len(_iter_cmds(fake)) == 1
+                    and pd.get("keeper-wait", {}).get("outcome") == "ok"
+                    and r.get("keeper_boot") is None and r.get("boot") == "warm")
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        starting = {"owner": SESSION, "module": os.path.realpath(m), "version": "9.1",
+                    "keeper_pid": SAFE_PID + 1}
+        t0 = [None]
+
+        def liveness(fl, w, info):
+            if t0[0] is None:
+                t0[0] = time.monotonic()
+            return "live" if time.monotonic() - t0[0] < 0.2 else "dead"
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(wid, starting=starting, lease=False)
+        fake = _warm_child()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=liveness,
+                                  warm_seed=seed)
+        recs = _hist(rep, "9.1", "chromium")
+        r = recs[0] if recs else {}
+        pd = r.get("phase_durations") or {}
+        ok &= check("starting keeper keluar tanpa session.json: fallback dingin, log keeper-gone, "
+                    "tanpa keeper-start",
+                    rc == 0 and len(recs) == 1 and r.get("boot") == "cold"
+                    and "keeper-gone" in err
+                    and pd.get("keeper-wait", {}).get("outcome") == "keeper-gone"
+                    and "wait-slots#2" in pd)
+    return ok
+
+
+def test_e2e_warm_untrusted_dir():
+    """Baris Untrusted warm dir: symlink, mode longgar, uid lain -> sel dingin biasa di
+    wait-slots pertama; tanpa keeper Popen, tanpa docker exec, tanpa keeper-start."""
+    ok = True
+    real_geteuid = os.geteuid
+    for label in ("symlink", "mode 0755", "uid lain"):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            health_calls = []
+
+            def seed(warm_dir, label=label):
+                if label == "symlink":
+                    target = Path(tmp) / "elsewhere"
+                    os.mkdir(target, 0o700)
+                    os.symlink(target, warm_dir)
+                elif label == "mode 0755":
+                    os.mkdir(warm_dir, 0o700)
+                    os.chmod(warm_dir, 0o755)
+                else:
+                    os.mkdir(warm_dir, 0o700)
+                    os.geteuid = lambda: real_geteuid() + 1
+
+            def health(c):
+                health_calls.append(c)
+                return "healthy"
+            fake = _warm_child()
+            try:
+                rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, warm_seed=seed,
+                                          health=health)
+            finally:
+                os.geteuid = real_geteuid
+            recs = _hist(rep, "9.1", "chromium")
+            r = recs[0] if recs else {}
+            ok &= check(f"untrusted ({label}): sel dingin, tanpa keeper Popen/attach/health, log "
+                        "warm-dir-untrusted",
+                        rc == 0 and len(recs) == 1 and r.get("boot") == "cold"
+                        and _iter_cmds(fake) == [] and len(_cold_cmds(fake)) == 1
+                        and health_calls == [] and "warm-dir-untrusted" in err)
+            ok &= check(f"untrusted ({label}): satu wait-slots, tanpa keeper-wait/wait-slots#2",
+                        set(r.get("phase_durations") or {}) == {"wait-slots", "browser:chromium"})
+    return ok
+
+
+def test_e2e_warm_lease_held_and_gone():
+    """Baris Lease held, Keeper gone (lease ENOENT / session.json hilang sesudah flock), Keeper dead."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    # lease sibuk
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        held = {}
+
+        def seed(warm_dir):
+            _reuse_seed(m, wid)(warm_dir)
+            fd = os.open(warm_dir / wid / "lease", os.O_RDWR)
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+            held["fd"] = fd
+        stop = StopRec()
+        fake = _warm_child()
+        try:
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live,
+                                      warm_seed=seed, stop=stop)
+        finally:
+            if "fd" in held:
+                os.close(held["fd"])
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("lease sibuk: fallback dingin, alasan dilog, keeper tak dihentikan",
+                    rc == 0 and r.get("boot") == "cold" and "lease-held" in err
+                    and stop.calls == [] and _iter_cmds(fake) == [])
+    # lease ENOENT
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(wid, session=_session_payload(m, "9.1"), lease=False)
+        stop = StopRec()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=_live,
+                                  warm_seed=seed, stop=stop)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("lease ENOENT: keeper-gone, fallback dingin, keeper tak dihentikan",
+                    rc == 0 and r.get("boot") == "cold" and "keeper-gone" in err
+                    and stop.calls == [])
+    # session.json hilang sesudah lookup (liveness lookup menghapusnya)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        calls = []
+
+        def liveness(fl, w, info):
+            calls.append(w)
+            if len(calls) == 1:
+                (fl.WARM_DIR / w / "session.json").unlink()
+            return "live"
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=liveness,
+                                  warm_seed=_reuse_seed(m, wid))
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("session.json tak ada sesudah flock: keeper-gone, fallback dingin",
+                    rc == 0 and r.get("boot") == "cold" and "keeper-gone" in err)
+    # keeper dead: hidup di lookup, mati di pre-iteration check
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        calls = []
+
+        def liveness(fl, w, info):
+            calls.append(w)
+            return "live" if len(calls) == 1 else "dead"
+        stop = StopRec()
+        left = {}
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=liveness,
+                                  warm_seed=_reuse_seed(m, wid), stop=stop,
+                                  after=lambda wd: left.setdefault("x", (wd / wid).exists()))
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("keeper dead: direktori sesi dihapus, tanpa --stop-job, fallback dingin, "
+                    "log keeper-dead",
+                    rc == 0 and r.get("boot") == "cold" and "keeper-dead" in err
+                    and stop.calls == [] and left.get("x") is False)
+    return ok
+
+
+def test_e2e_warm_mismatch():
+    """Baris Mismatch: tiap nilai yang dibandingkan / kunci hilang / salah tipe / tak healthy ->
+    fl.stop_job(warm-id), fallback dingin, alasan dilog."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    cases = [
+        ("tag", {"image_tag": "9.1.0-other"}, None),
+        ("requested orchestrator", {"requested": "ORCH"}, None),
+        ("requested PS_DOMAIN", {"requested": "DOMAIN"}, None),
+        ("DB image", {"requested": "DB"}, None),
+        ("admin path", {"requested": "ADMIN"}, None),
+        ("module inode", {"module_inode": [1, 2]}, None),
+        ("kunci hilang (requested)", {"requested": None}, None),
+        ("salah tipe (module_inode str)", {"module_inode": "1,2"}, None),
+        ("container tak healthy", {}, "unhealthy"),
+    ]
+    for label, over, health in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            sess = _session_payload(m, "9.1")
+            req = dict(sess["requested"])
+            if over.get("requested") == "ORCH":
+                req["orchestrator"] = "manual" if req["orchestrator"] != "manual" else "compose"
+                over = {"requested": req}
+            elif over.get("requested") == "DOMAIN":
+                req["ps_domain"] = "other:9999"
+                over = {"requested": req}
+            elif over.get("requested") == "DB":
+                req["db_image"] = "mysql:5.7"
+                over = {"requested": req}
+            elif over.get("requested") == "ADMIN":
+                req["admin_path"] = "admin-other"
+                over = {"requested": req}
+            sess.update(over)
+            if "requested" in over and over["requested"] is None:
+                del sess["requested"]
+
+            def seed(warm_dir, sess=sess):
+                _trusted_dir(warm_dir)
+                _write_keeper(wid, session=sess)
+            stop = StopRec()
+            fake = _warm_child()
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live,
+                                      warm_seed=seed, stop=stop,
+                                      health=(lambda c, h=health: h) if health else None)
+            r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+            ok &= check(f"mismatch ({label}): --stop-job warm-id, fallback dingin, alasan dilog",
+                        rc == 0 and stop.calls == [wid] and r.get("boot") == "cold"
+                        and _iter_cmds(fake) == [] and "mismatch:" in err)
+    # module / versi berbeda (session.json ditulis ulang sesudah lookup)
+    for label, key, val in (("module", "module", "/elsewhere/mymod"), ("versi", "version", "8.1")):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            calls = []
+
+            def liveness(fl, w, info, key=key, val=val, m=m):
+                calls.append(w)
+                if len(calls) == 1:
+                    FL.write_private_json(fl.WARM_DIR / w / "session.json",
+                                          _session_payload(m, "9.1", **{key: val}))
+                return "live"
+            stop = StopRec()
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=liveness,
+                                      warm_seed=_reuse_seed(m, wid), stop=stop)
+            ok &= check(f"mismatch ({label}): --stop-job, fallback dingin",
+                        rc == 0 and stop.calls == [wid] and "mismatch:" in err)
+    return ok
+
+
+def test_e2e_warm_reset_fails():
+    """Baris Reset fails: sel warm-reset (errors sub-fase), keeper dihentikan, exit 1; seed
+    failed-only tetap dari rekaman full sebelumnya."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        _rec_full(rep, "9.1", "chromium", findings=["checkout"], inconclusive=["bo-x"])
+        lease_busy = {}
+
+        def hook(job_id):
+            fd = os.open(FL.WARM_DIR / wid / "lease", os.O_RDWR)
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                lease_busy["v"] = False
+            except BlockingIOError:
+                lease_busy["v"] = True
+            finally:
+                os.close(fd)
+        stop = StopRec(hook)
+        fake = _warm_child(cell_reason="warm-reset", cell_errors=["reset-opcache: no php-fpm"])
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg, more=["--scenarios-from-failed"]),
+                                   fake, liveness=_live, warm_seed=_reuse_seed(m, wid), stop=stop)
+        recs = _hist(rep, "9.1", "chromium")
+        r = recs[-1] if recs else {}
+        ok &= check("warm-reset: inconclusive dipertahankan, errors = level-versi + sub-fase sel",
+                    rc == 1 and (r.get("state"), r.get("reason")) == ("inconclusive", "warm-reset")
+                    and r.get("errors") == ["reset-opcache: no php-fpm"])
+        ok &= check("warm-reset: findings/inconclusive/parallel_only/scenario_set null",
+                    all(r.get(k) is None for k in ("findings", "inconclusive", "parallel_only",
+                                                   "scenario_set")))
+        ok &= check("warm-reset: keeper dihentikan SEBELUM lease dilepas",
+                    stop.calls == [wid] and lease_busy.get("v") is True)
+        ic = _iter_cmds(fake)
+        ok &= check("--scenarios-from-failed + --warm: iterasi membawa --scenarios=<seed>",
+                    len(ic) == 1 and _flag_eq(ic[0], "--scenarios") == "bo-x,checkout")
+        # Run failed-only berikutnya: seed tetap dari rekaman full sebelumnya.
+        fake2 = _warm_child()
+        rc2, _err, _out = _run_full(_warm_argv(rep, m, cfg, more=["--scenarios-from-failed"]),
+                                    fake2, liveness=_live, warm_seed=_reuse_seed(m, wid))
+        ic2 = _iter_cmds(fake2)
+        ok &= check("seed failed-only bertahan melewati rekaman warm-reset",
+                    rc2 == 0 and len(ic2) == 1 and _flag_eq(ic2[0], "--scenarios") == "bo-x,checkout")
+    return ok
+
+
+def test_e2e_warm_iteration_outcomes():
+    """Baris Iteration lost (crash / rc 143 / rc None) & Keeper stopped mid-iteration."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    for label, behave, exp_reason, exp_rc in (
+            ("output rusak", lambda v, e: ("{not json", 1), "crash", 1),
+            ("rc None (runner meledak)", lambda v, e: (None, RuntimeError("boom")), "crash", 1),
+            ("rc 143", lambda v, e: (None, 143), None, 1)):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            stop = StopRec()
+            fake = E2EChild(behave)
+            rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live,
+                                       warm_seed=_reuse_seed(m, wid), stop=stop)
+            recs = _hist(rep, "9.1", "chromium")
+            ok &= check(f"iteration lost ({label}): aturan crash/no-record lama, keeper dihentikan",
+                        rc == exp_rc and stop.calls == [wid]
+                        and [x["reason"] for x in recs] == ([exp_reason] if exp_reason else []))
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        stop = StopRec()
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(cell_reason="stopped"),
+                                   liveness=_live, warm_seed=_reuse_seed(m, wid), stop=stop)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("keeper stopped mid-iteration: sel inconclusive stopped (findings null), exit 1, "
+                    "runner tak menghentikan keeper",
+                    rc == 1 and (r.get("state"), r.get("reason")) == ("inconclusive", "stopped")
+                    and r.get("findings") is None and stop.calls == [])
+    return ok
+
+
+def test_e2e_warm_other_owner():
+    """Baris Other owner: keeper hidup sesi lain diabaikan; owner ini memulai keeper-nya sendiri."""
+    ok = True
+    other = "mymod-e2e-warm-1200-cccc"
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(other, session=_session_payload(m, "9.1", owner="zzzzzzzzzzzzzzzz"))
+        keeper = FakeKeeper(_act_session(m))
+        stop = StopRec()
+        fake = _warm_child()
+        left = {}
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, liveness=_live,
+                                   warm_seed=seed, stop=stop,
+                                   after=lambda wd: left.setdefault(
+                                       "x", (wd / other / "session.json").exists()))
+        ic = _iter_cmds(fake)
+        ok &= check("other owner: keeper sendiri di-spawn, iterasi di keeper itu, keeper asing "
+                    "tak disentuh (tak di-attach/dihentikan/dihapus)",
+                    rc == 0 and len(keeper.cmds) == 1 and len(ic) == 1
+                    and ic[0][ic[0].index("--use-warm") + 1] == keeper.wids[0]
+                    and stop.calls == [] and left.get("x") is True)
+    return ok
+
+
+def test_e2e_warm_teardown():
+    """Teardown: run tanpa --warm menghentikan keeper owner ini (semua versi, hidup / masih
+    starting) SEBELUM hitungan slot pertama; run --warm yang versi lain; Lapis 2/5 tak pernah."""
+    ok = True
+    k91, k81, kfor, kdead = ("mymod-e2e-warm-1200-a091", "mymod-e2e-warm-1200-a081",
+                             "mymod-e2e-warm-1200-f091", "mymod-e2e-warm-1200-dead")
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        events = []
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(k91, session=_session_payload(m, "9.1"))
+            _write_keeper(k81, session=_session_payload(m, "8.1"))
+            _write_keeper(kfor, session=_session_payload(m, "9.1", owner="zzzzzzzzzzzzzzzz"))
+            _write_keeper(kdead, session=_session_payload(m, "8.1"))
+
+        def liveness(fl, w, info):
+            return "dead" if w == kdead else "live"
+
+        def usage():
+            events.append("count")
+            return (0, [], None)
+
+        def stop_hook(job_id):
+            events.append(f"stop:{job_id}")
+            time.sleep(0.08)  # denyut ALIVE wait-slots selama keeper dihentikan
+        left = {}
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium,8.1:chromium"),
+                                   E2EChild(), liveness=liveness, warm_seed=seed,
+                                   stop=StopRec(stop_hook), usage=usage,
+                                   after=lambda wd: left.setdefault(
+                                       "x", sorted(x.name for x in wd.iterdir())))
+        stops = [e for e in events if e.startswith("stop:")]
+        ok &= check("non-warm: keeper owner ini (9.1 & 8.1) dihentikan, asing & mati tidak",
+                    rc == 0 and sorted(stops) == sorted([f"stop:{k91}", f"stop:{k81}"]))
+        ok &= check("non-warm: semua stop SEBELUM hitungan slot pertama",
+                    events and events.index("count") > max(events.index(s) for s in stops))
+        ok &= check("non-warm: keeper mati -> direktorinya dihapus tanpa stop; asing tetap",
+                    kdead not in left.get("x", [kdead]) and kfor in left.get("x", []))
+        alive = [ln for ln in _log_lines(rep, "9.1") if " ALIVE wait-slots " in ln]
+        ok &= check("non-warm: ALIVE wait-slots menyebut `stopping keepers`",
+                    any("stopping keepers" in ln for ln in alive))
+    # run --warm 9.1: keeper 8.1 owner ini dihentikan, keeper 9.1 dipakai
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(k91, session=_session_payload(m, "9.1"))
+            _write_keeper(k81, session=_session_payload(m, "8.1"))
+        stop = StopRec()
+        fake = _warm_child()
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live, warm_seed=seed,
+                                   stop=stop)
+        ic = _iter_cmds(fake)
+        ok &= check("--warm 9.1: keeper 8.1 dihentikan, keeper 9.1 di-attach",
+                    rc == 0 and stop.calls == [k81] and len(ic) == 1
+                    and ic[0][ic[0].index("--use-warm") + 1] == k91)
+    # keeper hidup HANYA lewat `starting` (helper liveness ASLI, proses nyata ber-cmdline keeper)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        kst = "mymod-e2e-warm-1200-5a5a"
+        dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)",
+                                  "--keep-warm", kst])
+        try:
+            def seed(warm_dir):
+                _trusted_dir(warm_dir)
+                _write_keeper(kst, starting={"owner": SESSION, "module": os.path.realpath(m),
+                                             "version": "8.1", "keeper_pid": dummy.pid})
+            stop = StopRec()
+            t0 = time.monotonic()
+            rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium"), E2EChild(),
+                                       warm_seed=seed, stop=stop)
+            try:
+                dummy.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            ok &= check("keeper `starting` saja (liveness asli): SIGTERM keeper_pid lalu --stop-job",
+                        rc == 0 and dummy.returncode == -_signal.SIGTERM and stop.calls == [kst]
+                        and time.monotonic() - t0 < 10)
+        finally:
+            if dummy.poll() is None:
+                dummy.kill()
+                dummy.wait()
+    # Lapis 2 tak pernah menghentikan keeper
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(k91, session=_session_payload(m, "9.1"))
+        stop = StopRec()
+        rc, _err = None, None
+        rc, _err, _out = _run_full(["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                                    "--reports-dir", rep], FakeChildren(), liveness=_live,
+                                   warm_seed=seed, stop=stop)
+        ok &= check("Lapis 2 (flashlight): keeper tak pernah dihentikan", stop.calls == [])
+    return ok
+
+
+def _with_sigterm(fn):
+    """Jalankan fn dgn penangkap SIGTERM = fl._on_sigterm (JobStopped di thread utama), lalu pulihkan."""
+    prev = _signal.getsignal(_signal.SIGTERM)
+    _signal.signal(_signal.SIGTERM, FL._on_sigterm)
+    try:
+        return fn()
+    finally:
+        _signal.signal(_signal.SIGTERM, prev)
+
+
+def _sigterm_after(delay):
+    t = _threading.Timer(delay, lambda: os.kill(os.getpid(), _signal.SIGTERM))
+    t.daemon = True
+    t.start()
+    return t
+
+
+def test_e2e_warm_stopped_in_keeper_wait():
+    """Baris Stopped in keeper-wait: rekaman `stopped` DULU, lalu keeper stop; exit 143."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def act(proc, wid, cmd):  # keeper terdaftar (registry), tak pernah menulis session.json
+            _seed_entry(FL.JOB_REGISTRY, wid, SAFE_PID, [], run="feedfeedfeed")
+        keeper = FakeKeeper(act)
+        at_stop = {}
+        stop = StopRec(lambda j: at_stop.setdefault("n", len(_hist(rep, "9.1", "chromium"))))
+        fake = _warm_child()
+
+        left = {}
+
+        def run():
+            _sigterm_after(0.4)
+            return _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, stop=stop,
+                             liveness=_live, after=lambda wd: left.setdefault(
+                                 "x", sorted(x.name for x in wd.iterdir())))
+        rc, _err, out = _with_sigterm(run)
+        recs = _hist(rep, "9.1", "chromium")
+        r = recs[0] if recs else {}
+        wid = keeper.wids[0] if keeper.wids else "x"
+        claim = keeper.cmds[0][keeper.cmds[0].index("--run-id") + 1] if keeper.cmds else None
+        ok &= check("stop di keeper-wait: exit 143, tanpa baris output, tanpa iterasi",
+                    rc == 143 and out.strip() == "" and fake.cmds == [])
+        ok &= check("rekaman stopped: inconclusive, errors [], boot_phases & keeper_boot null, "
+                    "boot warm",
+                    len(recs) == 1 and (r.get("state"), r.get("reason")) == ("inconclusive",
+                                                                             "stopped")
+                    and r.get("errors") == [] and r.get("boot_phases") is None
+                    and r.get("keeper_boot") is None and r.get("boot") == "warm")
+        ok &= check("rekaman stopped (run penelur): run_id = klaim, boot_id = `run` entri registry "
+                    "keeper", r.get("run_id") == claim and r.get("boot_id") == "feedfeedfeed")
+        pd = r.get("phase_durations") or {}
+        ok &= check("rekaman stopped: keeper-wait ditutup `stopped`",
+                    set(pd) == {"wait-slots", "keeper-wait"}
+                    and pd["keeper-wait"]["outcome"] == "stopped")
+        ok &= check("urutan: rekaman di-append SEBELUM keeper stop; keeper disinyal via Popen lalu "
+                    "--stop-job; direktori warm dihapus",
+                    at_stop.get("n") == 1 and stop.calls == [wid]
+                    and keeper.procs and keeper.procs[0].terminated
+                    and left.get("x") == [])
+        ok &= check("log versi: DONE rc=stopped", [_tok(ln) for ln in _log_lines(rep, "9.1")][-1]
+                    == ("DONE", "rc=stopped"))
+    # run yang TIDAK menelurkan keeper (starting ditemukan): run_id = RUN_ID ps-run-layer
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        wid = "mymod-e2e-warm-1200-5b5b"
+        dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            def seed(warm_dir):
+                _trusted_dir(warm_dir)
+                _write_keeper(wid, starting={"owner": SESSION, "module": os.path.realpath(m),
+                                             "version": "9.1", "keeper_pid": dummy.pid})
+
+            def liveness(fl, w, info):
+                return "live" if dummy.poll() is None else "dead"
+            stop = StopRec()
+
+            def run():
+                _sigterm_after(0.4)
+                return _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=liveness,
+                                 warm_seed=seed, stop=stop)
+            rc, _err, _out = _with_sigterm(run)
+            r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+            ok &= check("stop di keeper-wait (bukan penelur): rekaman stopped, run_id = RUN_ID "
+                        "ps-run-layer, boot_id null; keeper_pid di-SIGTERM lalu --stop-job",
+                        rc == 143 and r.get("reason") == "stopped" and r.get("run_id") == FL.RUN_ID
+                        and r.get("boot_id") is None and stop.calls == [wid]
+                        and dummy.wait(timeout=5) == -_signal.SIGTERM)
+        finally:
+            if dummy.poll() is None:
+                dummy.kill()
+                dummy.wait()
+    return ok
+
+
+def test_e2e_warm_run_stopping_skips_keeper_stop():
+    """Keeper stop dilewati bila run ini sendiri sedang dihentikan (Mismatch, Reset fails,
+    Iteration lost): exit 143, tanpa --stop-job."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    # Mismatch saat run dihentikan
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def health(c):
+            os.kill(os.getpid(), _signal.SIGTERM)
+            time.sleep(0.3)
+            return "unhealthy"
+        stop = StopRec()
+        fake = _warm_child()
+        rc, _err, _out = _with_sigterm(lambda: _run_full(
+            _warm_argv(rep, m, cfg), fake, liveness=_live, warm_seed=_reuse_seed(m, wid),
+            stop=stop, health=health))
+        ok &= check("mismatch saat run dihentikan: exit 143, tanpa --stop-job, tanpa fallback",
+                    rc == 143 and stop.calls == [] and fake.cmds == []
+                    and _hist(rep, "9.1", "chromium") == [])
+        ok &= check("mismatch saat run dihentikan: log versi DONE rc=stopped",
+                    [_tok(ln) for ln in _log_lines(rep, "9.1")][-1] == ("DONE", "rc=stopped"))
+    # warm-reset saat run dihentikan
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def hook(ver):
+            os.kill(os.getpid(), _signal.SIGTERM)
+            time.sleep(0.3)
+        ref = [None]
+        fake = E2EChild(_warm_behave(ref, cell_reason="warm-reset", cell_errors=["reset-db: x"]),
+                        hook=hook)
+        ref[0] = fake
+        stop = StopRec()
+        rc, _err, _out = _with_sigterm(lambda: _run_full(
+            _warm_argv(rep, m, cfg), fake, liveness=_live, warm_seed=_reuse_seed(m, wid),
+            stop=stop))
+        ok &= check("warm-reset saat run dihentikan: exit 143, keeper tak dihentikan",
+                    rc == 143 and stop.calls == [])
+    # rc 143 iterasi + stop run (sinyal satu loop): tunggu Event, lewati keeper stop
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def behave(v, e):
+            # SIGTERM run ini tiba SESUDAH rc 143 anak (satu loop --stop-job): task menunggu
+            # Event <= WARM_STOP_SETTLE sebelum menganggapnya Iteration lost.
+            _sigterm_after(0.2)
+            return None, 143
+        stop = StopRec()
+        rc, _err, _out = _with_sigterm(lambda: _run_full(
+            _warm_argv(rep, m, cfg), E2EChild(behave), liveness=_live,
+            warm_seed=_reuse_seed(m, wid), stop=stop))
+        ok &= check("iterasi rc 143 + run dihentikan: exit 143, keeper tak dihentikan",
+                    rc == 143 and stop.calls == [])
+    return ok
+
+
+def test_e2e_warm_executor_errors():
+    """Galat executor: lease symlink (lease-error) & exception di keeper-wait (warm-error) ->
+    fallback dingin, tanpa keeper stop, tanpa rekaman warm."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            _write_keeper(wid, session=_session_payload(m, "9.1"), lease=False)
+            os.symlink(Path(tmp) / "x-lease", warm_dir / wid / "lease")
+            (Path(tmp) / "x-lease").write_text("")
+        stop = StopRec()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=_live,
+                                  warm_seed=seed, stop=stop)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("lease symlink (O_NOFOLLOW): lease-error dilog, fallback dingin, tanpa stop",
+                    rc == 0 and r.get("boot") == "cold" and "lease-error:" in err
+                    and stop.calls == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        class BadProc(FakeProc):
+            def poll(self):
+                raise RuntimeError("poll meledak")
+
+        class BadKeeper(FakeKeeper):
+            def __call__(self, cmd, stderr):
+                self.cmds.append(list(cmd))
+                self.wids.append(cmd[cmd.index("--job-id") + 1])
+                p = BadProc()
+                self.procs.append(p)
+                return p
+        keeper = BadKeeper()
+        stop = StopRec()
+        fake = _warm_child()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, liveness=_live,
+                                  stop=stop)
+        recs = _hist(rep, "9.1", "chromium")
+        r = recs[0] if recs else {}
+        pd = r.get("phase_durations") or {}
+        claim = keeper.cmds[0][keeper.cmds[0].index("--run-id") + 1] if keeper.cmds else None
+        cc = _cold_cmds(fake)
+        ok &= check("exception di keeper-wait: warm-error dilog, keeper-wait END warm-error, "
+                    "fallback dingin dgn klaim baru, keeper dibiarkan",
+                    rc == 0 and len(recs) == 1 and r.get("boot") == "cold" and "warm-error" in err
+                    and pd.get("keeper-wait", {}).get("outcome") == "warm-error"
+                    and stop.calls == [] and not keeper.procs[0].terminated
+                    and len(cc) == 1 and cc[0][cc[0].index("--run-id") + 1] != claim)
+    return ok
+
+
+def test_e2e_warm_bad_input():
+    """Baris Bad input: --warm dgn 2/0 sel, lapis lain, --merge-only; flag warm di passthrough;
+    psm_e2e_warm_ttl tak sah (warm atau tidak); passthrough yang ditolak parser anak."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        for label, argv in (
+                ("2 sel", _warm_argv(rep, m, cfg, cell="9.1:chromium+firefox")),
+                ("2 versi", _warm_argv(rep, m, cfg, cell="9.1:chromium,8.1:chromium")),
+                ("--versions = 2 sel", _e2e(rep, m, cfg, "--versions", "9.1", more=["--warm"])),
+                ("0 sel", _warm_argv(rep, m, cfg, cell=""))):
+            fake = E2EChild()
+            rc, err, out = _run_full(argv, fake)
+            ok &= check(f"--warm {label}: exit 2, tak spawn, tanpa baris output",
+                        rc == 2 and fake.cmds == [] and out.strip() == "")
+        rc, err, _out = _run_full(["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                                   "--reports-dir", rep, "--warm"], FakeChildren())
+        ok &= check("--warm di lapis lain: exit 2", rc == 2 and "--warm" in err)
+        rc, err, _out = _run_full(["--layer", "e2e", "--module", m, "--reports-dir", rep,
+                                   "--config", cfg, "--merge-only", "--warm"], E2EChild())
+        ok &= check("--warm dgn --merge-only: exit 2", rc == 2 and "--warm" in err)
+        for flag in (["--use-warm", "x"], ["--keep-warm"], ["--warm-owner", SESSION],
+                     ["--warm-ttl", "5"], ["--use-w", "x"], ["--keep"], ["--warm-o", "x"],
+                     ["--warm-t=5"]):
+            fake = E2EChild()
+            rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells", WARM_CELL, extra=flag), fake)
+            ok &= check(f"passthrough {flag[0]}: exit 2 (reserved), tak spawn",
+                        rc == 2 and fake.cmds == [] and out.strip() == "")
+        for bad in ("0", "-1", "abc", "1.5", True):
+            fake = E2EChild()
+            c = _warm_cfg(tmp, name=f"c-{bad}.json", psm_e2e_warm_ttl=bad)
+            rc, err, _out = _run_full(_e2e(rep, m, c, "--cells", WARM_CELL), fake)
+            rcw, errw, _o = _run_full(_warm_argv(rep, m, c), E2EChild(),
+                                      keeper=FakeKeeper(_act_session(m)), liveness=_live)
+            ok &= check(f"psm_e2e_warm_ttl={bad!r}: exit 2 (run biasa & --warm), tak ada keeper",
+                        rc == 2 and rcw == 2 and fake.cmds == [] and "psm_e2e_warm_ttl" in err)
+        c = _warm_cfg(tmp, name="c-empty.json", psm_e2e_warm_ttl="")
+        keeper = FakeKeeper(_act_session(m))
+        rc, _err, _out = _run_full(_warm_argv(rep, m, c), _warm_child(), keeper=keeper,
+                                   liveness=_live)
+        kc = keeper.cmds[0] if keeper.cmds else []
+        ok &= check("psm_e2e_warm_ttl kosong = default 60",
+                    rc == 0 and kc[kc.index("--warm-ttl") + 1] == "60")
+        fake = E2EChild()
+        rc, err, out = _run_full(_warm_argv(rep, m, cfg, extra=["--orchestrator", "bogus"]),
+                                 fake, keeper=FakeKeeper(_act_session(m)), liveness=_live)
+        ok &= check("--warm + passthrough ditolak parser ps-e2e-run (warm_requested): exit 2, "
+                    "tanpa keeper/anak", rc == 2 and fake.cmds == [] and out.strip() == "")
+    ok &= check("DEFAULT_E2E_WARM_TTL = 60", mod.DEFAULT_E2E_WARM_TTL == 60)
+    ok &= check("CHILD_SET_REASONS memuat warm-reset & stopped; CELL_ERROR_REASONS warm-reset",
+                {"warm-reset", "stopped"} <= set(mod.CHILD_SET_REASONS)
+                and "warm-reset" in mod.CELL_ERROR_REASONS
+                and "stopped" not in mod.CELL_ERROR_REASONS)
+    return ok
+
+
+def test_e2e_warm_liveness_helper():
+    """keeper_liveness (helper asli): entri registry alive/foreign/dead; tanpa entri -> PID
+    `starting` hidup DAN cmdline memuat --keep-warm + warm-id."""
+    ok = True
+    wid = "mymod-e2e-warm-1200-1e1e"
+    saved = FL.JOB_REGISTRY
+    reg = Path(tempfile.mkdtemp(prefix="psm-test-reg-")) / "psm-jobs"
+    FL.JOB_REGISTRY = reg
+    dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)",
+                              "--keep-warm", wid])
+    plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        ok &= check("tanpa entri, PID starting hidup + cmdline --keep-warm <warm-id> -> live",
+                    mod.keeper_liveness(FL, wid, {"keeper_pid": dummy.pid}) == "live")
+        ok &= check("tanpa entri, PID hidup tapi cmdline bukan keeper -> dead",
+                    mod.keeper_liveness(FL, wid, {"keeper_pid": plain.pid}) == "dead")
+        ok &= check("tanpa entri, PID mati / bukan int -> dead",
+                    mod.keeper_liveness(FL, wid, {"keeper_pid": SAFE_PID}) == "dead"
+                    and mod.keeper_liveness(FL, wid, {"keeper_pid": "1"}) == "dead"
+                    and mod.keeper_liveness(FL, wid, None) == "dead")
+        path = _seed_entry(reg, wid, os.getpid(), [], script=Path(sys.argv[0]).name)
+        ok &= check("entri registry alive -> live (apa pun starting)",
+                    mod.keeper_liveness(FL, wid, {"keeper_pid": SAFE_PID}) == "live")
+        path.unlink()
+        _seed_entry(reg, wid, os.getpid(), [], host="other-host")
+        ok &= check("entri registry foreign (host lain) -> foreign, walau PID starting hidup",
+                    mod.keeper_liveness(FL, wid, {"keeper_pid": dummy.pid}) == "foreign")
+        for f in (reg / wid).glob("*.json"):
+            f.unlink()
+        _seed_entry(reg, wid, SAFE_PID, [])
+        ok &= check("entri registry mati -> dead (PID starting tak dipakai lagi)",
+                    mod.keeper_liveness(FL, wid, {"keeper_pid": dummy.pid}) == "dead")
+    finally:
+        FL.JOB_REGISTRY = saved
+        for pr in (dummy, plain):
+            pr.kill()
+            pr.wait()
+        import shutil as _sh
+        _sh.rmtree(reg.parent, ignore_errors=True)
+    return ok
+
+
+def test_e2e_warm_review_patches():
+    """Patch review CAP-5 (runner): health transient, keeper stop terbatas di jalur stop, keeper
+    di-SIGKILL, crash menghentikan keeper penelur, foreign di attach, module tak bisa di-stat,
+    keeper keluar tanpa -o, keeper-start yang belum di-reap saat stop, keeper_boot bertipe,
+    keeper exit 2 mempertahankan bukti."""
+    import types as _types
+    from concurrent.futures import Future as _Future
+    ok = True
+    wid = "mymod-e2e-warm-1200-aaaa"
+    # (1) health `unknown` / `gone` saat daemon tak terjangkau: sementara -> warm-error, keeper
+    # TAK dihentikan; `gone` dgn daemon terjangkau tetap Mismatch.
+    for label, health, docker_after, exp_stop in (
+            ("unknown (inspect timeout)", "unknown", True, False),
+            ("gone + daemon tak terjangkau", "gone", False, False),
+            ("gone + daemon terjangkau (kontrol)", "gone", True, True)):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+
+            def hfn(c, h=health, d=docker_after):
+                FL.docker_available = lambda: d  # dipulihkan _run_full
+                return h
+            stop = StopRec()
+            fake = _warm_child()
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live,
+                                      warm_seed=_reuse_seed(m, wid), stop=stop, health=hfn)
+            r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+            if exp_stop:
+                ok &= check(f"health {label}: Mismatch -> --stop-job, fallback dingin",
+                            rc == 0 and stop.calls == [wid] and "mismatch:" in err
+                            and r.get("boot") == "cold")
+            else:
+                ok &= check(f"health {label}: warm-error, keeper TAK dihentikan, fallback dingin",
+                            rc == 0 and stop.calls == [] and "warm-error:" in err
+                            and "mismatch:" not in err and r.get("boot") == "cold"
+                            and _iter_cmds(fake) == [])
+    # (2) on_stop: keeper stop terbatas (WARM_STOP_BOUND, stop_job grace kecil) — keeper yang
+    # mengabaikan SIGTERM di-SIGKILL; run tetap sampai finish("stopped") & exit 143.
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        class StubbornProc(FakeProc):
+            def terminate(self):
+                self.terminated = True  # SIGTERM diabaikan
+
+        class StubbornKeeper(FakeKeeper):
+            def __call__(self, cmd, stderr):
+                self.cmds.append(list(cmd))
+                self.wids.append(cmd[cmd.index("--job-id") + 1])
+                p = StubbornProc()
+                self.procs.append(p)
+                return p
+        keeper = StubbornKeeper()
+        seen = {}
+
+        def stop(job_id, *a, **k):
+            seen.setdefault("t", time.monotonic())
+            seen.setdefault("calls", []).append((job_id, k.get("grace")))
+            return {"mode": "stop-job", "job": job_id, "status": "stopped"}
+        saved_bound = mod.WARM_STOP_BOUND
+        mod.WARM_STOP_BOUND = 0.3
+
+        def run():
+            def fire():
+                seen["sig"] = time.monotonic()
+                os.kill(os.getpid(), _signal.SIGTERM)
+            t = _threading.Timer(0.4, fire)
+            t.daemon = True
+            t.start()
+            return _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper, stop=stop,
+                             liveness=_live)
+        try:
+            rc, _err, _out = _with_sigterm(run)
+        finally:
+            mod.WARM_STOP_BOUND = saved_bound
+        p = keeper.procs[0] if keeper.procs else FakeProc()
+        wid2 = keeper.wids[0] if keeper.wids else "x"
+        ok &= check("stop di keeper-wait, keeper bandel: SIGTERM lalu SIGKILL sesudah "
+                    "WARM_STOP_BOUND, stop_job(grace=WARM_STOP_JOB_GRACE), exit 143",
+                    rc == 143 and p.terminated and p.killed
+                    and seen.get("calls") == [(wid2, mod.WARM_STOP_JOB_GRACE)]
+                    and mod.WARM_STOP_JOB_GRACE < FL.JOB_STOP_GRACE)
+        ok &= check("stop terbatas: stop_job dipanggil jauh sebelum JOB_STOP_GRACE (bukan "
+                    "menunggu tenggat penuh)",
+                    "t" in seen and "sig" in seen and seen["t"] - seen["sig"] < 2.5)
+        ok &= check("stop terbatas: rekaman stopped tetap, log versi DONE rc=stopped",
+                    [x.get("reason") for x in _hist(rep, "9.1", "chromium")] == ["stopped"]
+                    and [_tok(ln) for ln in _log_lines(rep, "9.1")][-1] == ("DONE", "rc=stopped"))
+    # (3) keeper yang di-SIGKILL (137 / -9) sebelum session.json = keeper-stopped
+    for code in (137, -9):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m = _e2e_env(tmp)
+            cfg = _warm_cfg(tmp)
+            keeper = FakeKeeper(_act_exit(code), delay=0.05)
+            stop = StopRec()
+            left = {}
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                                      stop=stop, liveness=_live,
+                                      after=lambda wd: left.setdefault("x", sorted(
+                                          x.name for x in wd.iterdir())))
+            recs = _hist(rep, "9.1", "chromium")
+            pd = (recs[0] if recs else {}).get("phase_durations") or {}
+            ok &= check(f"keeper rc {code} (SIGKILL): keeper-stopped, tanpa keeper-start, fallback "
+                        "dingin, direktori dihapus",
+                        rc == 0 and [x.get("boot") for x in recs] == ["cold"]
+                        and recs[0].get("reason") is None and "keeper-stopped" in err
+                        and pd.get("keeper-wait", {}).get("outcome") == "keeper-stopped"
+                        and left.get("x") == [] and stop.calls == [])
+    # (8) keeper keluar bukan-nol TANPA berkas -o = sudah melewati session.json -> keeper-gone
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper(_act_exit(1), delay=0.05)
+        stop = StopRec()
+        left = {}
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                                  stop=stop, liveness=_live,
+                                  after=lambda wd: left.setdefault("x", sorted(
+                                      x.name for x in wd.iterdir())))
+        recs = _hist(rep, "9.1", "chromium")
+        pd = (recs[0] if recs else {}).get("phase_durations") or {}
+        ok &= check("keeper rc 1 tanpa -o: keeper-gone (fallback dingin, tanpa rekaman "
+                    "keeper-start), keeper-wait END keeper-gone, direktori dihapus",
+                    rc == 0 and [x.get("boot") for x in recs] == ["cold"]
+                    and recs[0].get("reason") is None and "keeper-gone:" in err
+                    and pd.get("keeper-wait", {}).get("outcome") == "keeper-gone"
+                    and left.get("x") == [] and stop.calls == [])
+    # (4) run meledak (KeyboardInterrupt) saat keeper-wait: keeper penelur tanpa session.json
+    # dihentikan (terbatas) & direktorinya dihapus — tak yatim sampai TTL.
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper()  # tak pernah menulis session.json, keluar hanya bila disinyal
+        stop = StopRec()
+        deleted = []
+        orig_delete = mod.delete_warm
+
+        def rec_delete(fl, w):
+            deleted.append(w)
+            return orig_delete(fl, w)
+        prev_int = _signal.getsignal(_signal.SIGINT)
+        raised = False
+        try:
+            mod.delete_warm = rec_delete
+            _signal.signal(_signal.SIGINT, _signal.default_int_handler)
+            t = _threading.Timer(0.4, lambda: os.kill(os.getpid(), _signal.SIGINT))
+            t.daemon = True
+            t.start()
+            _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper, stop=stop,
+                      liveness=_live)
+        except KeyboardInterrupt:
+            raised = True
+        finally:
+            mod.delete_warm = orig_delete
+            _signal.signal(_signal.SIGINT, prev_int)
+        wid4 = keeper.wids[0] if keeper.wids else "x"
+        ok &= check("crash (KeyboardInterrupt) di keeper-wait: dilempar ulang, keeper penelur "
+                    "disinyal lalu --stop-job, direktorinya dihapus, DONE rc=crash",
+                    raised and keeper.procs and keeper.procs[0].terminated
+                    and stop.calls == [wid4] and wid4 in deleted
+                    and _hist(rep, "9.1", "chromium") == []
+                    and [_tok(ln) for ln in _log_lines(rep, "9.1")][-1] == ("DONE", "rc=crash"))
+    # (5) keeper `foreign` saat attach: fallback tanpa menghapus direktori, tanpa stop
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        calls = []
+
+        def liveness(fl, w, info):
+            calls.append(w)
+            return "live" if len(calls) == 1 else "foreign"
+        stop = StopRec()
+        left = {}
+        fake = _warm_child()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=liveness,
+                                  warm_seed=_reuse_seed(m, wid), stop=stop,
+                                  after=lambda wd: left.setdefault(
+                                      "x", (wd / wid / "session.json").exists()))
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("attach: keeper kini foreign -> fallback dingin, direktori TAK dihapus, "
+                    "tanpa --stop-job",
+                    rc == 0 and r.get("boot") == "cold" and _iter_cmds(fake) == []
+                    and left.get("x") is True and stop.calls == [] and "keeper-dead" not in err)
+    # (6) os.stat(module realpath) gagal di pre-iteration check = Mismatch
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        calls = []
+
+        def liveness(fl, w, info, m=m):
+            calls.append(w)
+            if len(calls) == 2:  # sesudah lookup, sebelum pre-iteration check
+                os.rename(m, m + "-moved")
+            return "live"
+        stop = StopRec()
+        rc, err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), liveness=liveness,
+                                  warm_seed=_reuse_seed(m, wid), stop=stop)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        ok &= check("module tak bisa di-stat: Mismatch (--stop-job, fallback dingin, alasan "
+                    "dilog), bukan warm-error",
+                    rc == 0 and stop.calls == [wid] and "mismatch:" in err and "stat" in err
+                    and "warm-error" not in err and r.get("boot") == "cold")
+    # (11) keeper_boot: boot_phases hanya dict, wall_clock hanya int/float (bukan bool)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        keeper = FakeKeeper(_act_session(m, boot_phases=["x"], wall_clock=True))
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), _warm_child(), keeper=keeper,
+                                   liveness=_live)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        claim = keeper.cmds[0][keeper.cmds[0].index("--run-id") + 1] if keeper.cmds else None
+        ok &= check("keeper_boot: boot_phases bukan dict & wall_clock bool -> null; boot_id str",
+                    rc == 0 and r.get("keeper_boot") == {"boot_id": claim, "boot_phases": None,
+                                                         "wall_clock": None})
+    # (10) on_stop: task sudah kembali `keeper-start` tapi belum di-reap -> rekaman tetap di-append
+    fut = _Future()
+    fut.set_result(("keeper-start", ["bring-up: boom"], None))
+    appended = []
+    ns = _types.SimpleNamespace(
+        warm=True, kw_lock=_threading.Lock(), stop_event=_threading.Event(), kw_window=False,
+        kw_closed=True, warm_id=wid, warm_future=fut, running={fut: "9.1"}, warm_ver="9.1",
+        claim_of={"9.1": "c1a1m0000001"}, log=lambda msg: None,
+        _warm_record=lambda ver, reason, errors, bp, boot_id, run_id: {
+            "version": ver, "reason": reason, "errors": errors, "boot_id": boot_id,
+            "run_id": run_id},
+        _append=lambda rec, force=False: appended.append((rec, force)))
+    mod._SlotRun.on_stop(ns)
+    ok &= check("on_stop: keeper-start belum di-reap -> rekaman keeper-start di-append (force), "
+                "task dibuang dari running",
+                appended == [({"version": "9.1", "reason": "keeper-start",
+                               "errors": ["bring-up: boom"], "boot_id": "c1a1m0000001",
+                               "run_id": "c1a1m0000001"}, True)]
+                and ns.running == {} and ns.stop_event.is_set())
+    fut2 = _Future()
+    fut2.set_result(("fallback", "keeper-gone"))
+    appended.clear()
+    ns.warm_future, ns.running = fut2, {fut2: "9.1"}
+    mod._SlotRun.on_stop(ns)
+    ok &= check("on_stop: task fallback -> tanpa rekaman", appended == [] and ns.running == {})
+    # (15) keeper exit 2 -> exit2 DAN keep (bukti run dipertahankan, seperti _on_reaped)
+    fut3 = _Future()
+    fut3.set_result(("input-error", 2))
+    fired = []
+    ns3 = _types.SimpleNamespace(
+        warm_future=fut3, warm_flag=_threading.Event(), warm_id=wid, warm_spawned=True,
+        args=_types.SimpleNamespace(reports_dir="/r"), exit2=False, keep=False,
+        log=lambda msg: None, _release_claim=lambda ver: None, _fire=fired.append)
+    mod._SlotRun._on_warm_reaped(ns3, "9.1", fut3)
+    ok &= check("keeper exit 2: exit2 & keep diset, pemicu input-error",
+                ns3.exit2 is True and ns3.keep is True and fired == ["input-error after 9.1"])
+    return ok
+
+
 def main():
     ok = True
     for name, fn in (("test_pure", test_pure),
@@ -2866,6 +4498,29 @@ def main():
                      ("test_e2e_cap4_scenarios_from_failed",
                       test_e2e_cap4_scenarios_from_failed),
                      ("test_e2e_cap4_bad_input", test_e2e_cap4_bad_input),
+                     ("test_e2e_warm_start", test_e2e_warm_start),
+                     ("test_e2e_warm_reuse", test_e2e_warm_reuse),
+                     ("test_e2e_warm_lease_touch", test_e2e_warm_lease_touch),
+                     ("test_e2e_warm_keeper_start", test_e2e_warm_keeper_start),
+                     ("test_e2e_warm_plan_ac", test_e2e_warm_plan_ac),
+                     ("test_e2e_warm_keeper_stopped_by_other",
+                      test_e2e_warm_keeper_stopped_by_other),
+                     ("test_e2e_warm_starting_found", test_e2e_warm_starting_found),
+                     ("test_e2e_warm_untrusted_dir", test_e2e_warm_untrusted_dir),
+                     ("test_e2e_warm_lease_held_and_gone", test_e2e_warm_lease_held_and_gone),
+                     ("test_e2e_warm_mismatch", test_e2e_warm_mismatch),
+                     ("test_e2e_warm_reset_fails", test_e2e_warm_reset_fails),
+                     ("test_e2e_warm_iteration_outcomes", test_e2e_warm_iteration_outcomes),
+                     ("test_e2e_warm_other_owner", test_e2e_warm_other_owner),
+                     ("test_e2e_warm_teardown", test_e2e_warm_teardown),
+                     ("test_e2e_warm_stopped_in_keeper_wait",
+                      test_e2e_warm_stopped_in_keeper_wait),
+                     ("test_e2e_warm_run_stopping_skips_keeper_stop",
+                      test_e2e_warm_run_stopping_skips_keeper_stop),
+                     ("test_e2e_warm_executor_errors", test_e2e_warm_executor_errors),
+                     ("test_e2e_warm_bad_input", test_e2e_warm_bad_input),
+                     ("test_e2e_warm_liveness_helper", test_e2e_warm_liveness_helper),
+                     ("test_e2e_warm_review_patches", test_e2e_warm_review_patches),
                      ("test_help_prints_docstring", test_help_prints_docstring)):
         print(f"{name}:")
         ok &= fn()

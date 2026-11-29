@@ -1,0 +1,92 @@
+[
+  {
+    "location": "Acceptance Criteria, bullet 2 (stubbed keeper exits before session.json -> e2e_warm false)",
+    "issue": "The criterion gives no precondition. ps-plan-layers sets e2e_warm true only when the step is `focus`, the focus cell has a recorded failure and it does not diverge (ps-plan-layers.py l.785-790). A test that appends only the keeper-start record, with no seeded cold full `fail` on the focus cell, gets e2e_warm false whatever the keeper-start record contains, so it passes even if the record were never written or had the wrong session or reason.",
+    "implementation_impact": "The test can pass without testing anything, and the AC cannot catch a keeper-start record written with a different `session`, the wrong `reason`, or on the wrong cell.",
+    "suggestion": "State the fixture. The focus cell gets one cold full `fail` record in the same --session. A control plan call before the keeper run must show e2e_warm true. Then run the stubbed keeper through ps-run-layer --warm and show that the next plan call has e2e_warm false and that the appended record has reason keeper-start, the same session and boot warm."
+  },
+  {
+    "location": "Design Notes > Keeper stop (Iteration lost, stop Event check); I/O matrix row Iteration lost",
+    "issue": "The Event is set by the SIGTERM handler, which runs in ps-run-layer's main thread, and the executor task checks it after it reads the child's rc. `fl.stop_job(<run job>)` SIGTERMs every registered PID of the job in one loop (ps-flashlight-run.py l.821-838): ps-run-layer and the iteration child are signalled microseconds apart, in registry file order. Python runs the handler only when the main thread next executes bytecode, and the main thread may be blocked in `wait(..., timeout=SLOT_POLL)`. So the child can exit 143 and the task can read rc 143 while the Event is still clear. The task then runs the full keeper stop (JOB_STOP_GRACE wait plus container removal), which is exactly what the decided rule avoids.",
+    "implementation_impact": "The decided behaviour (skip the keeper stop when the run itself is stopped) does not hold every time. Tests that stub the order will pass while real runs can still be SIGKILLed after the outer grace instead of exiting 143.",
+    "suggestion": "When the iteration rc is in STOPPED_CODES, the task waits on the Event for a short bounded time (for example up to 2 s, `Event.wait(timeout)`) before it decides between 'own stop' and Iteration lost. Name that grace as a module constant so tests can shrink it, and add a runner test where the child's rc 143 arrives before the Event is set."
+  },
+  {
+    "location": "Design Notes > Keeper stop: only 'For Iteration lost the task first checks the run's stop threading.Event'",
+    "issue": "The Event-based skip covers only Iteration lost. The other two keeper stops that run in the executor task do not get it. One is Reset fails, a warm-reset result read after the child exits. The other is Mismatch, the pre-check, run under the lease before `_spawn`. The Event is re-checked only 'right before taking the lease and before _spawn'. A JobStopped that lands after the child returns a warm-reset result, or during the pre-check, still triggers a full in-task `fl.stop_job` (JOB_STOP_GRACE plus removal). That is the same race with the outer stop grace that motivated the decided rule.",
+    "implementation_impact": "The implementer has to guess whether 'skip the keeper stop when the run itself is being stopped' applies to every task-side keeper stop or only to Iteration lost. If it applies only there, a stopped run can still miss exit 143.",
+    "suggestion": "State one rule: every task-side keeper stop (Reset fails, Mismatch, Iteration lost) checks the Event first. When the Event is set, the task skips the stop, releases the lease and leaves the keeper to the orchestrator stop or the TTL. Add a test for Reset fails with the Event set."
+  },
+  {
+    "location": "Boundaries > Keeper (`-o` written only before session.json exists); Design Notes > Records > keeper-start",
+    "issue": "Three things are unstated for a keeper exit before session.json: a failed `baseline`, a failed `lease` create or `session.json` write, or a SIGTERM during boot. (a) Does the keeper tear the container down before it exits? The cold path does so in `finally`, but the spec mentions teardown only after session.json exists. (b) Is `-o` written before or after that teardown, and does its `boot_phases` include `teardown`? (c) What shape does `-o` have: top-level `{errors, boot_phases}`, or the child shape `versions{V:{errors, boot_phases}}` that `child_shape_ok` expects? What counts as 'unparseable'? Missing keys, or wrong types?",
+    "implementation_impact": "The keeper-start record's `boot_phases` and the reader in ps-run-layer depend on these choices. A keeper that skips teardown leaves a labelled container that counts against the slot cap until --cleanup-orphans reaps it after the keeper is dead.",
+    "suggestion": "Specify the following. On any exit before session.json, the keeper runs `_teardown` (in `finally`), then writes `-o` atomically with top-level `{\"errors\": [...], \"boot_phases\": {...}}`, `teardown` included. ps-run-layer treats any JSON object whose `errors` is a list and whose `boot_phases` is a dict or null as parseable, and treats anything else as the 'without result' case."
+  },
+  {
+    "location": "Boundaries > Iteration ('After any failed step, and once after the engine, the child checks fl._health_status ... Only gone counts')",
+    "issue": "`fl._health_status` returns 'gone' for any non-zero `docker inspect` rc (ps-flashlight-run.py l.897-899). That includes daemon errors such as 'Cannot connect to the Docker daemon' or permission errors, not only a removed container. A transient daemon hiccup during the post-engine check turns a genuine `fail` into `stopped`. The plan never counts `stopped` as a failure and skips it for blocked-infra.",
+    "implementation_impact": "A transient daemon error can silently mask a real failing finding. The warm loop then keeps iterating on a record that hides the defect.",
+    "suggestion": "Use a dedicated vanish check for this rule, for example `docker inspect` stderr containing 'No such object' or 'No such container', or a second probe that confirms 'gone'. Alternatively, as the keeper deletes the warm directory before tearing down, also treat a missing `<WARM_DIR>/<warm-id>/session.json` at that check as the vanished case. That also covers the window where the keeper's removal has not finished yet (see the next item)."
+  },
+  {
+    "location": "I/O matrix row 'Keeper stopped mid-iteration'; Boundaries > Iteration health check",
+    "issue": "On SIGTERM the keeper first deletes the warm directory and only then tears down, and `docker compose down -v` or `docker rm -f` can take seconds. If the engine ends inside that window, the single post-engine `_health_status` call sees the container still present ('healthy' or 'unhealthy', not 'gone'). The findings produced by the dying container then stand as `fail`. The matrix promises `stopped`.",
+    "implementation_impact": "The matrix row is not deterministic and a test cannot pin it down. Real runs can record spurious `fail` records after an operator `--stop-job <warm-id>`.",
+    "suggestion": "Add a second signal to the post-engine check: the keeper's session.json is gone (deleted first on SIGTERM; TTL deletion cannot happen while the lease is held). Either signal yields `stopped`. Test it with a stub that deletes session.json during the engine while `_health_status` still returns 'healthy'."
+  },
+  {
+    "location": "Design Notes > Lookup and liveness ('dead ... whoever finds it deletes the directory and <warm-id>.result.json') vs Design Notes > Warm directory ('Until session.json exists the directory belongs to the spawning run ... deletes it ... after reading the -o result')",
+    "issue": "The two rules conflict for a keeper that has just exited before session.json while its spawning run has not reaped it yet. By then the registry entry is already removed by atexit, and the pid is dead or a zombie that `_pid_alive` reads as alive. Another run of the same owner, through Teardown's scan or a lookup, classifies it dead and deletes the directory and `<warm-id>.result.json`. The spawning run then writes 'keeper exited rc=<rc> without result' instead of the keeper's real errors. `starting` does not record the spawner, so nobody can tell whether the owning run is still alive.",
+    "implementation_impact": "The implementer must choose which rule wins. The keeper-start diagnostics can be lost, and the cleanup path is racy.",
+    "suggestion": "Add the spawning run's PID (or its registry job) to `starting`. A finder deletes a directory that has no session.json only when that spawner is no longer alive (entry_state). Otherwise it treats the keeper as dead for its own lookup but leaves the files to the spawner."
+  },
+  {
+    "location": "Docs > SKILL.md (Lapis 4) and run-phases.md: 'drops \"`e2e_warm` diabaikan sampai CAP-5\"'",
+    "issue": "The current SKILL.md l.47 says 'selalu dingin (`e2e_warm` diabaikan sampai CAP-5)' and run-phases.md l.156 says '`e2e_warm` diabaikan sampai CAP-5, jadi tiap run dingin'. If only the quoted parenthetical is removed, both files still say 'selalu dingin' / 'jadi tiap run dingin' (always cold), which contradicts the new `[--warm]` rule written next to it.",
+    "implementation_impact": "A literal edit leaves both orchestrator docs self-contradictory, and the LLM orchestrator may never pass --warm.",
+    "suggestion": "State the replacement text: drop 'selalu dingin' / 'jadi tiap run dingin' as well, and say that runs are cold except a `focus` step with `e2e_warm: true` in an interactive run, which adds `--warm`."
+  },
+  {
+    "location": "Docs > headless.md ('states that a headless run never passes --warm')",
+    "issue": "headless.md l.44 already says 'tak ada warm container — `e2e_warm` dan `e2e_scenarios` diabaikan'. It is unclear whether the task wants a new sentence naming the flag `--warm`, or whether the existing line already satisfies it.",
+    "implementation_impact": "This is a small guess, but a reviewer cannot tell whether the docs task is done.",
+    "suggestion": "Say 'extend l.44 to name `--warm` (and `--keep-warm`/`--use-warm` never used)', or mark it as already satisfied."
+  },
+  {
+    "location": "Boundaries > Keeper (pull, bring-up, wait-healthy) and Iteration ('run through the cold path's code ... `_run_one_version_inner`'); Code Map ps-e2e-run.py",
+    "issue": "`_run_one_version_inner` is one block: browser gate, orchestrator `auto` resolution and the compose-unavailable error, the image gate (`skipped_image` without --allow-image-pull, otherwise pull), the port pick with one port-conflict retry, wait-healthy with the `boot_log` tail, install, wait-http, warmup-bo, the drive, and teardown in `finally`. The spec says the iteration reuses its install, wait-http and warmup-bo, but it names no seam. It does not say whether the keeper's boot must reuse the image gate, the orchestrator and port-retry logic, or how the iteration avoids the `finally: _teardown`.",
+    "implementation_impact": "There are two plausible implementations: split `_run_one_version_inner` into boot, post-boot and drive helpers, or add warm parameters to it. If the keeper boot logic is not shared it can silently diverge from the cold path, for example by pulling without --allow-image-pull, skipping the port retry, or losing `boot_log`. The 'CAP-7 behaviour byte-identical' and 'existing assertions unmodified' guarantees are also at risk.",
+    "suggestion": "Name the refactor. For example, extract `_boot(…) -> (session, ps_domain_eff, mode, err)` (image gate, orchestrator, port retry, wait-healthy) and `_post_boot(…)` (install, wait-http, warmup-bo, drive, rollup). Cold uses both with `finally: _teardown`, the keeper uses `_boot` plus `baseline`, and the iteration uses `_post_boot` with `boot`/`boot_id` passed in and no teardown."
+  },
+  {
+    "location": "Boundaries > Child input errors ('--use-warm without exactly one version and exactly one engine')",
+    "issue": "The spec does not say whether 'exactly one engine' is counted on the requested list (`--engines`/`--browsers`) or on the probed `usable` list. If it is counted after the binary probe, a missing chromium binary makes the child exit 2. ps-run-layer then exits 2 and appends nothing, where the cold path gives a `browser-unavailable` record.",
+    "implementation_impact": "The choice changes ps-run-layer's exit code and record for a missing browser binary on a warm run.",
+    "suggestion": "Count the requested engines, before the probe. A probed-out engine then follows the existing `browser-unavailable` path, and the lease is released with the keeper kept."
+  },
+  {
+    "location": "Design Notes > Records > `stopped` in keeper-wait ('A run that did not spawn the keeper uses ... fl.RUN_ID ... for boot_id and run_id')",
+    "issue": "Changed meaning versus cell-contract.md > Evidence record > Fields, which says `boot_id` = RUN_ID of the process that ran bring-up and has no fallback for boot_id (the only fallback, 'ps-run-layer's own when no child ran', is for `run_id`). The keeper ran bring-up, and its RUN_ID is readable from its registry entry (`run`) once it has registered. The spec also cites 'cell-contract.md > Fields > run_id', but the section is Evidence record > Fields, and 'cell-contract.md > Chain' is really Warm container (CAP-5) > Chain.",
+    "implementation_impact": "The record contradicts the contract's field definition. The aggregate and plan do not key on this record's boot_id, so the risk is small, but a reviewer applying the contract would flag the implementation.",
+    "suggestion": "Use the keeper's registry `run` when an entry exists, else null for boot_id (keep fl.RUN_ID for run_id). Otherwise record this as an interim deviation from the contract. Fix the two section references."
+  },
+  {
+    "location": "Design Notes > Records (keeper_boot list) and I/O row Iteration lost",
+    "issue": "keeper_boot now covers `crash` and `browser-unavailable`. A warm iteration record that ps-run-layer writes without a child payload (crash, rc None, unparseable `-o`) goes through `build_record(vres=None)`. That gives `boot: null`, `boot_id: null` and `run_id` = whatever is passed. A `browser-unavailable` record, by contrast, carries the child's `boot: warm`. The spec does not say whether the payload-less warm records should carry `boot: warm` and `boot_id: <keeper boot_id>#<RUN_ID>`.",
+    "implementation_impact": "Records from the same warm iteration can differ in `boot` depending on the failure path. Tests that assert 'boot: warm on every record of a warm iteration' would need a choice.",
+    "suggestion": "State that ps-run-layer stamps `boot: warm` and `boot_id: <session.json boot_id>#<iteration RUN_ID>` on every payload-less record of a warm iteration, or state explicitly that they stay null."
+  },
+  {
+    "location": "I/O matrix row 'Stopped in keeper-wait'; `_SlotRun.finish` (ps-run-layer.py l.1435-1458)",
+    "issue": "`finish('stopped')` writes `DONE rc=stopped` only for versions that are not in flight. During keeper-wait the warm cell's executor task is in flight, so no DONE is written. The task then returns because of the Event, and no child ever runs to write its own DONE. The version progress log ends without a DONE line. The spec does not say who writes it.",
+    "implementation_impact": "The orchestrator's log monitoring ('Pantau run Docker') and the silent-log rule see a log that never closes.",
+    "suggestion": "Specify that the stop handler, after appending the `stopped` record, writes `DONE rc=stopped` to the version log for a cell that stopped in keeper-wait (or that the task does so on its Event return). Add an assertion to the matrix test."
+  },
+  {
+    "location": "Code Map ps-run-layer.py: '`_e2e_input` (l.917; the single-cell rule at l.955)'",
+    "issue": "The `--scenarios-from-failed` single-cell rule is at l.956 (`if args.scenarios_from_failed and n_cells != 1:`). l.955 is the `n_cells = …` line. All other cited line numbers were verified against baseline 9867e85.",
+    "implementation_impact": "Minor. The implementer can find the line, but the reference is off by one.",
+    "suggestion": "Change it to l.956, or cite `n_cells` (l.955-956)."
+  }
+]

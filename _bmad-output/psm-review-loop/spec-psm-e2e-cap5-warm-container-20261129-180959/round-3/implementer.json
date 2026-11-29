@@ -1,0 +1,104 @@
+[
+  {
+    "location": "I/O matrix row 'Keeper dead' vs row 'Start', Design Notes > Lookup and liveness, Runner chain > keeper kind; cell-contract.md > Pre-iteration check",
+    "issue": "The 'Keeper dead' row cites the Lookup liveness rule ('keeper not live (Design Notes > Lookup and liveness)') and maps it to 'session dir deleted, container left to --cleanup-orphans, cold boot, log keeper-dead'. But Lookup says a dead directory is deleted by whoever finds it, and Runner chain says kind `keeper` = 'no live keeper', which spawns a new keeper ('Start' row). A dead keeper found at the initial lookup (or the re-lookup under slots.lock) therefore gets two contradictory outcomes: cold-boot fallback (matrix) or spawn a new keeper (Lookup + Start). In the contract, the keeper-dead cold boot belongs only to the pre-iteration check under the lease.",
+    "implementation_impact": "The implementer has to pick one. If they follow the matrix, a stale dead directory left by a crashed earlier run turns every next --warm run into a one-off cold run until something else deletes it, and warm mode never starts. If they follow Lookup, the 'Keeper dead' matrix test is written against the wrong stage. Runner tests for that row can go either way.",
+    "suggestion": "Limit the 'Keeper dead' row to the pre-iteration check (keeper was live at lookup, dead under the lease). Add a lookup-stage row: dead directory found at lookup is deleted, its container is left to --cleanup-orphans, and the cell continues as kind `keeper` (spawn), with no keeper-dead log."
+  },
+  {
+    "location": "Boundaries > Keeper ('It then runs `baseline`. This is a CAP-7 snapshot script...'); Tasks > ps-e2e-run.py ('Parameterize the CAP-7 snapshot and reset builders by path and by whether to copy the module'); ps-e2e-run.py container_step l.1738",
+    "issue": "container_step derives its success sentinel from the phase name: `\"PSM_\" + name.upper().replace(\"-\", \"_\") + \"_OK\"`. snapshot_db_sh always echoes `PSM_SNAPSHOT_DB_OK`. If the phase is named `baseline` as the contract requires, the expected sentinel is `PSM_BASELINE_OK`, which the CAP-7 script never prints, so every baseline step fails with 'PSM_BASELINE_OK tak tercetak'. The parameterization task lists only path and module-copy, not the sentinel or phase name.",
+    "implementation_impact": "Taken literally ('a CAP-7 snapshot script', parameterized by path only), the keeper fails every boot at `baseline` and produces a keeper-start record. Unit tests with _exec_stub may not catch this, because the stub decides what stdout contains, so the failure would first show up in the live test.",
+    "suggestion": "Add to the parameterization task: the snapshot builder also takes the sentinel or phase name (`baseline` echoes `PSM_BASELINE_OK`), or container_step takes an explicit sentinel. CAP-7's `snapshot-db` output stays byte-identical. Add a unit assertion that a baseline step with the real builder text passes container_step's sentinel check."
+  },
+  {
+    "location": "Boundaries > Teardown ('right after _cleanup() inside the first wait-slots ... before the first slot count') vs I/O matrix row 'Non-warm run' ('stopped before wait-slots')",
+    "issue": "Boundaries and the Code Map put the keeper stop inside the first wait-slots phase, after the automatic cleanup and before the first count. The matrix row says keepers are stopped 'before wait-slots'. These two orders differ in what the version progress log shows (START wait-slots before or after the stop) and in whether the stop time counts toward wait-slots in phase_durations.",
+    "implementation_impact": "A test written from the matrix (assert no wait-slots START before the stop, or wait-slots seconds excluding the stop) fails against code written from Boundaries, and the reverse.",
+    "suggestion": "Change the matrix row to 'stopped inside the first wait-slots, after the automatic cleanup and before the first slot count' (cell-contract.md: 'before counting slots')."
+  },
+  {
+    "location": "I/O matrix row 'Stopped in keeper-wait'; Design Notes > Runner chain ('The warm-id is stored on the run before Popen'), Records > stopped",
+    "issue": "The keeper is spawned inline in the main thread under slots.lock during `_pass`, and `starting` is written after Popen. JobStopped is raised in the main thread. It can arrive (a) between Popen and the `starting` write, or (b) after admission but before the executor task enters keeper-wait. The spec defines a `stopped` record and keeper stop only for a stop 'during keeper-wait'. It does not say whether those earlier windows also produce the `stopped` record and the keeper stop. In window (a) the warm directory exists without `starting`, so it 'names no one': lookup and Teardown neither stop nor delete it, and the keeper is orphaned until its TTL.",
+    "implementation_impact": "The implementer has to decide whether the stop handler keys on 'keeper spawned' (warm-id set) or on 'executor task in keeper-wait'. If they key on keeper-wait, a keeper spawned just before the stop keeps holding a slot for up to psm_e2e_warm_ttl minutes, and its directory is never cleaned. Tests can't pin the expected record for the window.",
+    "suggestion": "State that from the moment the warm-id is stored (before Popen) until session.json exists or the keeper exits, a JobStopped is handled as 'Stopped in keeper-wait': append `stopped` (keeper-wait closed `stopped`, or absent if it never opened), stop the keeper through the starting/keeper_pid path (Popen PID if `starting` is not written yet), and delete the warm directory and -o."
+  },
+  {
+    "location": "Design Notes > Records > keeper_boot ('goes only on the records of the warm iteration of the run that spawned the keeper, `warm-reset` and `stopped` included')",
+    "issue": "Only `warm-reset` and `stopped` are named. It is unclear whether the spawning run's iteration records that come without a child payload also carry keeper_boot: `crash` (no parseable result, rc None), `browser-unavailable` (engine dropped by the probe). Records built from a payload (`install`/`errors` failures, pass, fail) presumably do. build_record currently hardcodes keeper_boot=None for every record kind.",
+    "implementation_impact": "The keeper boot is carried exactly once (contract Phase timings). If a crash record drops it, the keeper's phases are lost from e2e_phase_durations for that keeper's whole life. Tests on the Iteration lost row may assert either way.",
+    "suggestion": "State: every record of the spawning run's warm iteration carries keeper_boot, whatever its reason (crash and browser-unavailable included). Only keeper-start, stopped-in-keeper-wait, no-slots and cold-fallback records keep null."
+  },
+  {
+    "location": "Boundaries > Iteration ('reads session.json ... runs ... install, wait-http, warmup-bo'); Tasks ('attach from session.json'); Design Notes > session.json (`resolved`)",
+    "issue": "The spec never says which ps_domain and admin_path the iteration uses to build the FO/BO base URLs. The iteration argv carries the requested `--ps-domain` (passthrough/config, e.g. localhost:8000), but the keeper's port may have floated (pick_free_host_port), and the real value sits only in session.json `resolved.ps_domain`/`port`. The install/wait-http/warmup-bo bullet reuses `_run_one_version_inner`, which takes a `ps_domain` argument and uses `ps_domain_eff` from its own bring-up.",
+    "implementation_impact": "An implementer reusing the cold tail with args.ps_domain drives the wrong port whenever 8000 was busy at keeper boot. Every iteration then reports 'PS tak terjangkau' (errors) or drives another session's shop. Unit tests with a stubbed wait_http won't notice.",
+    "suggestion": "State explicitly that the iteration takes `fo`/`bo` from session.json `resolved.ps_domain` and `admin_path`, and its `session` dict from session.json. Add a unit test where the requested and resolved ports differ."
+  },
+  {
+    "location": "Design Notes > session.json (`requested` = warm_requested dict, plus top-level `db_image` and `admin_path`); Boundaries/Matrix 'Mismatch'; Tasks ('warm_requested ... returning {orchestrator, ps_domain, db_image, admin_path}')",
+    "issue": "session.json stores db_image and admin_path twice: inside `requested` (warm_requested returns all four) and as top-level `db_image`/`admin_path`. The pre-iteration check compares 'requested orchestrator / requested PS_DOMAIN / DB image / admin path', so it is unclear which copy is compared, and whether the top-level ones differ (resolved vs requested).",
+    "implementation_impact": "There are two sources of truth for one rule. Tests that seed a fake session.json may set only one copy, and a mismatch test passes or fails depending on which copy the implementation reads.",
+    "suggestion": "Either drop the top-level `db_image`/`admin_path` and compare `requested` as a whole against ps-run-layer's warm_requested, or state that the pre-check compares `requested` only and the top-level fields are informational."
+  },
+  {
+    "location": "Design Notes > Records > stopped ('A run that did not spawn the keeper uses its own RUN_ID for boot_id and run_id')",
+    "issue": "'Its own RUN_ID' could mean three things for a non-spawning (attach) run: ps-run-layer's process RUN_ID (ctx run_id), a claim RUN_ID (claim_of[ver], which attach never uses), or the iteration's fresh RUN_ID (not generated yet during keeper-wait).",
+    "implementation_impact": "A small but test-visible divergence: record run_id/boot_id assertions on the 'Starting keeper found' + stop path.",
+    "suggestion": "Say 'ps-run-layer's own RUN_ID (ctx run_id, as for records where no child ran)', matching cell-contract.md > Fields > run_id."
+  },
+  {
+    "location": "Design Notes > Runner chain (attach kind: 'wait-slots closes ok at once, cleanup_orphans still runs'); Boundaries > Teardown (in the first wait-slots)",
+    "issue": "The spec does not say when the initial lookup that assigns the kind (keeper/attach) runs, relative to progress_reset, the automatic cleanup and the Teardown hook. It also does not say whether an attach cell's wait-slots closes before or after cleanup and the other-version keeper stops, which can take minutes (JOB_STOP_GRACE plus Docker removal per keeper). 'At once' and 'cleanup still runs' pull in opposite directions.",
+    "implementation_impact": "This changes the attach record's wait-slots seconds and admission time, and whether a keeper of another version is stopped before or after this cell attaches. Runner tests asserting phase_durations.wait-slots ≈ 0 or log order will depend on the guess.",
+    "suggestion": "Fix the order: progress_reset → wait-slots START → cleanup → Teardown (other versions) → lookup/classify → attach closes wait-slots `ok` right then, or a keeper cell proceeds to the first count."
+  },
+  {
+    "location": "Design Notes > Runner chain ('polls it every keeper-wait tick'); Records > keeper-start ('phase_durations with wait-slots and keeper-wait')",
+    "issue": "The keeper-wait poll interval (tick) is not given: SLOT_POLL (5 s), PROGRESS_HEARTBEAT (15 s), or something shorter. The keeper-wait END outcome is defined only for the stop case (`stopped`). It is not given for session.json appearing (`ok`?), keeper-start (keeper exit: `keeper-exited`? `failed`?), keeper-stopped and keeper-gone.",
+    "implementation_impact": "The outcome string lands in records (phase_durations.keeper-wait.outcome) and the progress log, so tests and downstream readers depend on the exact value. The tick bounds stop latency and the gap after session.json.",
+    "suggestion": "Name the tick (for example ≤1 s, or SLOT_POLL) and the keeper-wait outcomes: `ok` (session.json seen), `keeper-exited` (keeper-start), `keeper-stopped`, `keeper-gone`, `stopped`."
+  },
+  {
+    "location": "Design Notes > Lease and idle clock ('acquired means it re-checks, then either deletes ... or unlocks and keeps waiting')",
+    "issue": "It does not say what the keeper re-checks after acquiring the lease at TTL. The likely candidate is recomputing now − max(session.json mtime, lease mtime) ≥ TTL, because an attacher may have utime'd and released the lease between the poll and the flock. It could also mean session.json still exists, or both.",
+    "implementation_impact": "If the re-check is skipped or chosen wrongly, a keeper can tear down right after an iteration released the lease (the next iteration finds 'keeper gone' and cold-boots), or keep waiting forever after its directory was removed.",
+    "suggestion": "Spell out the re-check: under the lease, recompute the idle age from the current mtimes. ≥ TTL → delete the directory and tear down. Otherwise unlock and keep polling."
+  },
+  {
+    "location": "cell-contract.md > Phase timings ('Every phase that emits START/END is recorded'); Boundaries > Keeper (`idle` through fl.wait_phase); Design Notes > session.json ('interim: the keeper's teardown is never measured')",
+    "issue": "The keeper's `idle` phase emits START/ALIVE/END through fl.wait_phase, but it goes into no record: wait_phase never feeds the timing sink, and idle happens after session.json, so it is in neither boot_phases nor keeper_boot. Only the teardown omission is flagged as interim. The idle omission is an unacknowledged deviation from the contract's 'every phase ... is recorded'.",
+    "implementation_impact": "A reviewer checking CAP-6 conformance flags it, or the implementer invents a place for idle (keeper_boot? the next iteration?) that no reader expects.",
+    "suggestion": "Add `idle` to the interim note next to teardown: never measured, since it starts after session.json. Or list it in the Spec Change Log/deferred work as a known CAP-6 gap."
+  },
+  {
+    "location": "Design Notes > Lookup and liveness (live rule) vs pre-iteration check ('the keeper PID is alive (registry entry_state)'); ps-flashlight-run.py job_register l.662",
+    "issue": "job_register swallows an OSError when writing the registry entry, leaving entry_path None. The keeper still runs. A keeper with session.json but no registry entry is 'live' at lookup only through `starting` (the spec does not say whether `starting` survives once session.json is written). The pre-iteration check uses registry entry_state alone, so it classifies the keeper as dead and deletes the session directory of a live keeper. That keeper then has no session.json and no lease, so its TTL clock (mtime of deleted files) is undefined, and it holds a slot with nothing to find or list it.",
+    "implementation_impact": "A rare disk or permission error leaks a container that holds a slot until someone stops it by hand. The implementer has to guess whether the pre-check reuses the shared liveness helper (starting fallback) or only entry_state.",
+    "suggestion": "Make the pre-check use the same liveness helper as lookup, and keep `starting` until teardown. Also define the keeper's behaviour when its own session directory disappears: treat it as SIGTERM and tear down."
+  },
+  {
+    "location": "Design Notes > Runner chain > keeper kind ('spawns [sys.executable, ps-e2e-run.py, …] ... under slots.lock')",
+    "issue": "Today every child is spawned by the executor through _spawn, where an exception becomes rc None, which becomes a `crash` record. The keeper Popen runs inline in the main thread under slots.lock. The spec does not say what a Popen OSError (or a failure creating the warm directory before Popen) does: crash the whole run (finish('crash') and re-raise), produce a keeper-start record, or fall back cold.",
+    "implementation_impact": "An unhandled exception there aborts the run with no record and no output line. The implementer has to choose a mapping, and none is testable against the spec.",
+    "suggestion": "State: a Popen or warm-directory OSError at keeper spawn releases the claim, deletes the directory, and records `keeper-start` with errors ['keeper spawn failed: <err>'] (or falls back cold). Pick one."
+  },
+  {
+    "location": "Boundaries > ps-run-layer.py --warm ('psm_e2e_warm_ttl is read in read_e2e_config like psm_e2e_slots'); cell-contract.md > Config keys",
+    "issue": "'Like psm_e2e_slots' could also be read as 'with an override flag', since psm_e2e_slots has ps-run-layer `--slots` and read_e2e_config's docstring ties the two together. The spec adds no ps-run-layer `--warm-ttl` flag and reserves `--warm-ttl` in the passthrough, so the only way to shorten the TTL (live tests, debugging) is a temporary config file.",
+    "implementation_impact": "This is minor. The implementer may add an unasked override flag, or the live test may need a custom config to avoid 60-minute keepers if a finally block fails.",
+    "suggestion": "State 'config only, no ps-run-layer flag'. Mention that test-cap5-live.py writes a config with a small psm_e2e_warm_ttl as a safety net."
+  },
+  {
+    "location": "Tasks > resolve-psm-config.py; Verification (test-resolve-psm-config.py 'semua lolos')",
+    "issue": "The resolver gains `psm_e2e_warm_ttl: \"60\"`, but no task adds an assertion to test-resolve-psm-config.py, which checks each other E2E default (l.100–102: psm_e2e_slots, psm_e2e_canary). The drift test only compares DEFAULT_E2E_WARM_TTL against PSM_DEFAULTS, so a wrong value in both places, or the key missing from the resolver output, goes uncaught.",
+    "implementation_impact": "There is a small coverage gap. The Verification step passes trivially without proving the new default is surfaced.",
+    "suggestion": "Add a Tests bullet: test-resolve-psm-config.py asserts data['psm_e2e_warm_ttl'] == '60', next to psm_e2e_slots."
+  },
+  {
+    "location": "Tasks > Docs > SKILL.md ('On Activation lists live keepers of other owner tokens for the module (--list-jobs)')",
+    "issue": "On Activation step 1 mints the session token and step 2 decides the module. Keepers can be listed 'for the module' only after step 2. The spec does not say which step the listing joins, or that it uses `ps-flashlight-run.py --list-jobs` (the flag lives on ps-flashlight-run, not ps-run-layer), filtered on job-level `module` (realpath) and `owner` ≠ current token and `active`.",
+    "implementation_impact": "The docs edit may place the listing before the module is known, or name the wrong script, and the orchestrator then can't run it as written.",
+    "suggestion": "Say: after step 2, run `uv run scripts/ps-flashlight-run.py --list-jobs`, keep jobs whose job-level `module` equals the module realpath, `owner` differs from `<t>`, and `active` is true, and print `--stop-job <job>` for each (stop only with Budi's OK)."
+  }
+]

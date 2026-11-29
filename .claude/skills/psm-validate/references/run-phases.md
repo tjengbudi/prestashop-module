@@ -43,14 +43,15 @@ File dikosongkan tiap run baru.
 | --- | --- | --- |
 | `START` / `END` | fase mulai / selesai (`ok`, `timeout`, `gagal`, …) | lanjut memantau |
 | `ALIVE` | fase masih jalan (denyut tiap 15 dtk, `durasi/batas`) | normal |
-| `SLOW` | fase melewati ambang (180 dtk; `pull` 900 dtk; `--slow-after`) — tak pernah untuk `wait-slots`, `lock-wait:<engine>`, `barrier-wait:<engine>` | **diduga macet** — laporkan |
+| `SLOW` | fase melewati ambang (180 dtk; `pull` 900 dtk; `--slow-after`) — tak pernah untuk fase tunggu `wait-slots`, `keeper-wait`, `idle`, `lock-wait:<engine>`, `barrier-wait:<engine>` | **diduga macet** — laporkan |
 | `DONE` | proses selesai: `rc=<kode>`, `rc=crash`, `rc=stopped`, `rc=not-run <reason>` (sel versi itu tak satu pun dimulai — fail-fast), `rc=no-slots` (cap slot penuh sampai batas) | baca file lapis / output run |
 
 Fase: `wait-slots` (Lapis 4, lihat di bawah), `pull`, `bring-up`, `wait-healthy`, `install+phpstan`
 (Lapis 2), `install`, `wait-http`, `warmup-bo`, `browser:<engine>` (Lapis 4), `snapshot-db`
 (Lapis 5; Lapis 4 bila versi men-drive > 1 browser), `scenario` (Lapis 5), `teardown`; Lapis 4
 dua browser juga `lock-wait:<engine>`, `barrier-wait:<engine>`, `rerun-seq:<engine>`,
-`reset-db`, `reset-files`, `reset-opcache` (di bawah).
+`reset-db`, `reset-files`, `reset-opcache` (di bawah); run `--warm` juga `keeper-wait` (log versi),
+`baseline` dan `idle` (log keeper), dan `reset-*` di awal iterasi warm (Container warm, di bawah).
 
 **`wait-slots`** (Lapis 4, ditulis `ps-run-layer.py`): dibuka di log tiap versi yang diantre
 begitu run mulai (log dikosongkan dulu), berakhir saat versi itu diadmisi (`END wait-slots ok`,
@@ -58,7 +59,8 @@ lalu anak menulis fasenya sendiri ke log yang sama), atau `no-slots`/`cancelled`
 `ALIVE` menyebut isi cap: container terhitung `<psm.job>@<host>=<cost>`, klaim
 `claim:<job>/<run>=<cost>`, lalu `own queue` (menunggu anak run ini sendiri — tanpa batas) atau
 `budget <n>s left`, dan `last pass <n>s ago`; sebelum hitungan pertama `cleanup-orphans
-running` / `first count pending`. Tak pernah `SLOW`: lamanya = lamanya fase yang ditunggu,
+running` / `stopping keepers` (menghentikan keeper sesi ini, Container warm) / `first count
+pending`. Tak pernah `SLOW`: lamanya = lamanya fase yang ditunggu,
 yang punya batasnya sendiri. Versi yang di-fail-fast: log = satu baris `DONE rc=not-run …`.
 
 **Browser paralel** (Lapis 4, versi diadmisi biaya n — Slot sedaemon di bawah): sesudah
@@ -76,6 +78,15 @@ lalu `wait-http`, `warmup-bo` lagi. Di rekaman, fase berulang berakhiran `#2`, `
 (`browser:<engine>#2`, `wait-http#2`). Biaya 1 (`--sequential-browsers`): engine berurutan dalam
 proses, `snapshot-db` lalu reset yang sama sebelum tiap engine berikutnya, tanpa
 `lock-wait`/`barrier-wait`/`rerun-seq`.
+
+**Keeper warm** (Lapis 4, run `--warm`, Container warm di bawah): keeper menulis log sendiri
+`<psm_reports_dir>/<warm-id>.progress.log` (`job=<warm-id>`, dicetak di baris stderr `warm: job
+<job> + warm job <warm-id>`): `pull`, `bring-up`, `wait-healthy`, `baseline` (snapshot DB +
+daftar docroot), lalu `idle` — denyut `ALIVE idle` menyebut sisa TTL, tak pernah `SLOW`, berakhir
+`ttl` atau `stopped`. Selama keeper menyala, log versi menunggu di `keeper-wait` (`ALIVE`
+menyebut log keeper; tak pernah `SLOW`); iterasi warm lalu menulis ke log versi `reset-db`,
+`reset-files`, `reset-opcache`, `install`, `wait-http`, `warmup-bo`, `browser:<engine>` — tanpa
+`pull`/`bring-up`/`wait-healthy`/`teardown`. Keeper yang `idle` bukan job macet.
 
 **Ritme:** jalankan di latar (mis. Claude Code: Bash `run_in_background`, lalu baca ekor log
 tiap 30–60 dtk), dan beri Budi satu baris per cek — versi, fase, durasi. Harness tanpa
@@ -153,8 +164,9 @@ host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host 
   itu punya kegagalan tercatat.
 - **Run E2E = persis plan.** Jalankan tepat `--cells <e2e_cells_arg> --tier <e2e_tier>` dari plan
   cakupan-run terbaru (`e2e_cells_arg` null → tanpa run); jangan pernah memilih sel atau tier
-  dengan judgment. `e2e_warm` diabaikan sampai CAP-5, jadi tiap run dingin; skenario penuh kecuali
-  `e2e_scenarios: failed-only`; satu boot per versi — browser paralel bila versi diadmisi biaya n,
+  dengan judgment. Tiap run dingin, kecuali langkah `focus` interaktif yang plan-nya memberi
+  `e2e_warm: true` — satu-satunya kasus yang menambah `--warm` (Container warm, di bawah; headless
+  tak pernah); skenario penuh kecuali `e2e_scenarios: failed-only`; satu boot per versi — browser paralel bila versi diadmisi biaya n,
   berurutan dengan reset ke snapshot di antara engine bila biaya 1 (Slot sedaemon, di bawah).
   `e2e_scenarios: failed-only` menambah `--scenarios-from-failed` (flag ps-run-layer, jadi selalu
   sebelum `--`; interaktif saja — headless tak pernah memberinya): ps-run-layer membaca failed set
@@ -244,7 +256,7 @@ host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host 
   satu sel terkonfigurasinya punya rekaman terbaru `parallel-unconfirmed` (juga histori tak
   terbaca atau berekor rusak) selalu biaya 1 sekuensial, berapa pun slot bebas.
 - **Tinjauan visual** (interaktif saja): hanya run dingin
-  skenario penuh, `focus` termasuk. Tiap run interaktif ber-`--
+  skenario penuh, `focus` dingin termasuk; run `--warm` tak pernah ditinjau. Tiap run interaktif ber-`--
   --screenshot-dir <psm_reports_dir>/e2e-shots` (juga panggilan `--scenarios-from-failed`); untuk
   tiap sel di `appended` yang di-drive (`pass`/`fail`) dan yang baris **terbaru** histori selnya
   `<psm_reports_dir>/<module>-e2e-<ver>-<browser>.jsonl` (pola path dari `ps-run-layer.py
@@ -287,24 +299,27 @@ uv run scripts/ps-plan-layers.py <module-path> --reports-dir <psm_reports_dir> \
    ```bash
    uv run scripts/ps-run-layer.py --layer e2e --module <module-path> \
      --reports-dir <psm_reports_dir> --cells <e2e_cells_arg> --tier <e2e_tier> \
-     --session <t> --config <cfg> [--scenarios-from-failed] \
+     --session <t> --config <cfg> [--scenarios-from-failed] [--warm] \
      -- --screenshot-dir <psm_reports_dir>/e2e-shots
    ```
 
    (`-- --screenshot-dir …` interaktif saja. `--scenarios-from-failed` hanya bila `e2e_scenarios`
-   plan = `failed-only`, interaktif saja; flag ps-run-layer, jadi selalu sebelum `--`.) Plan cakupan-run sesudahnya: sel fokus gagal
+   plan = `failed-only`, interaktif saja; flag ps-run-layer, jadi selalu sebelum `--`. `--warm`
+   hanya bila `e2e_step` `focus` dan `e2e_warm` plan true, interaktif saja, juga sebelum `--`.) Plan cakupan-run sesudahnya: sel fokus gagal
    (`e2e_focus_recorded_failure` true) → patch (atau stop konvergensi), ulangi dari plan V;
    langkah tier 0 lain → iterasi berikutnya.
 
 Loop versi lain selesai begitu V bersih; loop tuan rumah begitu V bersih **dan** `e2e_step`
-`gate` atau `done`, atau loop E2E berakhir.
+`gate` atau `done`, atau loop E2E berakhir. Loop tuan rumah selesai → hentikan keeper sesi ini
+(Container warm > Menghentikan keeper).
 
 **Stop konvergensi** (interaktif, aksi Budi — untuk temuan Lapis 1/2/5 atau kegagalan E2E sel
 fokus yang tak akan diperbaiki sesi ini). Tawarkan di samping patch di tiap iterasi Fase 1 saat V
 tak bersih atau `e2e_focus_recorded_failure` plan cakupan-run terbaru true (juga di loop versi
 lain — hanya run E2E yang mengubahnya); jalan hanya bila Budi memilihnya. Efeknya: loop E2E dan
 semua loop Fase 1 berakhir seketika, cek masuk Fase 2 dilewati, tak ada langkah E2E lagi (tier 1
-tak jalan); spawn lensa Lapis 3, lalu wrap-up. Vonis `ready: false` apa pun kata agregat.
+tak jalan); hentikan keeper sesi ini (Container warm > Menghentikan keeper), spawn lensa Lapis 3,
+lalu wrap-up. Vonis `ready: false` apa pun kata agregat.
 Laporan: konvergensi dihentikan operator di `e2e_step` `<step>` (tier `<e2e_tier>`) plan
 terakhir, temuan Lapis 1/2/5 terbuka per versi, sel E2E yang gagal, dan tiap sel terkonfigurasi
 tanpa bukti lulus gate-grade sebagai tak terbukti. Headless tak punya prompt ini: ia berhenti di
@@ -314,6 +329,44 @@ langkah E2E tak bersih pertama (`headless.md`).
 `clean`/`phase1_reuse` dan `e2e_step`. Perbaiki spec di `e2e_scenario_notes` sebelum Lapis 4
 boot. File per-versi dan histori versi lain tak disentuh, jadi buktinya menetap: cek ulang satu
 versi = boot Docker 1×, bukan 3×.
+
+## Container warm (CAP-5)
+
+Loop perbaikan sel fokus tak perlu boot dingin tiap iterasi. Bila plan cakupan-run memberi
+`e2e_step` `focus` dan `e2e_warm: true` (aturan milik plan: sel fokus punya kegagalan tercatat,
+dan sesi ini belum punya rekaman `keeper-start`/`warm-reset` untuknya), run E2E interaktif menambah `--warm` (tepat
+satu sel; tak pernah bersama `--merge-only`). `ps-run-layer.py` mencari keeper milik `--session`
+ini untuk (module, versi) atau menyalakannya (diadmisi seperti boot dingin, biaya 1), menunggunya
+di `keeper-wait`, mengambil lease, mengecek kecocokan (tag, orchestrator, `PS_DOMAIN`, image DB,
+admin path, module dan inode-nya, versi, health), lalu menjalankan iterasi di container itu:
+reset DB & file ke `baseline` keeper, reset opcache, install ulang module, lalu satu engine.
+Keeper hilang, lease dipegang, tak cocok, atau direktori warm tak tepercaya → iterasi boot dingin
+biasa (alasan di stderr). Warm Job ID `<module>-e2e-warm-<HHMM>-<hex>` dicetak di stderr (`warm:
+job <job> + warm job <warm-id> (… --stop-job <warm-id>)`) — catat.
+
+- **Rekaman** `boot: warm` (`boot_id` `<boot_id keeper>#<run iterasi>`; iterasi yang menyalakan
+  keeper membawa `keeper_boot`): **tak pernah gate-grade** — gate hanya dari run dingin penuh — dan
+  tak pernah ditinjau visual. Reason khusus (rekaman `inconclusive`): `keeper-start` (keeper keluar
+  sebelum siap; `errors`/`boot_phases` dari hasil keeper), `warm-reset` (`reset-db`/`reset-files`/
+  `reset-opcache` gagal; sub-fase di `errors`, keeper dihentikan), `stopped` (container keeper
+  lenyap di tengah iterasi, atau run dihentikan saat `keeper-wait`). Sesudah `keeper-start` atau
+  `warm-reset` plan memberi `e2e_warm: false` untuk sisa sesi itu (iterasi berikutnya dingin).
+- **TTL**: keeper membongkar dirinya sesudah `psm_e2e_warm_ttl` menit menganggur (default 60;
+  bilangan bulat ≥ 1, lain itu = exit 2 di tiap run E2E non-`--merge-only`).
+- **Menghentikan keeper**: `ps-run-layer.py` sendiri menghentikan keeper sesi ini untuk module itu
+  di tiap run E2E tanpa `--warm` (`cold-version`, `cold-canary`, `gate`, `focus` dingin) dan, pada
+  run `--warm`, keeper versi lain. Orkestrator menghentikan keeper sesi ini begitu loop tuan rumah
+  selesai, saat stop konvergensi, dan di akhir sesi — juga bila loop E2E sudah berakhir:
+
+  ```bash
+  uv run scripts/ps-flashlight-run.py --list-jobs      # saring: owner = <t>, module = realpath module
+  uv run scripts/ps-flashlight-run.py --stop-job <warm-id>
+  ```
+
+  Saringan selalu atas field **level-job** `owner` (token sesi) dan `module` (realpath folder
+  module), tak pernah `processes[].module` (itu nama module). Keeper milik token lain (sesi lain)
+  hanya disebutkan ke Budi beserta perintah `--stop-job`-nya (On Activation) dan dihentikan hanya
+  atas izinnya. Jangan pernah membunuh keeper lewat nama, prefix, atau `prune`.
 
 ## Fase 2 — gerbang rilis
 
@@ -337,7 +390,8 @@ versi = boot Docker 1×, bukan 3×.
 
 ## Wrap-up (sekali, tanpa boot)
 
-Sesudah loop tier 1 keluar (atau stop konvergensi), sekali, **tanpa** gerbang `all_reuse`, urut:
+Sesudah loop tier 1 keluar (atau stop konvergensi), sekali, **tanpa** gerbang `all_reuse`, urut
+(keeper sesi ini yang masih menyala dihentikan dulu — Container warm > Menghentikan keeper):
 
 1. Read-merge Lapis 3 (bila di-spawn; hanya hasil yang di-spawn di bawah `source_fingerprint`
    plan terakhir).

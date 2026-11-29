@@ -41,15 +41,19 @@ tanpa konteks bersih.
 ## Langkah E2E: berhenti di langkah tak bersih pertama
 
 Alur dua fase sama dengan interaktif (`references/run-phases.md`), tanpa operator: tak ada patch,
-tak ada tanya sebab infra, tak ada warm container — `e2e_warm` dan `e2e_scenarios` diabaikan,
-tiap run dingin dan skenario penuh, jadi tiap langkah meninggalkan bukti gate-grade. Tiap run tetap
+tak ada tanya sebab infra, tak ada warm container — `e2e_warm` dan `e2e_scenarios` diabaikan
+(tak pernah `--warm` atau `--scenarios-from-failed`, tak pernah `--keep-warm`/`--use-warm` di
+passthrough), tiap run dingin dan skenario penuh, jadi tiap langkah meninggalkan bukti gate-grade.
+Penghentian keeper otomatis tiap run E2E tanpa `--warm` hanya menyasar keeper milik `--session`
+run itu — token headless dicetak per panggilan, jadi keeper sesi interaktif tak pernah tersentuh. Tiap run tetap
 persis `--cells <e2e_cells_arg> --tier <e2e_tier>` plan cakupan-run.
 
 - Sesudah tiap run E2E, satu plan dengan flag yang sama. Langkah itu **bersih** bila tak satu pun
   sel di `e2e_next_cells` plan yang memilih run itu punya entri e2e `rerun_matrix` selain ber-`reason`
   `not-gradeable`. `blocked-by-scope`, `blocked-not-gradeable` dan `blocked-infra` tak bersih.
-- Anak exit 2 (baris output tercetak) atau exit 143 = langkah tak bersih. Selama rekaman `stopped`
-  belum ada, sel job yang dihentikan mempertahankan rekaman lamanya.
+- Anak exit 2 (baris output tercetak) atau exit 143 = langkah tak bersih. Run headless tak pernah
+  menghasilkan rekaman `stopped` (dua kasusnya hanya ada di run `--warm`), jadi sel job yang
+  dihentikan mempertahankan rekaman lamanya.
 - Langkah tak bersih pertama mengakhiri **hanya** langkah E2E: loop Fase 1 tiap versi tetap
   menjalankan Lapis 1, 2 dan 5. Di mana pun berhenti, lalu wrap-up (lensa Lapis 3 di-spawn dulu bila
   berhenti sebelum Fase 2), jadi tiap kembalian menjalankan agregat — dengan `--session <t>`.

@@ -1,0 +1,352 @@
+[
+ {
+  "round": 1,
+  "location": "Pre-iteration check (adv-12, edge-case-29)",
+  "issue": "Module dir replaced at same path keeps the old bind-mount inode; st_dev/st_ino check would be a new pre-check rule (contract change, scope)."
+ },
+ {
+  "round": 1,
+  "location": "Intent / Plan step 7 (adv-15)",
+  "issue": "Warm iterations ending inconclusive for non-warm-reset reasons keep e2e_warm true; an escape hatch is a contract change (Ask First)."
+ },
+ {
+  "round": 1,
+  "location": "keeper-wait (edge-case-9)",
+  "issue": "No own timeout for hangs before or between keeper phases; contract bounds it only by keeper phase timeouts."
+ },
+ {
+  "round": 1,
+  "location": "Iteration skipped / Playwright absent (edge-case-12, implementer-31)",
+  "issue": "Keeper started but iteration skipped leaves it holding a slot until TTL or orchestrator stop; probing or stopping is an optimisation."
+ },
+ {
+  "round": 1,
+  "location": "Idle clock (edge-case-15)",
+  "issue": "Wall-clock steps (NTP/WSL drift) can shorten or lengthen the TTL; monotonic tracking suggested."
+ },
+ {
+  "round": 1,
+  "location": "Keeper idle loop (edge-case-16)",
+  "issue": "Session dir deleted manually while idle is unhandled; no script path deletes it under a live keeper."
+ },
+ {
+  "round": 1,
+  "location": "Stop mid-iteration (edge-case-24)",
+  "issue": "SIGTERM to ps-run-layer during attach/iteration; general stopped producer is deferred by decision."
+ },
+ {
+  "round": 1,
+  "location": "Teardown / Mismatch stop_job result (edge-case-26)",
+  "issue": "stop_job partial/not-found handling and a keeper-stop phase are not specified."
+ },
+ {
+  "round": 1,
+  "location": "Shared state WARM_DIR (edge-case-33)",
+  "issue": "No 1777 permissions like LOCK_DIR for multi-user /tmp."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > parameterize CAP-7 builders (implementer-11)",
+  "issue": "Builder names and keeper-only baseline paths are left to the implementer."
+ },
+ {
+  "round": 1,
+  "location": "Iteration boot wall_clock (implementer-25b)",
+  "issue": "Iteration boot_wall_clock span not defined."
+ },
+ {
+  "round": 1,
+  "location": "Docs > e2e-quickstart.md (implementer-29d)",
+  "issue": "'TDD loop mentions warm' gives no exact content."
+ },
+ {
+  "round": 1,
+  "location": "Tasks (implementer-30c)",
+  "issue": "No task to close the CAP-5 deferred-work entry."
+ },
+ {
+  "round": 1,
+  "location": "AC live mechanics (implementer-23 part)",
+  "issue": "How iteration N writes the artefacts (docker exec vs scenario) and the HTTP probe file are left to the implementer."
+ },
+ {
+  "round": 1,
+  "location": "Idle TTL tests (implementer-21c)",
+  "issue": "No named time seam (TTL unit constant / clock) for unit tests."
+ },
+ {
+  "round": 1,
+  "location": "Keeper idle state (edge-case-20 part)",
+  "issue": "Exited-but-not-removed container is not 'gone'; edge mapping beyond the spec's 'only gone counts'."
+ },
+ {
+  "round": 2,
+  "location": "adversarial-2 (stop grace)",
+  "issue": "In-process stop_job waits up to JOB_STOP_GRACE, same grace the outer --stop-job gives ps-run-layer before SIGKILL; record is appended first and the keeper tears itself down, so only the exit code is at risk."
+ },
+ {
+  "round": 2,
+  "location": "adversarial-11 Keeper -o",
+  "issue": "Adding boot_log/boot_wall_clock to the keeper -o and keeper-start record; contract lists only errors and boot_phases (scope)."
+ },
+ {
+  "round": 2,
+  "location": "adversarial-12 Code Map",
+  "issue": "Code Map could name records_for_child run_id, base_cmds/claim_of rebuild on cold fallback, plan_children uv run contrast, merge-only given list; behaviour is already stated in the spec."
+ },
+ {
+  "round": 2,
+  "location": "edge-case-8 Lookup",
+  "issue": "Corrupt session.json/starting dirs are ignored (name no one) and never deleted; may accumulate."
+ },
+ {
+  "round": 2,
+  "location": "edge-case-11 Runner chain",
+  "issue": "starting write failing with OSError after Popen is unhandled (rare disk/permission error)."
+ },
+ {
+  "round": 2,
+  "location": "edge-case-12 / implementer-20 Mismatch",
+  "issue": "_health_status 'unknown' (inspect timeout) counts as not healthy and stops the keeper per contract; treating it as a non-stopping fallback is a contract change."
+ },
+ {
+  "round": 2,
+  "location": "edge-case-14 Iteration",
+  "issue": "Iteration whose single engine fails the binary probe: skip reset/install before resetting (optimisation; cold path's browser gate already returns early)."
+ },
+ {
+  "round": 2,
+  "location": "implementer-9 (a,b) --list-jobs",
+  "issue": "A starting keeper with no registry entry and no container yet is not listed, and job-level active ignores starting liveness (transient window)."
+ },
+ {
+  "round": 2,
+  "location": "implementer-11 WAIT_PHASES",
+  "issue": "Adding idle to WAIT_PHASES is redundant since fl.wait_phase never emits SLOW; defensive only."
+ },
+ {
+  "round": 2,
+  "location": "implementer-13 Tests",
+  "issue": "No explicit test that --cleanup-orphans keeps a live keeper's container and reaps it after the keeper dies (relies on existing behaviour)."
+ },
+ {
+  "round": 2,
+  "location": "implementer-16 Tests",
+  "issue": "Fake-keeper test helper (writes starting/lease/session.json) not named; liveness helper is now named as the stub point."
+ },
+ {
+  "round": 2,
+  "location": "implementer-21 deferred-work",
+  "issue": "No deferred-work entry for measuring keeper teardown (interim deviation)."
+ },
+ {
+  "round": 2,
+  "location": "implementer-22 (a) live test",
+  "issue": "Purpose of the leading cold run in test-cap5-live.py is not stated."
+ },
+ {
+  "round": 3,
+  "location": "Design Notes > Records (keeper-stopped exception)",
+  "issue": "Keeper SIGTERMed by another party whose teardown exceeds stop_job's 60 s grace exits -9, not 143/-15, so it lands in keeper-start (outside Budi's decided 143/-15 case); a stopped marker in -o or an accepted-limitation note would cover it."
+ },
+ {
+  "round": 3,
+  "location": "Always > Shared state / ps-run-layer flashlight() vs e2e_module().fl",
+  "issue": "Two ps-flashlight-run instances per process; worth stating that ps-run-layer uses only flashlight() for WARM_DIR/registry/stop calls and that helpers imported from ps-e2e-run stay pure."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > ps-e2e-run.py parameterization; Verification",
+  "issue": "Could explicitly keep RESET_FILES_SH, snapshot_db_sh(prelude), reset_db_sh(prelude) as CAP-7 defaults (already implied by 'existing assertions unmodified') and add test-cap7-live.py to Verification."
+ },
+ {
+  "round": 3,
+  "location": "Intent (plan unchanged); ps-plan-layers WARM_BLOCK check on focus cell only",
+  "issue": "A warm-reset on V:chromium does not block warm on V:firefox; a deterministic per-tag reset failure can repeat. Plan change is Ask First; could be noted as interim limitation."
+ },
+ {
+  "round": 3,
+  "location": "Runner chain (keeper stderr/progress logs)",
+  "issue": "Per-keeper <warm-id>.progress.log and .stderr.log are never deleted or pruned; keeper-start fallback error could name the stderr log."
+ },
+ {
+  "round": 3,
+  "location": "Always > Keeper (branch before playwright_available)",
+  "issue": "Keeper also skips the docker_available check; a Docker drop between ps-run-layer's check and keeper start becomes keeper-start instead of skipped."
+ },
+ {
+  "round": 3,
+  "location": "Always > Teardown",
+  "issue": "JobStopped during an in-process Teardown stop_job follows existing propagation; remaining keepers left to the orchestrator could be stated explicitly."
+ },
+ {
+  "round": 3,
+  "location": "Design Notes > session.json / Mismatch",
+  "issue": "A session.json that parses but lacks a compared key (older script revision) is not explicitly a Mismatch."
+ },
+ {
+  "round": 3,
+  "location": "Design Notes > Lookup and liveness",
+  "issue": "job_register can silently fail to write the registry entry; whether starting survives after session.json and how a keeper reacts to its own directory disappearing are unstated (rare)."
+ },
+ {
+  "round": 3,
+  "location": "Always > ps-run-layer (psm_e2e_warm_ttl)",
+  "issue": "Could state 'config only, no ps-run-layer --warm-ttl flag' and have test-cap5-live.py use a small TTL as safety net."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > Tests",
+  "issue": "test-resolve-psm-config.py gains no assertion for psm_e2e_warm_ttl == '60'."
+ },
+ {
+  "round": 4,
+  "location": "Runner chain; Code Map _on_reaped/finish",
+  "issue": "adversarial-2: mapping task result ke self.reaped dan detail DONE untuk keeper-start tidak disebut (detail implementasi)"
+ },
+ {
+  "round": 4,
+  "location": "Runner chain > cold; Code Map build_record",
+  "issue": "adversarial-3: _close_wait/wait_res menyimpan satu wait; wait-slots#2/keeper-wait butuh penyimpanan per fase (hasil sudah ditetapkan, cara bebas)"
+ },
+ {
+  "round": 4,
+  "location": "Shared state / --list-jobs / Lookup",
+  "issue": "adversarial-6: usulan pembaca/penulis bersama fl.read_warm/write_warm_json (refactor)"
+ },
+ {
+  "round": 4,
+  "location": "Matrix Mismatch; Records keeper_boot",
+  "issue": "adversarial-8: usulan drift test tag/warm_requested keeper vs ps-run-layer (perluasan)"
+ },
+ {
+  "round": 4,
+  "location": "Runner chain (outcome idle/keeper-wait)",
+  "issue": "adversarial-9: wait_phase sebagai context manager memberi cancelled; outcome stopped sudah ditetapkan spec"
+ },
+ {
+  "round": 4,
+  "location": "Runner chain (keeper argv sys.executable)",
+  "issue": "adversarial-10: keeper jalan di interpreter ps-run-layer tanpa dependensi; ps-e2e-run kini stdlib-only di level modul (pengaman masa depan)"
+ },
+ {
+  "round": 4,
+  "location": "Tasks > resolve-psm-config / Verification",
+  "issue": "adversarial-11: usulan test plumbing --warm-ttl dari config"
+ },
+ {
+  "round": 4,
+  "location": "Design Notes > Warm directory",
+  "issue": "edge-case-3: JobStopped antara mkdir dan Popen meninggalkan direktori warm kosong (bocor kecil)"
+ },
+ {
+  "round": 4,
+  "location": "Boundaries > Teardown; Lookup and liveness",
+  "issue": "edge-case-4: scan Teardown sekali vs ulang sesudah tiap stop (run --warm owner sama berbarengan, di luar alur normal)"
+ },
+ {
+  "round": 4,
+  "location": "Runner chain > warm_requested",
+  "issue": "edge-case-5: passthrough -h mencetak help ke stdout di proses ps-run-layer; SystemExit apa pun sudah exit 2"
+ },
+ {
+  "round": 4,
+  "location": "Lookup and liveness vs Warm directory",
+  "issue": "implementer-7: run lain owner sama bisa menghapus dir/-o keeper yang baru keluar sebelum spawner me-reap (hanya hilang diagnostik)"
+ },
+ {
+  "round": 4,
+  "location": "Tasks > Docs > headless.md",
+  "issue": "implementer-9: headless.md l.44 sudah menyatakan tanpa warm container; perjelas cukup/tidak"
+ },
+ {
+  "round": 4,
+  "location": "Boundaries > Child input errors (frozen)",
+  "issue": "implementer-11: 'exactly one engine' dihitung pada daftar diminta atau hasil probe (bacaan alami: argv)"
+ },
+ {
+  "round": 4,
+  "location": "Records > keeper_boot; matrix Iteration lost",
+  "issue": "implementer-13: rekaman warm tanpa payload anak (crash) ber-boot null vs warm (konvensi sekarang null)"
+ },
+ {
+  "round": 4,
+  "location": "Code Map > ps-run-layer.py _e2e_input",
+  "issue": "implementer-15: aturan single-cell di l.956, bukan l.955"
+ },
+ {
+  "round": 5,
+  "location": "Runner chain > keeper spawn (adversarial-3, edge-case-4)",
+  "issue": "JobStopped inside Popen before the handle/starting is stored can orphan a keeper until TTL or the next Teardown/orchestrator stop; pthread_sigmask around mkdir->Popen->starting suggested (rare race, bounded leak)."
+ },
+ {
+  "round": 5,
+  "location": "Matrix Mismatch 'not healthy' (adversarial-5)",
+  "issue": "Image healthcheck is static (robots.txt); checking DB container / php-fpm health would extend the contract's pre-iteration check (scope)."
+ },
+ {
+  "round": 5,
+  "location": "Iteration reset-opcache (adversarial-6)",
+  "issue": "Reload completion not verified; a 502 after USR2 becomes a module finding. Same family as the CAP-7 deferred 'post-reset 5xx' entry."
+ },
+ {
+  "round": 5,
+  "location": "Keeper after session.json (adversarial-7, edge-case-9, implementer-6)",
+  "issue": "Unexpected exception in the idle hold not specified (delete dir then teardown in finally?); existing dead-keeper lookup / keeper-dead / cleanup-orphans rules cover both outcomes. Dead dirs of other owners never cleaned."
+ },
+ {
+  "round": 5,
+  "location": "Records > stopped in keeper-wait (adversarial-8)",
+  "issue": "Second SIGTERM during the longer stop handling aborts it midway; _run still returns 143. Re-entry guard suggested."
+ },
+ {
+  "round": 5,
+  "location": "Boundaries > Teardown (adversarial-9)",
+  "issue": "Keeper stop time counted in the first wait-slots duration; could be stated as interim deviation (contract already runs cleanup-orphans inside wait-slots)."
+ },
+ {
+  "round": 5,
+  "location": "Iteration reset-files (adversarial-10)",
+  "issue": "Baseline files deleted in iteration N are not restored nor documented as residue (contract-level wording)."
+ },
+ {
+  "round": 5,
+  "location": "Lease open/flock errors (edge-case-1, implementer-7)",
+  "issue": "OSErrors other than ENOENT/EWOULDBLOCK unmapped; a cold fallback with log lease-error suggested (rare, multi-user /tmp)."
+ },
+ {
+  "round": 5,
+  "location": "Runner chain executor task (edge-case-2)",
+  "issue": "Task raising unexpectedly maps to rc None/crash via existing loop; lease/claim/keeper handling for that path unstated."
+ },
+ {
+  "round": 5,
+  "location": "Keeper session.json write vs SIGTERM (edge-case-5)",
+  "issue": "Window between os.replace and internal state flip; decide by on-disk existence at exit suggested. Self-heals via keeper-dead."
+ },
+ {
+  "round": 5,
+  "location": "Keeper idle ALIVE detail (edge-case-6, implementer-8)",
+  "issue": "Remaining TTL can go to 0/negative while the lease is busy; detail format past TTL undefined (cosmetic)."
+ },
+ {
+  "round": 5,
+  "location": "Matrix Iteration lost (implementer-2)",
+  "issue": "Iteration child exit 2 not explicitly excluded; natural reading of the enumerated rcs keeps the keeper and follows Runner > Output."
+ },
+ {
+  "round": 5,
+  "location": "Keeper stop vs process exit (implementer-5)",
+  "issue": "In-flight task-side keeper stop can delay exit past the outer grace; same as round-2 medium (only exit code at risk)."
+ },
+ {
+  "round": 5,
+  "location": "Design Notes > session.json (implementer-9)",
+  "issue": "`_health_status` takes a container name, not the session dict; reword to 'health checks use session.ps_container'."
+ },
+ {
+  "round": 5,
+  "location": "Tasks > Docs > SKILL.md On Activation (implementer-10)",
+  "issue": "Foreign-keeper listing could be marked interactive-only so headless callers skip it."
+ }
+]

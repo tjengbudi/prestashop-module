@@ -1,0 +1,103 @@
+{
+ "round": 4,
+ "critical_high": 10,
+ "fixed": 7,
+ "escalated": 3,
+ "dropped": 0,
+ "code_defects": 0,
+ "questions_for_budi": [
+  {
+   "id": "20261129-180959.r4-q1",
+   "finding": "Aturan lewati-stop-keeper saat run sendiri dihentikan (r3-q1) hanya tertulis untuk Iteration lost. Stop keeper lain di executor task (Reset fails sesudah hasil anak, Mismatch di pre-check) tak memeriksa stop Event, jadi --stop-job run itu masih bisa balapan dengan tenggat stop luar (exit -9, bukan 143). Baris frozen Reset fails/Mismatch menyuruh stop tanpa syarat.",
+   "options": [
+    "Perluas ke semua stop keeper di task (Reset fails, Mismatch, Iteration lost)",
+    "Tetap hanya Iteration lost"
+   ],
+   "recommended": "Perluas ke semua stop keeper di task",
+   "oscillation": false
+  },
+  {
+   "id": "20261129-180959.r4-q2",
+   "finding": "Cek container hilang di iterasi (frozen: hanya `gone` dari fl._health_status). _health_status memberi `gone` untuk galat docker inspect apa pun, termasuk daemon tak terjangkau (fail asli jadi stopped). Selama keeper bongkar sesudah SIGTERM, container masih terbaca healthy, jadi baris 'Keeper stopped mid-iteration' tak deterministik.",
+   "options": [
+    "gone dihitung hanya bila fl.docker_available() true, dan session.json yang hilang saat cek juga dihitung hilang",
+    "Hanya konfirmasi daemon",
+    "Biarkan"
+   ],
+   "recommended": "Kedua penyempurnaan",
+   "oscillation": false
+  },
+  {
+   "id": "20261129-180959.r4-q3",
+   "finding": "Rekaman stopped di keeper-wait untuk run yang tak men-spawn keeper memakai fl.RUN_ID sebagai boot_id (fix ronde 3), padahal cell-contract.md > Evidence record > Fields: boot_id = RUN_ID proses yang menjalankan bring-up (keeper; entri registry-nya punya `run`).",
+   "options": [
+    "boot_id = `run` registry keeper (null sebelum terdaftar), run_id tetap fl.RUN_ID",
+    "Tetap fl.RUN_ID, dicatat sebagai deviasi interim dari kontrak"
+   ],
+   "recommended": "`run` registry keeper, else null",
+   "oscillation": true
+  }
+ ],
+ "medium_low": [
+  {
+   "location": "Runner chain; Code Map _on_reaped/finish",
+   "issue": "adversarial-2: mapping task result ke self.reaped dan detail DONE untuk keeper-start tidak disebut (detail implementasi)"
+  },
+  {
+   "location": "Runner chain > cold; Code Map build_record",
+   "issue": "adversarial-3: _close_wait/wait_res menyimpan satu wait; wait-slots#2/keeper-wait butuh penyimpanan per fase (hasil sudah ditetapkan, cara bebas)"
+  },
+  {
+   "location": "Shared state / --list-jobs / Lookup",
+   "issue": "adversarial-6: usulan pembaca/penulis bersama fl.read_warm/write_warm_json (refactor)"
+  },
+  {
+   "location": "Matrix Mismatch; Records keeper_boot",
+   "issue": "adversarial-8: usulan drift test tag/warm_requested keeper vs ps-run-layer (perluasan)"
+  },
+  {
+   "location": "Runner chain (outcome idle/keeper-wait)",
+   "issue": "adversarial-9: wait_phase sebagai context manager memberi cancelled; outcome stopped sudah ditetapkan spec"
+  },
+  {
+   "location": "Runner chain (keeper argv sys.executable)",
+   "issue": "adversarial-10: keeper jalan di interpreter ps-run-layer tanpa dependensi; ps-e2e-run kini stdlib-only di level modul (pengaman masa depan)"
+  },
+  {
+   "location": "Tasks > resolve-psm-config / Verification",
+   "issue": "adversarial-11: usulan test plumbing --warm-ttl dari config"
+  },
+  {
+   "location": "Design Notes > Warm directory",
+   "issue": "edge-case-3: JobStopped antara mkdir dan Popen meninggalkan direktori warm kosong (bocor kecil)"
+  },
+  {
+   "location": "Boundaries > Teardown; Lookup and liveness",
+   "issue": "edge-case-4: scan Teardown sekali vs ulang sesudah tiap stop (run --warm owner sama berbarengan, di luar alur normal)"
+  },
+  {
+   "location": "Runner chain > warm_requested",
+   "issue": "edge-case-5: passthrough -h mencetak help ke stdout di proses ps-run-layer; SystemExit apa pun sudah exit 2"
+  },
+  {
+   "location": "Lookup and liveness vs Warm directory",
+   "issue": "implementer-7: run lain owner sama bisa menghapus dir/-o keeper yang baru keluar sebelum spawner me-reap (hanya hilang diagnostik)"
+  },
+  {
+   "location": "Tasks > Docs > headless.md",
+   "issue": "implementer-9: headless.md l.44 sudah menyatakan tanpa warm container; perjelas cukup/tidak"
+  },
+  {
+   "location": "Boundaries > Child input errors (frozen)",
+   "issue": "implementer-11: 'exactly one engine' dihitung pada daftar diminta atau hasil probe (bacaan alami: argv)"
+  },
+  {
+   "location": "Records > keeper_boot; matrix Iteration lost",
+   "issue": "implementer-13: rekaman warm tanpa payload anak (crash) ber-boot null vs warm (konvensi sekarang null)"
+  },
+  {
+   "location": "Code Map > ps-run-layer.py _e2e_input",
+   "issue": "implementer-15: aturan single-cell di l.956, bukan l.955"
+  }
+ ]
+}

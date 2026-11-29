@@ -1,0 +1,32 @@
+[
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:53 (Iteration health check: only gone counts); ps-flashlight-run.py:888-898 (_health_status)",
+    "issue": "`fl._health_status` returns `gone` for any non-zero `docker inspect` exit, and that includes an unreachable or restarting daemon ('Cannot connect to the Docker daemon') as well as a removed container. The spec treats `gone` as proof that the container vanished, and does not say how a daemon error is told apart from a removed container.",
+    "implementation_impact": "A brief daemon outage makes every cell `inconclusive` `stopped`, which overrides real findings: a true `fail` (exit 3) becomes exit 1 and the plan loses the failure. The keeper is not stopped, so its container may still be alive.",
+    "suggestion": "Before mapping `gone` to `stopped`, confirm it: `if status == 'gone' and not fl.docker_available(): status = 'unknown'`. Only a `gone` with Docker reachable counts as `stopped`."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:174 (Keeper stop), :182 (Runner chain, stop Event), :90-91 (Mismatch, Reset fails rows)",
+    "issue": "Only Iteration lost checks the run's stop `threading.Event` before its in-task keeper stop. Two other keeper stops also run inside the executor task: Reset fails (after the child's `warm-reset` result) and Mismatch (under the lease, between taking the lease and `_spawn`). Neither says whether it is skipped when the Event is set, or what happens when the Event is set while its `fl.stop_job` is still waiting.",
+    "implementation_impact": "A run stopped during either stop waits up to `JOB_STOP_GRACE` plus container removal. Interpreter exit joins the executor thread, so the run's own `--stop-job` can escalate to SIGKILL and the exit becomes -9 instead of 143. This is the race the r3-q1 decision avoided for Iteration lost.",
+    "suggestion": "Use the Iteration lost rule for every keeper stop in the task: `if stop_event.is_set(): release_lease(); return` before `fl.stop_job(warm_id)`, for Reset fails and Mismatch as well."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:175 (Warm directory), :182 (warm-id stored before Popen; JobStopped = Stopped in keeper-wait)",
+    "issue": "The directory is created under `slots.lock` before `Popen`, and `starting` is written after it. A `JobStopped` can land after the directory exists but before `Popen` runs or before `starting` is written. Directory cleanup is specified only 'on any keeper exit', and when `Popen` never ran there is no keeper exit.",
+    "implementation_impact": "An empty `<WARM_DIR>/<warm-id>/` is left behind. A directory with no parseable file 'names no one', so lookup never classifies it as dead and nothing ever deletes it. These directories pile up across stopped runs.",
+    "suggestion": "In the stop path: `if warm_id and keeper_popen is None: shutil.rmtree(WARM_DIR / warm_id, ignore_errors=True)`. This deletes the directory whenever no keeper was spawned."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:62 (Teardown), :173 (Teardown scan holds slots.lock, released around each stop)",
+    "issue": "Teardown releases `slots.lock` around each keeper stop. The spec does not say whether the keeper list is scanned once or scanned again after each stop. A same-owner `--warm` run can spawn a keeper while the lock is released, and a list taken once would never include that keeper.",
+    "implementation_impact": "The non-warm run then counts slots with a keeper of this owner and module still alive. That breaks the rule that this owner's keepers are stopped before the first slot count, and the stray keeper holds a slot until its TTL.",
+    "suggestion": "`while (k := next_unstopped_keeper_under_lock(owner, module)) is not None: release_lock(); stop(k); reacquire_lock()`, so the scan repeats after each stop until nothing new matches."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:182 (warm_requested in-process: build_parser() + fl.apply_config_file; SystemExit becomes exit 2), :59 (stdout carries only the output JSON line)",
+    "issue": "`warm_requested` calls the child's argparse inside the ps-run-layer process. A passthrough `-h` or `--help` is not reserved. Argparse then prints usage to stdout and raises `SystemExit(0)`. The spec covers only a `SystemExit` as an input error and does not mention the stdout write or the exit code 0.",
+    "implementation_impact": "ps-run-layer's stdout gets help text before or instead of the single JSON line, and the orchestrator's JSON parse fails. If the code maps `SystemExit(0)` to success, the run carries on with no requested values to compare.",
+    "suggestion": "Inside warm_requested: `with contextlib.redirect_stdout(sys.stderr): ns = parser.parse_args(argv)`, and treat any `SystemExit` (code 0 included) as an input error, exit 2."
+  }
+]

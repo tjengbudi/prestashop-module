@@ -81,6 +81,25 @@ BROWSER PARALEL (CAP-7, cell-contract.md > Parallel browsers):
     Temuan paralel yang tak terulang pindah ke `parallel_only` (tak memblok); snapshot/health/
     reset gagal = `inconclusive`, reason `parallel-unconfirmed`. Exit code melihat hasil terkonfirmasi.
 
+CONTAINER WARM (CAP-5, cell-contract.md > Warm container; flag diset ps-run-layer --warm SAJA):
+  - `--keep-warm --job-id <warm-id> --warm-owner <token> --warm-ttl <menit> -o <hasil>` (tepat
+    satu versi; tanpa --engines/--scenarios/--progress-append/--sequential-browsers) = KEEPER:
+    terdaftar di Job ID warm, `pull`/`bring-up` (label psm.slots = --slot-cost, 1 bila absen)/
+    `wait-healthy`, lalu `baseline` (skrip snapshot-db). Lalu `<WARM_DIR>/<warm-id>/lease` dan
+    `session.json` (owner, keeper_pid, module realpath, module_inode [st_dev, st_ino], version,
+    image_tag, requested, resolved, session, progress_file, boot_id, boot_phases, wall_clock),
+    dan menahan container di fase tunggu `idle` (tak pernah SLOW, ALIVE = sisa TTL). TTL idle
+    dihitung dari max(mtime session.json, mtime lease); sesudah TTL keeper mengambil lease
+    (sibuk = terus menunggu). SIGTERM/TTL: hapus direktori warm lalu bongkar (exit 143/0).
+    Keluar sebelum session.json: bongkar lalu `-o` = {errors, boot_phases} (exit 1; SIGTERM 143).
+    Tanpa Playwright.
+  - `--use-warm <warm-id>` (tepat satu versi & satu engine; tanpa --sequential-browsers/
+    --slot-cost) = ITERASI: baca session.json, `reset-db`, `reset-files` (tanpa salinan module),
+    `reset-opcache`, `install`, `wait-http`, `warmup-bo`, engine. Tak pernah boot/teardown. Sel
+    `boot: warm`, `boot_id: <boot_id keeper>#<RUN_ID>`. Reset gagal = `inconclusive` reason
+    `warm-reset`; container hilang (session.json lenyap, atau health `gone` saat Docker
+    terjangkau) = reason `stopped`. Keduanya: findings/inconclusive/parallel_only/scenario_set null.
+
 Format spec skenario authored (`<module>/tests/e2e/*.json`):
   {"name": "configure-save",
    "requires": ["bo-activate-country"],
@@ -202,7 +221,12 @@ LOCKSTEP_POLL = 0.25          # detik antar-poll kunci BO & barrier lockstep
 WORKER_REAP_GRACE = 10        # detik total menunggu worker sesudah SIGTERM sebelum SIGKILL —
                               # jauh di dalam JOB_STOP_GRACE stop_job
 # Sel yang state-nya DISET anak dan dipertahankan apa adanya (tanpa derive_state).
-CHILD_SET_REASONS = ("crash", "parallel-unconfirmed", "sequential-reset")
+CHILD_SET_REASONS = ("crash", "parallel-unconfirmed", "sequential-reset", "warm-reset", "stopped")
+# Warm (CAP-5, cell-contract.md > Warm container). Unit TTL & poll keeper = konstanta modul
+# supaya tes bisa mengecilkannya; nilai produksi: menit, poll <= 5 s.
+WARM_TTL_UNIT = 60            # detik per menit `--warm-ttl`
+WARM_IDLE_POLL = 5            # detik antar-cek jam idle keeper (<= 5 s)
+SESSION_TOKEN_RE = re.compile(r"^[a-z0-9]{16}$")  # token sesi validasi (`--warm-owner`)
 PS_DOCROOT = "/var/www/html"  # docroot flashlight (sama dgn INSTALL_BLOCK_SH)
 
 # Tanda PHP fatal / error server yang bikin "shop rusak" (white-screen / 500).
@@ -1636,7 +1660,7 @@ def run_parallel_workers(full_ver, engines, scenarios, ctx, *, ver_shot_dir=None
 
 # ---------------------------------------------------------------------------
 # Snapshot & reset ke snapshot (shell di container PS) — rutin reset BERSAMA dipakai pass
-# konfirmasi paralel dan fallback sekuensial (CAP-5 bisa memakainya ulang; belum ada jalur warm)
+# konfirmasi paralel dan fallback sekuensial serta jalur warm CAP-5 (`baseline` keeper, reset iterasi)
 # ---------------------------------------------------------------------------
 # Kepala tiap skrip: `sh` bisa dash — tanpa pipe yang statusnya penting, tanpa process
 # substitution; LC_ALL=C supaya `sort` dan `comm` sepakat soal urutan.
@@ -1677,13 +1701,21 @@ def reset_db_sh(prelude):
 # `reset-files`: buang modules/<mod>, hapus apa pun yang lahir sesudah snapshot, kosongkan
 # var/cache (foldernya tetap), lalu salin module segar TANPA install — DB yang dipulihkan sudah
 # memuat state ter-install. File docroot yang ADA saat snapshot lalu diubah tak dipulihkan.
-RESET_FILES_SH = (_SH_HEAD + f"cd {PS_DOCROOT}\n" + 'rm -rf "modules/$MOD_NAME"\n'
-                  + _list_docroot_sh(CURRENT_FILES)
-                  + f"comm -13 {SNAPSHOT_FILES} {CURRENT_FILES} > {NEW_FILES}\n"
-                  + f'while IFS= read -r p; do rm -rf -- "$p"; done < {NEW_FILES}\n'
-                  + "if [ -d var/cache ]; then find var/cache -mindepth 1 -maxdepth 1"
-                    " -exec rm -rf -- {} +; fi\n"
-                  + 'cp -r /ps-module-src "modules/$MOD_NAME"\n' + "echo PSM_RESET_FILES_OK\n")
+def reset_files_sh(copy_module=True):
+    """Skrip `reset-files`. `copy_module` False (iterasi warm, CAP-5): tanpa salinan module di
+    akhir — `install` sesudahnya yang menyalin (kalau tidak, `cp -r` menumpuk
+    `modules/<mod>/ps-module-src`). Sentinel sama."""
+    return (_SH_HEAD + f"cd {PS_DOCROOT}\n" + 'rm -rf "modules/$MOD_NAME"\n'
+            + _list_docroot_sh(CURRENT_FILES)
+            + f"comm -13 {SNAPSHOT_FILES} {CURRENT_FILES} > {NEW_FILES}\n"
+            + f'while IFS= read -r p; do rm -rf -- "$p"; done < {NEW_FILES}\n'
+            + "if [ -d var/cache ]; then find var/cache -mindepth 1 -maxdepth 1"
+              " -exec rm -rf -- {} +; fi\n"
+            + ('cp -r /ps-module-src "modules/$MOD_NAME"\n' if copy_module else "")
+            + "echo PSM_RESET_FILES_OK\n")
+
+
+RESET_FILES_SH = reset_files_sh()  # konstanta CAP-7 (pass sekuensial / fallback), byte-identik
 
 # `reset-opcache`: USR2 ke master php-fpm — SATU proses ber-comm php-fpm* yang induknya (PPid
 # dari /proc/<pid>/status; 0 / tak terbaca = bukan php-fpm) bukan php-fpm. Kandidat yang
@@ -1735,13 +1767,16 @@ def _step_error(sub_phase, reason):
     return f"{sub_phase}: {' '.join(str(reason).split())[:200]}"
 
 
-def container_step(session, name, script_fn, timeout, mod_name):
+def container_step(session, name, script_fn, timeout, mod_name, sentinel=None):
     """Satu sub-fase snapshot/reset = SATU fl._exec di fase `name` (timeout `--timeout`, env
     MOD_NAME). Return None bila sukses, else entri errors. Gagal = timeout, exception (memuat
-    DB_PRELUDE termasuk, SystemExit juga), exit non-nol, atau sentinel `PSM_<SUB_PHASE>_OK`
-    absen; `ph.status` = `timeout` saat timeout, else `gagal` (END & boot_phases menunjukkannya).
+    DB_PRELUDE termasuk, SystemExit juga), exit non-nol, atau sentinel absen; `ph.status` =
+    `timeout` saat timeout, else `gagal` (END & boot_phases menunjukkannya). `sentinel` default
+    diturunkan dari nama fase (`PSM_<SUB_PHASE>_OK`); `baseline` keeper (CAP-5) memakai skrip
+    `snapshot-db` apa adanya, jadi memberi `PSM_SNAPSHOT_DB_OK`.
     """
-    sentinel = "PSM_" + name.upper().replace("-", "_") + "_OK"
+    if sentinel is None:
+        sentinel = "PSM_" + name.upper().replace("-", "_") + "_OK"
     with fl.phase(name, timeout) as ph:
         try:
             cp = fl._exec(session, {"MOD_NAME": mod_name}, script_fn(), timeout)
@@ -2017,7 +2052,8 @@ def _drive_sequential(res, full_ver, browsers, scenarios, ctx, *, headed, sequen
 def _counted(cell):
     """Engine yang pass penghitungnya jalan tanpa launch_error (bukan crash / sequential-reset /
     not-run / tak ter-drive) — dasar field lama level-versi."""
-    if cell.get("state") == "not-run" or cell.get("reason") in ("crash", "sequential-reset"):
+    if cell.get("state") == "not-run" or cell.get("reason") in ("crash", "sequential-reset",
+                                                                "warm-reset", "stopped"):
         return False
     return cell.get("scenarios_run") is not None and not cell.get("launch_error")
 
@@ -2025,7 +2061,8 @@ def _counted(cell):
 def _rollup(res):
     """Field lama level-versi dibangun ulang dari sel FINAL (semua mode): `browsers`, `findings`,
     `inconclusive`, `screenshots`, `console_errors`, `authored_assertions`, `pass` (ada engine,
-    tanpa temuan, tanpa sel parallel-unconfirmed), `skipped_browser` (tak ada engine teruji).
+    tanpa temuan, tanpa sel parallel-unconfirmed), `skipped_browser` (tak ada engine teruji,
+    kecuali semua sel tak terhitung ber-reason `warm-reset`/`stopped`).
 
     Error console SENGAJA TIDAK masuk `browser_notes`: field itu memikul CELAH CAKUPAN yang
     memang menjatuhkan `ready`; error console adalah OBSERVASI yang tak memblok (yang mau
@@ -2041,7 +2078,12 @@ def _rollup(res):
     res["authored_assertions"] = sum(c.get("authored_assertions") or 0 for c in cells)
     unconfirmed = any(c.get("reason") == "parallel-unconfirmed" for c in res["cells"].values())
     res["pass"] = bool(engines) and not res["findings"] and not unconfirmed
-    res["skipped_browser"] = not engines
+    # Sel tak terhitung yang SEMUANYA `warm-reset`/`stopped` (iterasi warm) bukan browser yang
+    # dilewati: engine-nya ada, container-nya yang gagal di-reset / lenyap.
+    uncounted = [c for e, c in res["cells"].items() if e not in engines]
+    warm_only = bool(uncounted) and all(c.get("reason") in ("warm-reset", "stopped")
+                                        for c in uncounted)
+    res["skipped_browser"] = not engines and not warm_only
 
 
 def run_one_version(module_dir, mod_name, full_ver, tag, browsers, scenarios, *,
@@ -2068,6 +2110,13 @@ def run_one_version(module_dir, mod_name, full_ver, tag, browsers, scenarios, *,
     finally:
         wall = time.monotonic() - t0
         fl.timing_deactivate()
+    return _finalize_version(res, sink, wall, scenario_notes, scenario_set)
+
+
+def _finalize_version(res, sink, wall, scenario_notes, scenario_set):
+    """Salin sink durasi ke versi & sel (boot_phases, boot_wall_clock, phase_durations sel yang
+    tak not-run), salin scenario_notes, cap scenario_set di sel yang tak null. Bersama: boot
+    dingin (run_one_version) dan iterasi warm (run_warm_iteration)."""
     timing = sink.as_dict()
     res["boot_phases"] = timing["boot_phases"]
     res["boot_wall_clock"] = round(wall, 3)
@@ -2109,15 +2158,44 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
     image_ref = f"{fl.IMAGE}:{tag}"
     parallel = len(browsers) >= 2 and not sequential_browsers
     fl.progress_version(full_ver)
-    res = {"version": full_ver, "tag": tag, "image": image_ref, "orchestrator": None,
-           "browsers": [], "install": None, "findings": [], "inconclusive": [],
-           "errors": [], "browser_notes": [], "console_errors": 0, "screenshots": [],
-           "skipped_browser": False, "pass": False,
-           "run_id": fl.RUN_ID, "boot": "cold", "boot_id": fl.RUN_ID, "image_tag": tag,
-           "browser_mode": "parallel" if parallel else "sequential", "boot_phases": {},
-           "boot_wall_clock": None, "boot_log": None,
-           "cells": {e: _new_cell() for e in browsers}}
+    res = _version_res(full_ver, tag, browsers, parallel, boot="cold", boot_id=fl.RUN_ID)
+    if _browser_gate(res, browsers, requested_browsers):
+        return res
 
+    keep = {}
+    try:
+        session = _boot_container(res, module_dir, full_ver, image_ref, keep=keep,
+                                  orchestrator=orchestrator, db_image=db_image,
+                                  ps_domain=ps_domain, startup_timeout=startup_timeout,
+                                  op_timeout=op_timeout, allow_pull=allow_pull,
+                                  slot_cost=slot_cost)
+        if session is None:
+            return res
+        return _post_boot(res, session, mod_name, full_ver, browsers, scenarios,
+                          ps_domain=res["ps_domain"], admin_path=admin_path,
+                          admin_email=admin_email, admin_password=admin_password,
+                          startup_timeout=startup_timeout, op_timeout=op_timeout,
+                          nav_timeout=nav_timeout, headed=headed, screenshot_dir=screenshot_dir,
+                          parallel=parallel, sequential_browsers=sequential_browsers)
+    finally:
+        if keep.get("session"):
+            fl._teardown(keep["session"])
+
+
+def _version_res(full_ver, tag, browsers, parallel, *, boot, boot_id):
+    """Hasil satu versi sebelum apa pun jalan: field lama + level-versi + `cells` per engine."""
+    return {"version": full_ver, "tag": tag, "image": f"{fl.IMAGE}:{tag}", "orchestrator": None,
+            "browsers": [], "install": None, "findings": [], "inconclusive": [],
+            "errors": [], "browser_notes": [], "console_errors": 0, "screenshots": [],
+            "skipped_browser": False, "pass": False,
+            "run_id": fl.RUN_ID, "boot": boot, "boot_id": boot_id, "image_tag": tag,
+            "browser_mode": "parallel" if parallel else "sequential", "boot_phases": {},
+            "boot_wall_clock": None, "boot_log": None,
+            "cells": {e: _new_cell() for e in browsers}}
+
+
+def _browser_gate(res, browsers, requested_browsers):
+    """Catat engine yang di-drop probe; True bila TAK ada engine sama sekali (versi selesai)."""
     # Engine diminta tapi binary-nya tak lolos probe (di-drop di main) — catat coverage, tak memblok.
     probe_missed = [e for e in requested_browsers if e not in browsers]
     if probe_missed:
@@ -2129,14 +2207,26 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
         res["skipped_browser"] = True
         res["browser_notes"].append(
             "tak ada binary browser terpasang — jalankan 'playwright install chromium firefox'")
-        return res
+        return True
+    return False
 
+
+def _boot_container(res, module_dir, full_ver, image_ref, *, keep, orchestrator, db_image,
+                    ps_domain, startup_timeout, op_timeout, allow_pull, slot_cost):
+    """Separuh BOOT satu versi (dingin & keeper warm): orchestrator `auto`, gerbang image
+    (`--allow-image-pull`), pilih port + satu retry, bring-up, `wait-healthy` (+ `boot_log`).
+
+    Mengisi `res` (`orchestrator`, `ps_domain`, `errors`, `skipped_image`, `boot_log`). Return
+    session yang healthy, else None. Bring-up yang gagal dibongkar DI SINI (seperti dulu);
+    begitu bring-up sukses, session ditaruh di `keep["session"]` SEBELUM `wait-healthy` —
+    sejak itu pemanggil yang membongkarnya (di `finally`-nya), juga saat tak healthy.
+    """
     mode = orchestrator
     if mode == "auto":
         mode = "compose" if fl.compose_available() else "manual"
     elif mode == "compose" and not fl.compose_available():
         res["errors"].append("orchestrator=compose diminta tapi 'docker compose' tak tersedia")
-        return res
+        return None
     res["orchestrator"] = mode
 
     # Gerbang unduh image (flashlight multi-GB + DB) — degrade jujur bila tak diizinkan.
@@ -2146,12 +2236,12 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
             res["skipped_image"] = True
             res["errors"].append(
                 f"image belum ada lokal & pull tak diizinkan: {', '.join(missing)} — lewati versi ini")
-            return res
+            return None
         for i in missing:
             perr = fl.pull_image(i, op_timeout)
             if perr:
                 res["errors"].append(perr[:300])
-                return res
+                return None
 
     # Port host dipilih dinamis SEBELUM boot: PS_DOMAIN & publish memakai port yang SAMA
     # (PrestaShop membangun URL absolut dari PS_DOMAIN; Playwright mengikuti link nyata).
@@ -2180,80 +2270,385 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
     if err:
         res["errors"].append(err)
         fl._teardown(session)
-        return res
+        return None
 
-    try:
-        ok, status = fl.wait_healthy(session["ps_container"], startup_timeout)
-        if not ok:
-            res["errors"].append(f"flashlight tak jadi 'healthy' ({status}) — DB/boot gagal, degrade jujur")
-            res["boot_log"] = fl._logs(session["ps_container"])[-1500:]
-            return res
+    keep["session"] = session  # sejak sini pemanggil yang membongkar
+    ok, status = fl.wait_healthy(session["ps_container"], startup_timeout)
+    if not ok:
+        res["errors"].append(f"flashlight tak jadi 'healthy' ({status}) — DB/boot gagal, degrade jujur")
+        res["boot_log"] = fl._logs(session["ps_container"])[-1500:]
+        return None
+    return session
 
-        install, ierr = install_module(session, mod_name, op_timeout)
-        res["install"] = {"ok": install["ok"], "no_console": install.get("no_console", False),
-                          "no_psroot": install.get("no_psroot", False),
-                          "no_verdict": install.get("no_verdict", False)}
-        if ierr or not install["ok"]:
-            # Install adalah wilayah vonis Lapis 2; di sini cuma prasyarat E2E → tak konklusif.
-            # Bedakan infra (image tanpa bin/console / PS root, atau installer tak mencapai
-            # vonisnya) dari module ditolak core: keduanya tak memblok di sini, tapi alasannya
-            # harus jujur, bukan disamarkan.
-            if install.get("no_console") or install.get("no_psroot"):
-                res["errors"].append(
-                    "image tak punya bin/console / PS root — module tak bisa di-install, E2E tak bisa menilai perilaku")
-            elif install.get("no_verdict"):
-                res["errors"].append(
-                    "installer tak mencapai vonis di container (exec/output gagal) — E2E tak bisa menilai perilaku")
-            else:
-                res["errors"].append(
-                    ierr or "module gagal install — E2E tak bisa menilai perilaku (Lapis 2 flashlight yang memvonis install)")
-            return res
 
-        fo, bo = base_urls(ps_domain_eff, admin_path)
-        reach_ok, rstatus, responded = _wait_http_phase(fo, startup_timeout)
-        if not reach_ok and not responded:
-            # Tak ada respons TCP sama sekali → port publish / boot memang gagal (infra jujur).
-            res["errors"].append(f"PS tak terjangkau di {fo} ({rstatus}) — port publish/boot gagal")
-            return res
-        # reach_ok False TAPI responded True (mis. 5xx bertahan): nginx+kernel menjawab, port
-        # terpublish → JANGAN return. Biarkan smoke universal (goto '/' + expect_no_fatal)
-        # men-drive & memvonis toko yang rusak — itu justru yang Lapis 4 ada untuk menangkap.
-
-        # Warm-up BO sebelum browser men-drive — login tetap best-effort di _bo_login (+ retry).
-        _warmup_bo(bo, scenarios, startup_timeout)
-
-        # Snapshot hanya bila boot ini men-drive > 1 engine (paralel atau fallback sekuensial).
-        # Gagal: dicetak SEKALI di sini, tak pernah ke `errors` level-versi.
-        snapshot_err = None
-        if len(browsers) > 1:
-            snapshot_err = snapshot_db(session, mod_name, op_timeout)
-            if snapshot_err is not None:
-                print(f"versi {full_ver}: snapshot gagal — {snapshot_err}", file=sys.stderr)
-
-        ver_shot_dir = None
-        if screenshot_dir:
-            # gagal buat folder -> lewati screenshot, jangan gagalkan run
-            ver_shot_dir = _mkdir_best_effort(
-                Path(screenshot_dir) / re.sub(r"[^A-Za-z0-9_.-]", "_", full_ver))
-        ctx = {"fo": fo, "bo": bo, "mod": mod_name, "nav_timeout": nav_timeout,
-               "admin_email": admin_email, "admin_password": admin_password, "bo_authed": False,
-               "screenshot_dir": ver_shot_dir}
-
-        def reset():
-            return reset_routine(session, mod_name, fo, bo, scenarios, op_timeout=op_timeout,
-                                 startup_timeout=startup_timeout, full_ver=full_ver)
-        if parallel:
-            _drive_parallel(res, full_ver, browsers, scenarios, ctx, headed=headed,
-                            ver_shot_dir=ver_shot_dir, reset=reset, snapshot_err=snapshot_err)
+def _post_boot(res, session, mod_name, full_ver, browsers, scenarios, *, ps_domain, admin_path,
+               admin_email, admin_password, startup_timeout, op_timeout, nav_timeout, headed,
+               screenshot_dir, parallel, sequential_browsers):
+    """Separuh SESUDAH boot (dingin & iterasi warm): `install`, `wait-http`, `warmup-bo`,
+    `snapshot-db` (boot yang men-drive > 1 engine), drive tiap engine, rollup. Kegagalan
+    install / tanpa respons HTTP = `errors`/`install` (aturan state dingin), return dini.
+    Tak pernah membongkar container (itu milik pemanggil)."""
+    install, ierr = install_module(session, mod_name, op_timeout)
+    res["install"] = {"ok": install["ok"], "no_console": install.get("no_console", False),
+                      "no_psroot": install.get("no_psroot", False),
+                      "no_verdict": install.get("no_verdict", False)}
+    if ierr or not install["ok"]:
+        # Install adalah wilayah vonis Lapis 2; di sini cuma prasyarat E2E → tak konklusif.
+        # Bedakan infra (image tanpa bin/console / PS root, atau installer tak mencapai
+        # vonisnya) dari module ditolak core: keduanya tak memblok di sini, tapi alasannya
+        # harus jujur, bukan disamarkan.
+        if install.get("no_console") or install.get("no_psroot"):
+            res["errors"].append(
+                "image tak punya bin/console / PS root — module tak bisa di-install, E2E tak bisa menilai perilaku")
+        elif install.get("no_verdict"):
+            res["errors"].append(
+                "installer tak mencapai vonis di container (exec/output gagal) — E2E tak bisa menilai perilaku")
         else:
-            _drive_sequential(res, full_ver, browsers, scenarios, ctx, headed=headed,
-                              sequential_browsers=sequential_browsers, reset=reset,
-                              snapshot_err=snapshot_err)
-        # Cakupan, temuan & artefak visual level-versi DIHITUNG dari sel final (semua mode).
-        _rollup(res)
+            res["errors"].append(
+                ierr or "module gagal install — E2E tak bisa menilai perilaku (Lapis 2 flashlight yang memvonis install)")
         return res
+
+    fo, bo = base_urls(ps_domain, admin_path)
+    reach_ok, rstatus, responded = _wait_http_phase(fo, startup_timeout)
+    if not reach_ok and not responded:
+        # Tak ada respons TCP sama sekali → port publish / boot memang gagal (infra jujur).
+        res["errors"].append(f"PS tak terjangkau di {fo} ({rstatus}) — port publish/boot gagal")
+        return res
+    # reach_ok False TAPI responded True (mis. 5xx bertahan): nginx+kernel menjawab, port
+    # terpublish → JANGAN return. Biarkan smoke universal (goto '/' + expect_no_fatal)
+    # men-drive & memvonis toko yang rusak — itu justru yang Lapis 4 ada untuk menangkap.
+
+    # Warm-up BO sebelum browser men-drive — login tetap best-effort di _bo_login (+ retry).
+    _warmup_bo(bo, scenarios, startup_timeout)
+
+    # Snapshot hanya bila boot ini men-drive > 1 engine (paralel atau fallback sekuensial).
+    # Gagal: dicetak SEKALI di sini, tak pernah ke `errors` level-versi.
+    snapshot_err = None
+    if len(browsers) > 1:
+        snapshot_err = snapshot_db(session, mod_name, op_timeout)
+        if snapshot_err is not None:
+            print(f"versi {full_ver}: snapshot gagal — {snapshot_err}", file=sys.stderr)
+
+    ver_shot_dir = None
+    if screenshot_dir:
+        # gagal buat folder -> lewati screenshot, jangan gagalkan run
+        ver_shot_dir = _mkdir_best_effort(
+            Path(screenshot_dir) / re.sub(r"[^A-Za-z0-9_.-]", "_", full_ver))
+    ctx = {"fo": fo, "bo": bo, "mod": mod_name, "nav_timeout": nav_timeout,
+           "admin_email": admin_email, "admin_password": admin_password, "bo_authed": False,
+           "screenshot_dir": ver_shot_dir}
+
+    def reset():
+        return reset_routine(session, mod_name, fo, bo, scenarios, op_timeout=op_timeout,
+                             startup_timeout=startup_timeout, full_ver=full_ver)
+    if parallel:
+        _drive_parallel(res, full_ver, browsers, scenarios, ctx, headed=headed,
+                        ver_shot_dir=ver_shot_dir, reset=reset, snapshot_err=snapshot_err)
+    else:
+        _drive_sequential(res, full_ver, browsers, scenarios, ctx, headed=headed,
+                          sequential_browsers=sequential_browsers, reset=reset,
+                          snapshot_err=snapshot_err)
+    # Cakupan, temuan & artefak visual level-versi DIHITUNG dari sel final (semua mode).
+    _rollup(res)
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Container warm (CAP-5, cell-contract.md > Warm container): keeper & iterasi
+# ---------------------------------------------------------------------------
+_WARM_NULL_KEYS = ("findings", "inconclusive", "parallel_only", "scenario_set")
+
+
+def baseline(session, mod_name, timeout):
+    """Fase `baseline` keeper: skrip `snapshot-db` CAP-7 apa adanya (dump `--databases` lewat
+    DB_PRELUDE + daftar docroot), sentinel `PSM_SNAPSHOT_DB_OK`, batas `--timeout`."""
+    return container_step(session, "baseline", lambda: snapshot_db_sh(_db_prelude()), timeout,
+                          mod_name, sentinel="PSM_SNAPSHOT_DB_OK")
+
+
+def _create_lease(warm_dir):
+    """Buat `lease` (kosong, 0600) SEBELUM session.json; tak pernah mengikuti symlink."""
+    fd = os.open(Path(warm_dir) / fl.WARM_LEASE,
+                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+
+
+def _mtime(path):
+    try:
+        return os.stat(path, follow_symlinks=False).st_mtime
+    except OSError:
+        return None
+
+
+_LEASE_BUSY = object()
+
+
+def _try_lease(lease_path):
+    """flock non-blocking `lease`: fd terkunci, `_LEASE_BUSY`, atau None bila `lease` hilang
+    (tak ada yang bisa attach lagi = setara diperoleh)."""
+    try:
+        fd = os.open(lease_path, os.O_RDWR | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return _LEASE_BUSY
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _idle_hold(warm_dir, ttl_s, written_at, progress_path, version):
+    """Fase tunggu `idle` keeper (fl.wait_phase, tak pernah SLOW, ALIVE = sisa TTL).
+
+    Jam idle = `now - max(mtime session.json, mtime lease)` (lease hilang = mtime session.json;
+    session.json hilang = waktu tulisnya). Poll tiap <= WARM_IDLE_POLL; lease TAK pernah
+    disentuh sebelum TTL. Sesudah TTL: flock non-blocking — sibuk = terus menunggu; diperoleh =
+    hitung ulang umur idle dari mtime terkini: masih >= TTL -> keluar dgn lease TETAP dipegang
+    (return fd, atau None bila lease hilang), END `ttl`; else lepas & terus menunggu. Keluar
+    lain (SIGTERM = JobStopped, exception) = END `stopped`, exception merambat.
+    """
+    sess_p, lease_p = Path(warm_dir) / fl.WARM_SESSION, Path(warm_dir) / fl.WARM_LEASE
+
+    def remaining():
+        s_m = _mtime(sess_p)
+        s_m = written_at if s_m is None else s_m
+        l_m = _mtime(lease_p)
+        return ttl_s - (time.time() - max(s_m, s_m if l_m is None else l_m))
+
+    wp = fl.wait_phase(progress_path, version, "idle",
+                       detail=lambda: f"ttl {max(0, int(remaining()))}s left")
+    wp.start()
+    outcome = "stopped"
+    try:
+        while True:
+            left = remaining()
+            if left > 0:
+                time.sleep(min(WARM_IDLE_POLL, left))
+                continue
+            fd = _try_lease(lease_p)
+            if fd is _LEASE_BUSY:
+                time.sleep(WARM_IDLE_POLL)
+                continue
+            if remaining() <= 0:
+                outcome = "ttl"
+                return fd
+            if fd is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
     finally:
-        fl._teardown(session)
+        wp.end(outcome)
+
+
+def _keeper_on_sigterm(signum, frame):
+    """Handler SIGTERM keeper: abaikan SIGTERM berikutnya (SIG_IGN), lalu hentikan (JobStopped)
+    — SIGTERM kedua tak bisa memutus `finally` (rmtree, teardown, tulis -o)."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise fl.JobStopped()
+
+
+def keeper_main(args, argv, module_dir, mod_name, full_ver, tag, slot_cost):
+    """`--keep-warm`: boot (pull, bring-up ber-`--slot-cost`, wait-healthy), `baseline`, lalu
+    `lease` + `session.json` dan tahan container di fase `idle` sampai TTL / SIGTERM.
+
+    Tanpa Playwright & browser. Sebelum session.json: tiap keluar membongkar apa yang sudah
+    naik, lalu menulis `-o` atomik `{errors, boot_phases}` (teardown termasuk) — direktori warm
+    TAK pernah dihapus (milik run yang menelurkan). Sesudahnya: SATU `finally` (SIGTERM, TTL,
+    exception di idle) menghapus `<WARM_DIR>/<warm-id>/` lalu membongkar; `-o` tak ditulis.
+    Ada-tidaknya session.json dibaca dari disk SEKALI saat `finally` mulai; sejak itu SIGTERM
+    berikutnya diabaikan. Return 0 (TTL), 1 (gagal sebelum session.json); SIGTERM = JobStopped
+    merambat (rc 143 lewat run_main_with_progress).
+    """
+    warm_id = args.job_id
+    warm_dir = fl.WARM_DIR / warm_id
+    ttl_s = fl.slot_cost_value(args.warm_ttl) * WARM_TTL_UNIT
+    fl.progress_version(full_ver)
+    res = {"errors": [], "orchestrator": None, "ps_domain": None, "boot_log": None}
+    keep, lease_fd, rc = {}, None, 1
+    try:
+        # SIG_IGN sebelum JobStopped dilempar (seperti _worker_on_sigterm): SIGTERM kedua tak
+        # memutus jalur bongkar.
+        signal.signal(signal.SIGTERM, _keeper_on_sigterm)
+    except (ValueError, OSError):
+        pass
+    t0 = time.monotonic()
+    sink = fl.timing_activate()
+    try:
+        requested = warm_requested(argv)
+        st = os.stat(module_dir)  # direktori yang dipin bind mount /ps-module-src, SEBELUM bring-up
+        module_inode = [st.st_dev, st.st_ino]
+        if not fl.docker_available():
+            res["errors"].append("Docker tidak tersedia — keeper warm butuh flashlight")
+            return rc
+        # Gagal cepat SEBELUM boot: direktori warm tak tepercaya / tak ada = keeper tak berguna.
+        status, why = fl.warm_dir_status()
+        if status != "trusted" or fl.warm_entry_dir(warm_id) is None:
+            res["errors"].append(f"direktori warm {warm_dir} tak ada / tak tepercaya ({why})")
+            return rc
+        session = _boot_container(res, module_dir, full_ver, f"{fl.IMAGE}:{tag}", keep=keep,
+                                  orchestrator=args.orchestrator, db_image=args.db_image,
+                                  ps_domain=args.ps_domain, startup_timeout=args.startup_timeout,
+                                  op_timeout=args.timeout, allow_pull=args.allow_image_pull,
+                                  slot_cost=slot_cost)
+        if session is None:
+            return rc
+        err = baseline(session, mod_name, args.timeout)
+        if err is not None:
+            res["errors"].append(err)
+            return rc
+        status, why = fl.warm_dir_status()
+        if status != "trusted" or fl.warm_entry_dir(warm_id) is None:
+            res["errors"].append(f"direktori warm {warm_dir} tak ada / tak tepercaya ({why})")
+            return rc
+        _create_lease(warm_dir)
+        payload = {
+            "owner": args.warm_owner, "keeper_pid": os.getpid(), "module": str(module_dir),
+            "module_inode": module_inode, "version": full_ver, "image_tag": tag,
+            "requested": requested,
+            "resolved": {"orchestrator": res["orchestrator"], "ps_domain": res["ps_domain"],
+                         "port": host_port_from_domain(res["ps_domain"])},
+            "session": session,
+            "progress_file": str(fl._PROGRESS["path"]) if fl._PROGRESS["path"] else None,
+            "boot_id": fl.RUN_ID, "boot_phases": sink.as_dict()["boot_phases"],
+            "wall_clock": round(time.monotonic() - t0, 3)}
+        written_at = time.time()
+        fl.write_private_json(warm_dir / fl.WARM_SESSION, payload)
+        fl.timing_deactivate()  # interim: idle & teardown keeper tak pernah diukur
+        sink = None
+        lease_fd = _idle_hold(warm_dir, ttl_s, written_at, fl._PROGRESS["path"], full_ver)
+        rc = 0
+        return rc
+    except Exception as e:  # noqa: BLE001 — keeper gagal: -o / finally yang melapor
+        res["errors"].append(f"keeper: {type(e).__name__}: {e}")
+        return rc
+    finally:
+        try:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # jalur bongkar tak boleh terputus
+        except (ValueError, OSError):
+            pass
+        has_session = os.path.lexists(warm_dir / fl.WARM_SESSION)  # dari disk, SEKALI
+        if has_session:
+            shutil.rmtree(warm_dir, ignore_errors=True)
+        if keep.get("session"):
+            fl._teardown(keep["session"])
+        if lease_fd is not None:
+            os.close(lease_fd)
+        if not has_session:
+            boot_phases = sink.as_dict()["boot_phases"] if sink is not None else None
+            try:
+                fl.write_private_json(args.output, {"errors": list(res["errors"]),
+                                                    "boot_phases": boot_phases})
+            except OSError as e:
+                print(f"keeper: gagal menulis -o {args.output}: {e}", file=sys.stderr)
+            for msg in res["errors"]:
+                print(f"keeper {warm_id}: {msg}", file=sys.stderr)
+        if sink is not None:
+            fl.timing_deactivate()
+
+
+def _valid_warm(info):
+    """session.json yang bisa dipakai iterasi: `session` (dict ber-`ps_container`), `boot_id`,
+    `resolved.ps_domain` dan `requested.admin_path` (str). Selain itu = container lenyap."""
+    if not isinstance(info, dict):
+        return False
+    sess, res, req = info.get("session"), info.get("resolved"), info.get("requested")
+    return (isinstance(sess, dict) and isinstance(sess.get("ps_container"), str)
+            and isinstance(info.get("boot_id"), str) and info["boot_id"] != ""
+            and isinstance(res, dict) and isinstance(res.get("ps_domain"), str)
+            and isinstance(req, dict) and isinstance(req.get("admin_path"), str))
+
+
+def warm_container_gone(warm_id, session):
+    """Container PS iterasi warm dianggap HILANG bila `<WARM_DIR>/<warm-id>/session.json` sudah
+    tak ada saat cek, atau `fl._health_status` container PS = `gone` DAN `fl.docker_available()`
+    benar (`gone` saat daemon tak terjangkau tak dihitung)."""
+    if not os.path.lexists(fl.WARM_DIR / warm_id / fl.WARM_SESSION):
+        return True
+    ps = (session or {}).get("ps_container")
+    return bool(ps) and fl._health_status(ps) == "gone" and fl.docker_available()
+
+
+def _mark_warm_cells(res, reason, errors=None):
+    """Tiap sel -> `inconclusive` ber-reason `warm-reset` (sub-fase gagal di `errors` sel) atau
+    `stopped` (menimpa warm-reset, reason dingin & temuan). `findings`, `inconclusive`,
+    `parallel_only`, `scenario_set` null (seperti not-run: tak pernah jadi rekaman full terbaru);
+    field lain tetap seperti biasa. Field lama level-versi dihitung ulang."""
+    for cell in res["cells"].values():
+        _child_state(cell, reason, errors)
+        if errors is None:
+            cell.pop("errors", None)
+        for k in _WARM_NULL_KEYS:
+            cell[k] = None
+    _rollup(res)
+
+
+def run_warm_iteration(mod_name, full_ver, tag, browsers, scenarios, *, scenario_notes=(),
+                       scenario_set="full", **kwargs):
+    """Iterasi `--use-warm`: satu sink durasi seperti run_one_version, TANPA teardown — boot
+    iterasi = reset + install + wait-http + warmup-bo (Phase timings)."""
+    t0 = time.monotonic()
+    sink = fl.timing_activate()
+    try:
+        res = _warm_iteration_inner(mod_name, full_ver, tag, browsers, scenarios, **kwargs)
+    finally:
+        wall = time.monotonic() - t0
+        fl.timing_deactivate()
+    return _finalize_version(res, sink, wall, scenario_notes, scenario_set)
+
+
+def _warm_iteration_inner(mod_name, full_ver, tag, browsers, scenarios, *, warm_id, warm,
+                          requested_browsers=None, admin_email, admin_password, startup_timeout,
+                          op_timeout, nav_timeout, headed=False, screenshot_dir=None):
+    """Attach ke container keeper dari `warm` (session.json), lalu urut: `reset-db`,
+    `reset-files` (tanpa salinan module), `reset-opcache`, `install`, `wait-http`, `warmup-bo`,
+    lalu engine tunggal. Tak pernah pull/bring-up/wait-healthy/teardown, juga saat dihentikan.
+
+    Sel `boot: warm`, `boot_id: <boot_id keeper>#<RUN_ID iterasi>`. Reset gagal = `warm-reset`;
+    install/wait-http/warmup-bo memakai jalur & aturan dingin (_post_boot). Sesudah langkah
+    yang gagal, dan sekali sesudah engine, cek container hilang (warm_container_gone) -> tiap
+    sel `stopped`. session.json tak ada / rusak = kasus container lenyap, `boot_id` null.
+    """
+    requested_browsers = requested_browsers if requested_browsers is not None else list(browsers)
+    fl.progress_version(full_ver)
+    valid = _valid_warm(warm)
+    res = _version_res(full_ver, tag, browsers, False, boot="warm",
+                       boot_id=f"{warm['boot_id']}#{fl.RUN_ID}" if valid else None)
+    res["warm_id"] = warm_id
+    if valid:
+        res["orchestrator"] = warm["resolved"].get("orchestrator")
+        res["ps_domain"] = warm["resolved"]["ps_domain"]
+    if _browser_gate(res, browsers, requested_browsers):
+        return res
+    if not valid:
+        print(f"versi {full_ver}: session.json keeper {warm_id} tak ada / rusak — container "
+              "warm lenyap", file=sys.stderr)
+        _mark_warm_cells(res, "stopped")
+        return res
+    session = warm["session"]
+    err = None
+    for name, fn in (("reset-db", lambda: reset_db_sh(_db_prelude())),
+                     ("reset-files", lambda: reset_files_sh(copy_module=False)),
+                     ("reset-opcache", lambda: RESET_OPCACHE_SH)):
+        err = container_step(session, name, fn, op_timeout, mod_name)
+        if err is not None:
+            break
+    if err is None:
+        _post_boot(res, session, mod_name, full_ver, browsers, scenarios,
+                   ps_domain=warm["resolved"]["ps_domain"],
+                   admin_path=warm["requested"]["admin_path"], admin_email=admin_email,
+                   admin_password=admin_password, startup_timeout=startup_timeout,
+                   op_timeout=op_timeout, nav_timeout=nav_timeout, headed=headed,
+                   screenshot_dir=screenshot_dir, parallel=False, sequential_browsers=False)
+    if warm_container_gone(warm_id, session):
+        print(f"versi {full_ver}: container warm {warm_id} hilang — sel stopped", file=sys.stderr)
+        _mark_warm_cells(res, "stopped")
+    elif err is not None:
+        print(f"versi {full_ver}: reset warm gagal — {err}", file=sys.stderr)
+        _mark_warm_cells(res, "warm-reset", [err])
+    return res
 
 
 # Aturan State per sel dimiliki ps-plan-layers (derive_state, dipakai ps-run-layer saat merge).
@@ -2327,7 +2722,8 @@ def _emit(result, output):
         print(out)
 
 
-def main():
+def build_parser():
+    """Parser CLI (dipakai main dan warm_requested — satu sumber default)."""
     ap = argparse.ArgumentParser(
         description="Lapis 4 — uji perilaku browser (E2E) module di Docker flashlight, per versi & browser.",
         epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2381,9 +2777,87 @@ def main():
                          "koma — di-drive seed + `requires` transitifnya + smoke universal "
                          "(scenario_set partial, atau full bila sama dgn set penuh). Seed kosong / "
                          "nama tak dikenal = set penuh + satu baris log kemajuan select-scenarios")
+    ap.add_argument("--keep-warm", action="store_true",
+                    help="Diset ps-run-layer --warm (CAP-5): jadi KEEPER container warm — boot, "
+                         "baseline, lalu tahan container (fase idle) sampai --warm-ttl / --stop-job. "
+                         "Butuh tepat satu versi, --job-id, --warm-owner, --warm-ttl, -o")
+    ap.add_argument("--use-warm", default=None, metavar="WARM_ID",
+                    help="Diset ps-run-layer --warm (CAP-5): iterasi di container keeper WARM_ID "
+                         "(reset + install + satu engine, tanpa boot/teardown). Tepat satu versi "
+                         "& satu engine")
+    ap.add_argument("--warm-owner", default=None,
+                    help="Token sesi [a-z0-9]{16} pemilik keeper (hanya dgn --keep-warm)")
+    ap.add_argument("--warm-ttl", default=None,
+                    help="Menit idle sebelum keeper membongkar dirinya (int >= 1, hanya dgn --keep-warm)")
     fl.add_progress_args(ap)
     ap.add_argument("--verbose", action="store_true")
-    args = ap.parse_args()
+    return ap
+
+
+def warm_requested(argv):
+    """Nilai yang DIMINTA (sebelum `auto` di-resolve / port mengambang) untuk dibandingkan
+    pre-iteration check: `{orchestrator, ps_domain, db_image, admin_path}`. build_parser +
+    fl.apply_config_file seperti main, atas `argv` (mis. `[module, --versions V] + passthrough +
+    --config`). Argumen / --config tak sah = SystemExit (pemanggil: exit 2)."""
+    ap = build_parser()
+    args = ap.parse_args(list(argv))
+    if args.config:
+        fl.apply_config_file(args, ap, args.config)
+    return {"orchestrator": args.orchestrator, "ps_domain": args.ps_domain,
+            "db_image": args.db_image, "admin_path": args.admin_path}
+
+
+def _versions_list(raw):
+    return [v.strip() for v in (raw or "").split(",")]
+
+
+def warm_input_error(args, requested):
+    """Pesan input error flag warm (exit 2), else None. Dipanggil sesudah --config & engine."""
+    versions = _versions_list(args.versions)
+    one_version = len(versions) == 1 and versions[0] != ""
+    if args.warm_owner is not None and not args.keep_warm:
+        return "--warm-owner hanya dgn --keep-warm"
+    if args.warm_ttl is not None and not args.keep_warm:
+        return "--warm-ttl hanya dgn --keep-warm"
+    if args.keep_warm:
+        if args.use_warm is not None:
+            return "--use-warm tak boleh bersama --keep-warm"
+        if not one_version:
+            return "--keep-warm butuh tepat satu versi"
+        if not args.job_id:
+            return "--keep-warm butuh --job-id (Job ID warm)"
+        if args.warm_owner is None:
+            return "--keep-warm butuh --warm-owner"
+        if not SESSION_TOKEN_RE.fullmatch(args.warm_owner):
+            return f"--warm-owner tak valid: {args.warm_owner!r} — harus token sesi [a-z0-9]{{16}}"
+        if not args.output:
+            return "--keep-warm butuh -o (hasil keeper yang keluar sebelum session.json)"
+        if args.warm_ttl is None or fl.slot_cost_value(args.warm_ttl) is None:
+            return f"--keep-warm butuh --warm-ttl bilangan bulat >= 1 (dapat {args.warm_ttl!r})"
+        for flag, on in (("--engines", args.engines is not None),
+                         ("--scenarios", args.scenarios is not None),
+                         ("--progress-append", args.progress_append),
+                         ("--sequential-browsers", args.sequential_browsers)):
+            if on:
+                return f"--keep-warm tak boleh bersama {flag}"
+    if args.warm_owner is not None and not SESSION_TOKEN_RE.fullmatch(args.warm_owner):
+        return f"--warm-owner tak valid: {args.warm_owner!r} — harus token sesi [a-z0-9]{{16}}"
+    if args.use_warm is not None:
+        if not fl.valid_job_id(args.use_warm):
+            return f"--use-warm tak valid: {args.use_warm!r} — bukan Job ID"
+        for flag, on in (("--sequential-browsers", args.sequential_browsers),
+                         ("--slot-cost", args.slot_cost is not None)):
+            if on:
+                return f"--use-warm tak boleh bersama {flag}"
+        if not one_version or len(requested) != 1:
+            return "--use-warm butuh tepat satu versi dan tepat satu engine"
+    return None
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    ap = build_parser()
+    args = ap.parse_args(argv)
     # --run-id dipasang SEBELUM apa pun memakai RUN_ID (log kemajuan, registry, label).
     if args.run_id is not None:
         if not RUN_ID_RE.fullmatch(args.run_id):
@@ -2406,6 +2880,12 @@ def main():
     except fl.CellConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    # Flag warm (CAP-5) — diset ps-run-layer saja. psm_e2e_warm_ttl di luar CONFIG_KEY_TO_DEST
+    # (seperti --engines): keeper menerimanya hanya lewat --warm-ttl eksplisit.
+    werr = warm_input_error(args, requested)
+    if werr:
+        print(f"error: {werr}", file=sys.stderr)
+        return 2
 
     module_dir = Path(args.module_path).resolve()
     if not module_dir.is_dir():
@@ -2413,8 +2893,15 @@ def main():
         return 2
     mod_name = module_dir.name
     fl.progress_init(args.progress_file, args.slow_after, truncate=not args.progress_append)
-    if not fl.job_start(args, mod_name, "e2e"):
+    if not fl.job_start(args, mod_name, "e2e-warm" if args.keep_warm else "e2e"):
         return 2
+
+    tag_map = fl.parse_tag_map(args.tag_map, args.extra_tag_map)
+    if args.keep_warm:
+        # Keeper tak men-drive browser: cabangnya SEBELUM cek Playwright.
+        full_ver = _versions_list(args.versions)[0]
+        return keeper_main(args, argv, module_dir, mod_name, full_ver,
+                           fl.resolve_tag(tag_map, full_ver), slot_cost or 1)
 
     if not playwright_available():
         _emit({"module": mod_name, "e2e_available": False, "status": "skipped",
@@ -2451,7 +2938,6 @@ def main():
             scenario_set = "partial"  # seleksi = subset authored (urutan & isi dari authored)
     scenarios = [universal_smoke()] + driven
 
-    tag_map = fl.parse_tag_map(args.tag_map, args.extra_tag_map)
     shot_dir = run_shot_dir(args.screenshot_dir)
     result = {"module": mod_name, "e2e_available": True, "status": "ran",
               "orchestrator": args.orchestrator, "browsers": requested, "browsers_available": usable,
@@ -2459,7 +2945,27 @@ def main():
               "scenario_sources": ["builtin:psm-universal-smoke"] + [s["source"] for s in driven],
               "scenario_notes": notes, "versions": {}}
     overall_pass = True
-    for full_ver in [v.strip() for v in args.versions.split(",")]:
+    if args.use_warm is not None:
+        # Iterasi warm: percaya --use-warm (lookup & pre-iteration check milik ps-run-layer).
+        full_ver = _versions_list(args.versions)[0]
+        # WARM_DIR tak tepercaya / direktori keeper tak sah = container lenyap (sel stopped,
+        # boot_id null) — session.json tak dibaca.
+        warm = None
+        if fl.warm_dir_status()[0] == "trusted" and fl.warm_entry_dir(args.use_warm) is not None:
+            warm = fl.read_private_json(fl.WARM_DIR / args.use_warm / fl.WARM_SESSION)
+        r = run_warm_iteration(mod_name, full_ver, fl.resolve_tag(tag_map, full_ver), usable,
+                               scenarios, warm_id=args.use_warm, warm=warm,
+                               requested_browsers=requested, admin_email=args.admin_email,
+                               admin_password=args.admin_password,
+                               startup_timeout=args.startup_timeout, op_timeout=args.timeout,
+                               nav_timeout=args.nav_timeout * 1000, headed=args.headed,
+                               screenshot_dir=shot_dir, scenario_notes=notes,
+                               scenario_set=scenario_set)
+        result["versions"][full_ver] = r
+        result["pass"] = r["pass"]
+        _emit(result, args.output)
+        return exit_code(result)
+    for full_ver in _versions_list(args.versions):
         tag = fl.resolve_tag(tag_map, full_ver)
         if args.verbose:
             print(f"versi {full_ver} -> {fl.IMAGE}:{tag} | browser terpasang: {','.join(usable) or '(none)'}",
