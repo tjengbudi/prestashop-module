@@ -140,7 +140,10 @@ rutin `--cleanup-orphans` sendiri, **sekali per run**, di dalam `wait-slots` seb
 slot pertama, interaktif maupun headless; ringkasannya di stderr, galatnya tak pernah
 menggagalkan run. Ia hanya menghapus container/network yang pemiliknya **terbukti mati** di
 host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host pemiliknya
-(`ALIVE wait-slots` / `errors` `no-slots` menyebut `psm.job` & host-nya).
+(`ALIVE wait-slots` / `errors` `no-slots` menyebut `psm.job` & host-nya). Ia juga membuang entri
+registry `<tmp>/psm-jobs/<job>/<pid>.json` milik proses yang terbukti mati (`registry_pruned`),
+supaya `--list-jobs` tak melambat oleh sisa proses yang di-kill paksa; entri hidup dan entri
+host/namespace lain tak disentuh.
 
 ## Istilah E2E (tier, CAP-1)
 

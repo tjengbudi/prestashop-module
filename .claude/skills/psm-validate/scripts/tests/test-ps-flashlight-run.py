@@ -56,6 +56,18 @@ def _argparse_default(path, flag):
     return None
 
 
+# Jaring pengaman: suite ini tak pernah menyentuh <tmp>/psm-jobs, psm-locks, psm-warm ASLI.
+# Dulu tes yang lupa mengalihkan JOB_REGISTRY membocorkan ~1120 entri registry mati (dan
+# --list-jobs jadi ~25 menit), dan cleanup_orphans dgn _pid_alive tiruan bisa menyapu entri job
+# sungguhan. tempfile.tempdir dipasang SEBELUM modul dimuat (konstanta registry ikut), TMPDIR
+# diwarisi proses anak.
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+_TEST_TMP = tempfile.mkdtemp(prefix="psm-unit-")
+os.environ["TMPDIR"] = _TEST_TMP
+tempfile.tempdir = _TEST_TMP
+_atexit.register(_shutil.rmtree, _TEST_TMP, True)
+
 MOD_PATH = Path(__file__).resolve().parent.parent / "ps-flashlight-run.py"
 spec = importlib.util.spec_from_file_location("ps_flashlight_run", MOD_PATH)
 mod = importlib.util.module_from_spec(spec)
@@ -742,6 +754,7 @@ def main():
     ok &= test_timing_sink()
     ok &= test_cap3_plumbing()
     ok &= test_cap5_warm()
+    ok &= test_registry_hygiene()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
@@ -1569,6 +1582,90 @@ def test_cap5_warm():
         mod._PROGRESS.clear()
         mod._PROGRESS.update(saved[1])
         mod.WARM_DIR, mod.JOB_REGISTRY, mod.docker_available, os.geteuid = saved[2:6]
+    return ok
+
+
+def test_registry_hygiene():
+    """--list-jobs memakai DUA panggilan docker berapa pun jumlah job (dulu dua per job: ~1120
+    entri mati = ~25 menit), dan --cleanup-orphans membuang entri registry yang `dead` saja."""
+    import subprocess
+    ok = True
+    ok &= check("jaring pengaman suite: registry/lock/warm di bawah temp suite, bukan /tmp asli",
+                all(Path(_TEST_TMP) in p.parents for p in (mod.JOB_REGISTRY, mod.LOCK_DIR,
+                                                           mod.WARM_DIR))
+                and os.environ.get("TMPDIR") == _TEST_TMP)
+    saved = (mod.JOB_REGISTRY, mod.subprocess.run, mod.docker_available, mod.WARM_DIR)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            mod.JOB_REGISTRY = Path(td) / "reg"
+            mod.WARM_DIR = Path(td) / "warm"   # missing -> tak ada owner/module
+            me = {"host": mod.OWNER_HOST, "boot": mod.OWNER_BOOT, "ns": mod.OWNER_NS}
+            dead_proc = subprocess.Popen([sys.executable, "-c", "pass"])
+            dead_proc.wait()
+            seeds = {
+                "m-e2e-1200-de01": me | {"pid": dead_proc.pid, "script": "ps-e2e-run.py"},
+                "m-e2e-1200-de02": me | {"pid": mod.OWNER_PID, "script": "bukan-skrip-ini.py"},
+                "m-e2e-1200-de03": me | {"pid": mod.OWNER_PID, "script": Path(sys.argv[0]).name,
+                                         "boot": "boot-lama"} if mod.OWNER_BOOT else None,
+                "m-e2e-1200-a11e": me | {"pid": mod.OWNER_PID, "script": Path(sys.argv[0]).name},
+                "m-e2e-1200-f0e1": me | {"pid": 1, "script": "x.py", "host": "host-lain"},
+            }
+            seeds = {j: e for j, e in seeds.items() if e is not None}
+            for i in range(200):
+                seeds[f"m-scenario-1200-{i:04x}"] = me | {"pid": dead_proc.pid, "script": "t.py"}
+            for j, e in seeds.items():
+                d = mod.JOB_REGISTRY / j
+                d.mkdir(parents=True)
+                (d / f"{e['pid']}.json").write_text(json.dumps(e | {"job": j}), encoding="utf-8")
+            (mod.JOB_REGISTRY / "m-e2e-1200-a11e" / "rusak.json").write_text("{x")
+            calls = []
+
+            def fake_run(cmd, **kw):
+                calls.append(cmd)
+                out = ""
+                if cmd[:3] == ["docker", "ps", "-a"]:
+                    out = ("m-e2e-1200-a11e\tpsm-fl-a-ps\nm-e2e-1200-a11e\tpsm-fl-a-db\n"
+                           "only-docker-1200-0d0c\tpsm-fl-o-ps\nBAD ID\tpsm-fl-z\n")
+                elif cmd[:3] == ["docker", "network", "ls"]:
+                    out = "m-e2e-1200-a11e\tpsm-fl-a-net\n"
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            mod.subprocess.run = fake_run
+            mod.docker_available = lambda: True
+            listing = mod.list_jobs()
+            jobs = {j["job"]: j for j in listing["jobs"]}
+            ok &= check("list_jobs: tepat 2 panggilan docker utk 200+ job (bukan 2 per job)",
+                        len(calls) == 2)
+            ok &= check("list_jobs: artefak dikelompokkan per label psm.job",
+                        jobs["m-e2e-1200-a11e"]["containers"] == ["psm-fl-a-ps", "psm-fl-a-db"]
+                        and jobs["m-e2e-1200-a11e"]["networks"] == ["psm-fl-a-net"]
+                        and jobs["m-e2e-1200-de01"]["containers"] == [])
+            ok &= check("list_jobs: job yang hanya ada di docker ikut; label tak sah dibuang",
+                        "only-docker-1200-0d0c" in jobs and "BAD ID" not in jobs
+                        and jobs["only-docker-1200-0d0c"]["processes"] == [])
+            ok &= check("list_jobs: hanya membaca (registry utuh)",
+                        len(list(mod.JOB_REGISTRY.glob("*/*.json"))) == len(seeds) + 1)
+            calls.clear()
+            mod.subprocess.run = lambda cmd, **kw: (_ for _ in ()).throw(OSError("docker mati"))
+            jobs = {j["job"]: j for j in mod.list_jobs()["jobs"]}
+            ok &= check("list_jobs: listing docker gagal -> artefak kosong, registry tetap terdaftar",
+                        "m-e2e-1200-a11e" in jobs and jobs["m-e2e-1200-a11e"]["containers"] == [])
+
+            mod.docker_available = lambda: False
+            res = mod.cleanup_orphans()
+            left = {p.parent.name for p in mod.JOB_REGISTRY.glob("*/*.json")}
+            n_dead = len(seeds) - 2
+            ok &= check("cleanup_orphans: entri dead dibuang walau Docker absen (registry_pruned)",
+                        res["status"] == "skipped" and res["registry_pruned"] == n_dead)
+            ok &= check("cleanup_orphans: alive, foreign & file rusak tak disentuh",
+                        left == {"m-e2e-1200-a11e", "m-e2e-1200-f0e1"}
+                        and (mod.JOB_REGISTRY / "m-e2e-1200-a11e" / "rusak.json").exists())
+            ok &= check("cleanup_orphans: folder job yang jadi kosong ikut dihapus",
+                        sorted(d.name for d in mod.JOB_REGISTRY.iterdir())
+                        == ["m-e2e-1200-a11e", "m-e2e-1200-f0e1"])
+            ok &= check("cleanup_orphans: sapuan kedua tak membuang apa-apa",
+                        mod.cleanup_orphans()["registry_pruned"] == 0)
+    finally:
+        mod.JOB_REGISTRY, mod.subprocess.run, mod.docker_available, mod.WARM_DIR = saved
     return ok
 
 

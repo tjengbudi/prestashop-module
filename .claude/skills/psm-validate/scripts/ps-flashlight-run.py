@@ -783,15 +783,59 @@ def _job_artifacts(job_id):
     return found, ("; ".join(errs) or None)
 
 
-def _labelled_jobs():
-    """Job yang punya container berlabel psm.job (termasuk yang prosesnya sudah tiada)."""
-    try:
-        r = subprocess.run(["docker", "ps", "-a", "--filter", f"label={LABEL_JOB}",
-                            "--format", f'{{{{.Label "{LABEL_JOB}"}}}}'],
-                           capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
-    except (subprocess.SubprocessError, OSError):
-        return set()
-    return {j.strip() for j in (r.stdout or "").splitlines() if valid_job_id(j.strip())}
+def _labelled_artifacts():
+    """{job: {'container': [nama], 'network': [nama]}} SEMUA artefak berlabel psm.job (termasuk
+    yang prosesnya sudah tiada), dari SATU listing per jenis — bukan dua panggilan docker per
+    job: dengan ratusan entri registry, listing per job memakan puluhan menit. Listing yang
+    gagal dilewati (jenis itu kosong), seperti _labelled_jobs dulu."""
+    out = {}
+    for kind, base in (("container", ["docker", "ps", "-a"]), ("network", ["docker", "network", "ls"])):
+        name_field = "{{.Names}}" if kind == "container" else "{{.Name}}"
+        try:
+            r = subprocess.run([*base, "--filter", f"label={LABEL_JOB}",
+                                "--format", f'{{{{.Label "{LABEL_JOB}"}}}}\t{name_field}'],
+                               capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
+        except (subprocess.SubprocessError, OSError):
+            continue
+        if r.returncode != 0:
+            continue
+        for line in (r.stdout or "").splitlines():
+            job, _, name = line.partition("\t")
+            job, name = job.strip(), name.strip()
+            if not valid_job_id(job):
+                continue
+            arts = out.setdefault(job, {"container": [], "network": []})
+            if name:
+                arts[kind].append(name)
+    return out
+
+
+def prune_dead_registry():
+    """Hapus entri registry `<JOB_REGISTRY>/<job>/<pid>.json` yang `entry_state`-nya `dead`
+    (PID hilang, PID daur-ulang, atau boot lain), lalu folder job yang jadi kosong. Return jumlah
+    entri yang terhapus. `alive` dan `foreign` tak pernah disentuh; gagal hapus (mis. milik uid
+    lain) dilewati. Entri mati tak membawa informasi: container yatimnya tetap berlabel pemilik,
+    jadi --cleanup-orphans tetap bisa memvonisnya. Tanpa ini proses yang mati tanpa atexit
+    (SIGKILL, crash) meninggalkan entri selamanya."""
+    pruned = 0
+    for job, entries in _registry_entries().items():
+        for e in entries:
+            try:
+                state = entry_state(e)[0]
+            except Exception:  # noqa: BLE001 — entri aneh: biarkan, jangan putus sapuan
+                continue
+            if state != "dead":
+                continue
+            try:
+                Path(e["_file"]).unlink()
+                pruned += 1
+            except OSError:
+                continue
+        try:
+            (JOB_REGISTRY / job).rmdir()  # hanya bila kosong
+        except OSError:
+            pass
+    return pruned
 
 
 # --- Direktori warm (CAP-5): kepercayaan & baca/tulis privat ------------------------
@@ -930,7 +974,8 @@ def list_jobs():
     """
     reg = _registry_entries()
     docker_ok = docker_available()
-    jobs = sorted(set(reg) | (_labelled_jobs() if docker_ok else set()))
+    labelled = _labelled_artifacts() if docker_ok else {}
+    jobs = sorted(set(reg) | set(labelled))
     warm_status = warm_dir_status()[0]
     out = {"mode": "list-jobs", "host": OWNER_HOST, "docker_available": docker_ok, "jobs": []}
     for job in jobs:
@@ -940,7 +985,7 @@ def list_jobs():
             procs.append({k: e.get(k) for k in ("pid", "script", "layer", "module", "versions",
                                                 "started", "progress_file")}
                          | {"state": state, "reason": reason})
-        arts = _job_artifacts(job)[0] if docker_ok else {"container": [], "network": []}
+        arts = labelled.get(job) or {"container": [], "network": []}
         item = {"job": job, "active": any(p["state"] == "alive" for p in procs),
                 "processes": procs, "containers": arts["container"],
                 "networks": arts["network"]}
@@ -1507,6 +1552,13 @@ def cleanup_orphans():
     """
     result = {"mode": "cleanup-orphans", "host": OWNER_HOST,
               "removed": [], "skipped": [], "errors": []}
+    # Entri registry proses yang terbukti mati ikut dibuang (tanpa Docker pun) — kalau tidak,
+    # --list-jobs dan pembaca registry lain makin lambat oleh sampah yang tak bisa disinyal.
+    try:
+        result["registry_pruned"] = prune_dead_registry()
+    except OSError as e:
+        result["registry_pruned"] = 0
+        result["errors"].append({"kind": "registry", "error": str(e)[-200:]})
     if not docker_available():
         result["status"] = "skipped"
         result["reason"] = "Docker tidak tersedia — tak ada yang bisa dibersihkan."
@@ -1966,7 +2018,9 @@ def main():
                     help="Bersihkan container/network yatim sisa run yang di-kill paksa, lalu keluar. "
                          "HANYA menghapus yang proses pemiliknya sudah mati di host ini "
                          f"(label {LABEL_OWNER_PID}); run sesi lain yang masih jalan dilewati, "
-                         "bukan dibunuh. Eksklusif: tanpa module_path, tanpa -o (laporan ke stdout).")
+                         "bukan dibunuh. Entri registry proses yang terbukti mati (<tmp>/psm-jobs) ikut "
+                         "dibuang (registry_pruned), juga tanpa Docker. "
+                         "Eksklusif: tanpa module_path, tanpa -o (laporan ke stdout).")
     ap.add_argument("--list-jobs", action="store_true",
                     help="Tampilkan job psm di host ini (proses terdaftar + container berlabel psm.job), "
                          "lalu keluar. Eksklusif.")
