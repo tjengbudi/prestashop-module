@@ -1,0 +1,109 @@
+{
+ "run_id": "20261128-200647",
+ "round": 5,
+ "complete": true,
+ "lenses": {
+  "adversarial": {
+   "reported": 4,
+   "valid": true,
+   "count": 4
+  },
+  "edge-case": {
+   "reported": 1,
+   "valid": true,
+   "count": 1
+  },
+  "implementer": {
+   "reported": 5,
+   "valid": true,
+   "count": 5
+  }
+ },
+ "invalid": [],
+ "missing": [],
+ "unexpected": [],
+ "findings": [
+  {
+   "id": "adversarial-1",
+   "lens": "adversarial",
+   "location": "Design Notes > Selection ('Seed parsing: split on `,`, strip each fragment, drop empty fragments, dedupe; nothing left = empty seed (fallback). A fragment matches only a valid spec's effective name … A fragment that matches no valid spec falls back to the full set') vs Boundaries > Always bullet 2 ('any seed name other than `psm-universal-smoke` matches no valid spec')",
+   "issue": "The Selection note fixes the full parsing and matching algorithm of `select_scenarios`, but it never mentions the `psm-universal-smoke` fragment. `authored` never contains the smoke, so under the Design Notes text alone the fragment `psm-universal-smoke` 'matches no valid spec' and triggers the fallback. The smoke exemption is stated only in the frozen bullet. The note also does not say whether the smoke fragment is removed before or after the 'nothing left = empty seed' check. If it is removed during parsing, the way `requires` cleaning removes it, the seed `psm-universal-smoke` becomes an empty seed and falls back too. It also does not say whether the smoke may appear in the `unknown:` reason list.",
+   "implementation_impact": "The most common failed-only shape after a smoke failure, a failed set of exactly {psm-universal-smoke}, depends on this branch. An implementer who follows the algorithm in Design Notes produces a full fallback with reason `unknown: 'psm-universal-smoke'` (or `empty seed`) and stamps `full`. That contradicts the decided 'Smoke only seed' row (r2-q1). The `_main` row test catches it only after the code is written, and the fix then means reworking the parse order.",
+   "suggestion": "Add to Design Notes > Selection: 'After dedupe, a `psm-universal-smoke` fragment is set aside: it never counts as unmatched, never appears in the `unknown:` reason, and does not make the seed empty (seed `psm-universal-smoke` alone returns `([], None)`). The empty-seed check runs before it is set aside.' Also add a `select_scenarios` unit case for `psm-universal-smoke,ghost` (fallback, reason `unknown: 'ghost'` only)."
+  },
+  {
+   "id": "adversarial-2",
+   "lens": "adversarial",
+   "location": "Tasks & Acceptance > tests ('The \"Runner resolve\" row is asserted in the single-token form `--scenarios=X,Y`'); I/O matrix 'Runner resolve' / 'Runner fallback'; Boundaries > Always bullet 3 ('picks the latest record with `scenario_set: full` (any boot or freshness)')",
+   "issue": "The required runner tests do not tell the specified selection rule apart from the obvious wrong ones. 'Latest full record has findings in X, inconclusive in Y' passes with a history that holds only that one record. Three wrong implementations then pass too: one that takes `records[-1]`, one that filters to fresh records (current fingerprint or tag), and one that takes the newest conclusive record. In real use, the history at failed-only time almost always ends with a newer non-full record: a `partial` fail from the previous failed-only iteration, or a runner-built `crash`/`no-slots` record with `scenario_set: null`. The latest full record is also often stale, because the operator patched after it (new `source_fingerprint`).",
+   "implementation_impact": "A `records[-1]` implementation seeds the second failed-only iteration from the partial record's own findings. It drops failed specs that were not re-driven, and it reads null fields from crash records. A freshness-filtered implementation finds no fresh full record after every patch, so it always falls back to a full run. That silently cancels CAP-4's whole benefit while every listed test stays green.",
+   "suggestion": "Pin the discriminating cases in the test-ps-run-layer.py task: (1) history = full fail {X} then a newer `partial` fail {Z} → `--scenarios=X`; (2) the full fail record carries a `source_fingerprint` different from the current one → still `--scenarios=X`; (3) a newer runner-built `crash` record (`scenario_set: null`) after the full fail → `--scenarios=X`; (4) a newer full `pass` after the full fail → no `--scenarios` (empty failed set)."
+  },
+  {
+   "id": "adversarial-3",
+   "lens": "adversarial",
+   "location": "Boundaries > Always bullet 3 ('picks the latest record with `scenario_set: full` (any boot or freshness), and passes `pl.failed_set` of it'); cell-contract.md > Failed-only rerun; ps-plan-layers.derive_e2e_step (`latest_full = _newest(focus_recs, lambda r: r.get('scenario_set') == 'full')`)",
+   "issue": "The failed set comes from the latest full record whatever its state. `failed-only` is emitted when the focus cell's latest conclusive record is a fail. The two records differ whenever a full inconclusive record follows the conclusive fail. A reachable path: a `cold-version` boot (CAP-7, all browsers of V) where cell V:firefox already has an older full fail F, but this time its BO login fails. That gives a full inconclusive record I whose `inconclusive[]` lists the BO steps. A full `parallel-unconfirmed` record (`findings: []`, the findings moved to `parallel_only`) is a second path. When V:firefox later becomes the focus cell, `has_recorded_failure` still sees F, so the plan emits `failed-only`. The runner then seeds from I: the BO scenarios that happened to be inconclusive, not F's failing scenario.",
+   "implementation_impact": "The failed-only rerun can skip the scenario that actually failed, pass, and record a `partial` pass. Fase 1 reads that as convergence ('the patch worked') and moves on to `cold-version`/`cold-canary`, where F's failure reappears. The gate stays honest, because a partial record is never gate-grade. But every such cycle wastes a fix-loop iteration and a cold boot, and it misleads the operator about which patch fixed what. Plan and runner agree, so no parity test exposes it. The spec neither documents it nor pins it with a test.",
+   "suggestion": "Do not change the rule in this slice (contract-owned, Ask First). Instead: (a) add a deferred-work entry proposing 'latest full record whose effective state is conclusive' for both plan and runner, together; (b) add one test-ps-run-layer.py case that pins today's literal behaviour (full fail {X}, then full inconclusive {Y} → `--scenarios=Y`) so a later change is deliberate; (c) add one sentence to the run-phases.md failed-only text: a failed-only pass proves only the scenarios it drove, and the following cold full run is the real check."
+  },
+  {
+   "id": "adversarial-4",
+   "lens": "adversarial",
+   "location": "Code Map > ps-run-layer.py (`_e2e_input` (single-cell rule, failed-set resolve)); Boundaries > Always bullet 3 ('reads that cell's history (`pl.read_history` …)')",
+   "issue": "The failed-set resolve is placed in `_e2e_input`, which today has no module name. `run_e2e` derives the name only after `_e2e_input` returns, as `Path(args.module).resolve().name`, and `_SlotRun._unconfirmed_versions` builds history paths from that value. The spec does not say how the resolve gets the module name for `pl.history_path(reports_dir, module_name, ver, browser)`. It also does not require the same derivation.",
+   "implementation_impact": "An implementer who writes `Path(args.module).name` inside `_e2e_input` gets '' or '.' for `--module .` or a path with a trailing `..`, so the resolve reads a nonexistent history file. A missing file is not an error (`read_history` returns `([], False)`), so this takes the silent 'no full record' fallback: always a full run and one stderr line, with no test failure. The two history readers in one invocation (forced-sequential check and failed-set resolve) could then disagree about which file is the cell's history.",
+   "suggestion": "State that the resolve uses the same module name as `run_e2e` (compute `Path(args.module).resolve().name` once and pass it in, or move the resolve into `run_e2e` right after `module_name` is set). Add one test that calls the runner with `--module` given as a relative path with a trailing component (for example `<dir>/m/../m`) and asserts `--scenarios=X` is still resolved."
+  },
+  {
+   "id": "edge-case-1",
+   "lens": "edge-case",
+   "location": "spec-psm-e2e-cap4-failed-only.md: Boundaries > Always bullet 3 (\"Before admission it reads that cell's history\") + Design Notes > Fallback reporting (runner PlanInputError)",
+   "issue": "The spec says the history read and failed-set resolve happen 'before admission'. It does not place them against the two earlier exits in ps-run-layer: the remaining input-error checks (exit 2, no output line) and the `docker_available()` skip, which runs before slot counting and prints `e2e_status: skipped`. So when Docker is absent, or a later input check fails, it is unspecified whether the runner still reads history and writes its stderr reason line (`no full record`, `empty failed set`, or the PlanInputError path).",
+   "implementation_impact": "Implementers may put the read before or after these exits. Then the stderr of skipped or exit-2 runs differs, and stderr-asserting tests disagree.",
+   "suggestion": "State the order: resolve the failed set only after every input check has passed and after the docker_available() skip, right before slot counting. A skipped or exit-2 run never reads history and writes no fallback line."
+  },
+  {
+   "id": "implementer-1",
+   "lens": "implementer",
+   "location": "Tasks & Acceptance > Execution, tests bullet (Harnesses: '`_main` also keeps its captured stderr text in `seen[\"stderr\"]`') vs 'existing assertions are not modified'",
+   "issue": "The two instructions cannot both hold. In test-ps-e2e-run.py, `_main` returns `seen`, and two existing checks assert `not seen` after an exit-2 run: line 688 (`exit 2: {label} (tak ada versi dijalankan)`, rc == 2 and not seen and data is None) and line 822 (the --run-id / --slot-cost cases in test_child_flags). Exit-2 paths always print an error to stderr. If `_main` writes `seen[\"stderr\"]` on every call, as the spec says, `seen` is never empty and both existing checks fail. The spec also forbids editing them.",
+   "implementation_impact": "Following the harness text literally turns the suite red ('SEMUA TEST LOLOS' is not printed), and fixing it means editing existing assertions, which the spec forbids. I would have to guess how to report stderr: store it only when the fake run_one_version was called, store it only when a flag is set, or return it some other way.",
+   "suggestion": "Say exactly where the stderr text goes without making `seen` non-empty on exit-2 runs. For example: 'store `seen[\"stderr\"]` only when `capture_stderr=True` is passed (new keyword, default False)', or return it as a fourth tuple element only when the new `specs` argument is given. Another option is to reuse the local `run_main` pattern at test-ps-e2e-run.py:762, which already returns `err.getvalue()` separately."
+  },
+  {
+   "id": "implementer-2",
+   "lens": "implementer",
+   "location": "Tasks > tests ('an unknown fragment containing `\\n` (exactly one progress line)'; 'fallback cases patch `mod.fl.progress` to count progress lines')",
+   "issue": "The required harness cannot detect the failure this case is meant to catch. A raw newline in the detail splits the line only when `fl.progress_to` writes it to the file (`f.write(line + \"\\n\")`). A patched `mod.fl.progress` that counts calls sees one call whether or not the detail contains a raw `\\n`. So the test passes even if `<frag>` is written without `repr()`. The done-criterion 'exactly one progress line' is not tested as specified.",
+   "implementation_impact": "The `\\n` test would be green against a broken implementation (one that drops `repr()`). The rule in Design Notes > Fallback reporting ('each rendered with `repr()` so a newline or control character never splits the line') would have no real test.",
+   "suggestion": "For the `\\n` case, also assert that the captured detail argument contains no '\\n' or '\\r' and contains the `repr()` form (for example `'gh\\\\nost'`). Or give `--progress-file <tmp>` to that `_main` call and count the lines in the file that contain 'select-scenarios'."
+  },
+  {
+   "id": "implementer-3",
+   "lens": "implementer",
+   "location": "Acceptance Criteria (c) vs Tasks > tests ('the non-canary case is already covered (\"promote: partial pass juga mempromosikan (cold-version)\")')",
+   "issue": "AC (c) requires the next plan's step to be a cold full run 'with `e2e_scenarios: full`, never `done`, `gate` or `failed-only`'. The existing test at test-ps-plan-layers.py:734-736 checks only `d[\"e2e_step\"] == \"cold-version\"`. It does not check `e2e_scenarios` or `e2e_warm`. Calling the non-canary case 'already covered' therefore covers only half of the AC. Existing assertions may not be modified, and no new non-canary case is asked for.",
+   "implementation_impact": "The non-canary part of AC (c) has no literal test of `e2e_scenarios: full`. A reviewer reading the AC cannot tick it off from the listed tests, and I would have to guess whether to add a new assertion, which the Tasks text says is not needed.",
+   "suggestion": "Add one new check next to the existing one, without editing it: same history (FAIL 8.1:firefox, then PASS 8.1:firefox scenario_set=partial), asserting `_is(d, \"cold-version\", [\"8.1:chromium\", \"8.1:firefox\"], warm=False, scenarios=\"full\")`. Or reword 'already covered' to 'step already covered; add the `e2e_scenarios`/`e2e_warm` check'."
+  },
+  {
+   "id": "implementer-4",
+   "lens": "implementer",
+   "location": "Design Notes > Selection ('`a,b` with valid `a` and `b` → seed `a`, `b`, `partial` … This is accepted') vs cell-contract.md > Failed-only rerun ('a name that no longer matches a spec → run the full set') and Boundaries > Ask First",
+   "issue": "In the contract, a failed name that matches no spec makes the run fall back to the full set. For a failed spec named `a,b`, the spec chose a different result: the child runs `a` and `b` as a `partial` run and never drives the failed spec. That is a changed contract rule (fallback replaced by a different selection), and it also breaks SPEC.md CAP-4 success ('a rerun touches … the previously failed scenarios'). Boundaries > Ask First says changing a cell-contract.md rule needs Budi's approval. No question about this was escalated in rounds 1-4: only r1-q1 and r2-q1 were. The deviation could have been avoided on the runner side, because ps-run-layer can see the raw failed names before it joins them.",
+   "implementation_impact": "I would implement and test behaviour that contradicts the authoritative contract, and the spec's 'This is accepted' has no recorded owner. If Budi later holds to the contract, the comma tests and the docs would have to be reversed.",
+   "suggestion": "Either escalate this as a question for Budi, or keep the contract with a runner-side rule: if any name in `pl.failed_set` contains ',' or is not equal to its own `.strip()`, ps-run-layer passes no `--scenarios` and logs the reason on stderr (the same path as the no-record fallback). Replace the '`a,b` → partial' test with that runner fallback test."
+  },
+  {
+   "id": "implementer-5",
+   "lens": "implementer",
+   "location": "Tasks > docs ('Rewrite the whole run-phases.md interim paragraph … and the matching SKILL.md Lapis 4 clause …: keep \"`e2e_warm` ignored until CAP-5, every run cold\" and the CAP-7 clause …')",
+   "issue": "The keep-list is written for both documents, but the CAP-7 clause ('satu boot per versi — browser paralel … biaya 1 (Slot sedaemon, di bawah)') and the consequence sentence ('pass dingin penuh di loop perbaikan …') exist only in run-phases.md (lines 156-161). The SKILL.md Lapis 4 clause (line 47) is only 'sampai CAP-4/5 selalu dingin & skenario penuh, `e2e_warm`/`failed-only` diabaikan'. Read literally, the task would have me copy the CAP-7 clause and the narrowed consequence into SKILL.md, or I have to guess that each instruction applies only where the text already exists.",
+   "implementation_impact": "There is a risk of new duplicated content in SKILL.md (the CAP-7 slot rules repeated from run-phases.md) or of the two documents ending up in different shapes. I have to guess the intended scope of each instruction.",
+   "suggestion": "Split the instruction by document. SKILL.md Lapis 4: replace the clause with 'dingin selalu (`e2e_warm` diabaikan sampai CAP-5); skenario penuh kecuali `e2e_scenarios: failed-only` → tambah `--scenarios-from-failed` (kapan: run-phases.md)'. run-phases.md: the full rewrite, keeping the CAP-7 clause and the narrowed consequence."
+  }
+ ],
+ "duplicates_removed": [],
+ "clusters": []
+}

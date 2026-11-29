@@ -1,0 +1,132 @@
+[
+ {
+  "round": 1,
+  "location": "Code Map / ps-plan-layers",
+  "issue": "adversarial-6: helper latest_full_record bersama plan & runner supaya tak drift (refactor opsional)"
+ },
+ {
+  "round": 1,
+  "location": "Always bullet 3",
+  "issue": "edge-case-9: failed set dibaca sebelum tunggu slot, bisa basi bila job lain menulis sel yang sama"
+ },
+ {
+  "round": 1,
+  "location": "Always bullet 3 / runner flags",
+  "issue": "edge-case-13, implementer-12(a,b): --scenarios-from-failed dengan --tier 1 tak dibatasi; allow_abbrev membuat `--scenarios` sebelum `--` menyalakan flag"
+ },
+ {
+  "round": 1,
+  "location": "Boundaries",
+  "issue": "implementer-7: kalimat kontrak 'dependent yang prasyaratnya gagal tetap jalan' tak diulang di spec (sudah di cell-contract.md yang otoritatif)"
+ },
+ {
+  "round": 1,
+  "location": "Always bullet 4 (frozen)",
+  "issue": "implementer-11: alasan '--scr…' keliru; token yang dijaga sebenarnya `--sc`; aturan --sce sendiri jelas"
+ },
+ {
+  "round": 1,
+  "location": "Always bullet 3 (frozen)",
+  "issue": "implementer-17: alasan fallback runner hanya ke stderr, tak ke progress log versi"
+ },
+ {
+  "round": 1,
+  "location": "modules/bankwire/tests/e2e descriptions",
+  "issue": "implementer-20: deskripsi spec bankwire masih menyebut urutan nama file; opsional diperbarui menyebut requires"
+ },
+ {
+  "round": 2,
+  "location": "Tasks > docs (run-phases.md Istilah E2E)",
+  "issue": "adversarial-7: tak ada penjelasan reason plan `partial` / `scenario_set: partial` (bukti konvergensi saja, selalu disusul run dingin penuh)"
+ },
+ {
+  "round": 2,
+  "location": "Verification",
+  "issue": "adversarial-8: usul kasus live opsional untuk run subset bankwire (perluasan cakupan)"
+ },
+ {
+  "round": 2,
+  "location": "Design Notes > Fallback reporting",
+  "issue": "adversarial-9: baris END select-scenarios tanpa START dan tanpa bentuk `<outcome> <N>s`; usul fase nol-detik yang utuh"
+ },
+ {
+  "round": 3,
+  "location": "Boundaries > Never (aggregate) / SKILL.md Vonis dan output",
+  "issue": "adversarial-2: a partial record can be the aggregate's selected record (e2e_screenshot_dir, e2e_smoke_only on a smoke-only seed); cell already reported unproven, aggregate out of scope"
+ },
+ {
+  "round": 3,
+  "location": "Tasks docs (run-phases interim)",
+  "issue": "adversarial-3: diagnostic for undeclared requires causing repeated partial false failures; guidance beyond the contract"
+ },
+ {
+  "round": 3,
+  "location": "Tasks tests (single-cell rule)",
+  "issue": "adversarial-4: add two-version one-browser case (--cells 8.1:chromium,9.1:chromium) to the more-than-one-cell tests"
+ },
+ {
+  "round": 3,
+  "location": "Design Notes > scenario_set stamping / tests",
+  "issue": "adversarial-8: mention parallel workers receive the selected list; add a parallel partial test"
+ },
+ {
+  "round": 3,
+  "location": "Boundaries > Always bullet 4 (RESERVED_PASSTHROUGH)",
+  "issue": "implementer-9: also reject -- --scenarios-from-failed in passthrough; scope beyond the contract's reserved list"
+ },
+ {
+  "round": 4,
+  "location": "Design Notes > Check universe",
+  "issue": "adversarial-2: UnicodeDecodeError tak ditangkap discover_scenarios hari ini (bug lama); teks spec 'could not be read' sudah mencakupnya, uji tambahan = perluasan"
+ },
+ {
+  "round": 4,
+  "location": "Design Notes > Fallback reporting",
+  "issue": "adversarial-3: pisah alasan 'skipped:' vs 'unknown:' (perluasan/poles)"
+ },
+ {
+  "round": 4,
+  "location": "Boundaries Always bullet 3",
+  "issue": "adversarial-7: nama spec ber-NUL memecah argv runner (kasus ekstrem, perluasan)"
+ },
+ {
+  "round": 4,
+  "location": "Code Map ps-run-layer main",
+  "issue": "adversarial-8: sebut dua daftar flag eksplisit (non-e2e, --merge-only) dan uji layer lain/--merge-only; sudah wajib lewat 'cover every matrix row'"
+ },
+ {
+  "round": 4,
+  "location": "Tasks tests / docs",
+  "issue": "edge-case-2: uji + kalimat docs untuk partial fail sesudah failed-only (seed tetap dari record full terbaru; aturan sudah jelas di Always bullet 3)"
+ },
+ {
+  "round": 4,
+  "location": "Design Notes > Notes",
+  "issue": "edge-case-1, implementer-5: teks alasan cek (1)/(3)/(4) bebas gaya hari ini (bentuk prefix cek (1) sudah dipatok)"
+ },
+ {
+  "round": 4,
+  "location": "Boundaries Always bullet 2 / docs",
+  "issue": "implementer-2: panggilan failed-only yang ber-stempel full = gate-grade; aturan per field sudah jelas, kalimat visual diperluas sambil lalu"
+ },
+ {
+  "round": 4,
+  "location": "AC (a) / E2EChild",
+  "issue": "implementer-3: fake child bisa membaca argv lewat child.cmds[-1] di closure behave; detail harness"
+ },
+ {
+  "round": 4,
+  "location": "Tasks ps-e2e-run.py docstring",
+  "issue": "implementer-7: penempatan --scenarios di docstring (FLAG ANAK vs flag pengguna) dan quickstart"
+ },
+ {
+  "round": 4,
+  "location": "Design Notes > Field values",
+  "issue": "implementer-8: name non-string kini jadi stem juga di dict found (perubahan perilaku kecil, tak disebut eksplisit)"
+ },
+ {
+  "round": 5,
+  "location": "Boundaries > Always bullet 3 / cell-contract.md > Failed-only rerun",
+  "issue": "Failed set diambil dari record full terbaru apa pun state-nya; record full inconclusive/parallel-unconfirmed sesudah fail konklusif bisa membuat failed-only melewatkan skenario yang gagal. Aturan milik kontrak (plan dan runner sepakat); usulan: entri deferred-work + tes yang mengunci perilaku sekarang."
+ }
+]

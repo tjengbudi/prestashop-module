@@ -1,0 +1,62 @@
+[
+  {
+    "location": "Boundaries > Always, bullet 2 ('Every emitted cell whose `scenario_set` is not null gets `partial`...') + Design Notes > `scenario_set` stamping ('boot or install failure, launch error and `not-run` cells included')",
+    "issue": "The two texts contradict each other. A child-emitted `not-run` cell is built by `_not_run_cell` (ps-e2e-run.py:968), which is `dict.fromkeys(_new_cell())`, so its `scenario_set` is null. Under the 'scenario_set is not null' condition it gets no stamp, yet the parenthetical lists `not-run` cells among the stamped cells. The existing test tests/test-ps-e2e-run.py:716 asserts that every `_new_cell` key of a not-run cell, `scenario_set` included, is None, and AC 2 requires existing suites to pass unchanged.",
+    "implementation_impact": "If the developer follows the parenthetical and stamps not-run cells, an existing test breaks and AC 2 fails. If they follow the null condition, they ignore an explicit instruction. The developer has to guess which text wins.",
+    "suggestion": "Drop '`not-run`' from the parenthetical and state that `not-run` cells (from `_not_run_cell`) keep `scenario_set: null`. Only `_new_cell`-derived cells are stamped: boot/install failure, launch error, `sequential-reset`, `parallel-unconfirmed` and driven cells. Add a test that a not-run cell stays null on a partial run."
+  },
+  {
+    "location": "Acceptance Criteria 1 (c) + Tasks > docs ('after a failed-only `partial` pass the plan derives `cold-version` (focus cell not the canary) or `cold-canary` before tier 1')",
+    "issue": "The claim is not always true in ps-plan-layers.py `derive_e2e_step`. Take a focus cell that is the canary while another non-canary cell is still failing, for example 9.1:chromium and 9.1:firefox both failing in the same job, where the tie goes to the canary in `cells` order. After the canary's partial pass, `cold-version` does not apply (focus == canary) and neither does `cold-canary` (`any(failing[c] for c != canary)`). The step falls through to `focus`. `recorded` is false because the newest conclusive record is the partial pass, so the result is a cold full `focus` on the canary. The spec tells the developer to write this sentence into run-phases.md and phrases AC (c) as a universal rule.",
+    "implementation_impact": "The rewritten run-phases.md interim paragraph would document wrong orchestrator behaviour. A test written to the AC's wording with a two-failing fixture would fail against unchanged plan code, and the spec forbids changing plan logic.",
+    "suggestion": "Qualify the sentence and AC (c): after a partial pass the next step is `cold-version` (focus not canary), `cold-canary` (focus is canary and no other cell is failing), or a cold full `focus` (otherwise). In every case `e2e_scenarios: full`, never `done` and never `failed-only`. Pin the AC (c) fixture to 'only the focus cell failing'."
+  },
+  {
+    "location": "Acceptance Criteria 1 (c) vs Tasks & Acceptance > Execution (tests) and AC 2 ('all pass unchanged')",
+    "issue": "AC (c) requires a check in test-ps-plan-layers.py, but the Execution list names only test-ps-e2e-run.py and test-ps-run-layer.py. test-ps-plan-layers.py:733-735 already asserts that a partial pass after a cold fail on a non-canary cell gives `cold-version`. There is no partial-pass test for the canary's `cold-canary` case: line 728 covers only a warm pass. The spec also does not say whether test-ps-plan-layers.py may be edited, given 'pass unchanged'.",
+    "implementation_impact": "The developer cannot tell whether AC (c) is already met by existing tests, needs a new canary/partial case, or must not touch that file. The reviewer cannot tell whether (c) was verified.",
+    "suggestion": "Add test-ps-plan-layers.py to the Execution test list with exactly one new case: canary cold full fail, then canary partial pass, gives `cold-canary` with `e2e_scenarios: full`. Cite line 733 as the existing coverage for the non-canary case. Clarify that 'unchanged' means existing assertions are not modified."
+  },
+  {
+    "location": "Tasks > docs (visual review: 'only appended driven cells whose newest record has `scenario_set: full` are reviewed ... a selection that fell back to `full` is an ordinary cold full run') vs tier-matrix.md > Visual review",
+    "issue": "tier-matrix.md limits review to 'the cold canary run and tier 1; after a loop-back also `cold-version` and `cold-canary`', 'never of warm or failed-only runs'. The spec's rule is broader. It reviews any appended cell whose newest record is `full`, which includes: a cold full `focus` rerun (divergence, empty failed set, the canary fall-through above); `cold-version`/`cold-canary` in the ordinary fix loop, not only after a loop-back; and a `--scenarios-from-failed` run that fell back to the full set, which tier-matrix would call a failed-only run. The spec cites tier-matrix as its authority while changing its scope.",
+    "implementation_impact": "The SKILL.md and run-phases.md text the developer writes will disagree with tier-matrix.md, the stated source. Either the docs or the tier-matrix is wrong afterwards, and visual-review volume in the fix loop differs from the intent.",
+    "suggestion": "Either state explicitly that this spec adopts the SPEC.md Constraint wording ('only cold full-scenario runs', fallback included) and record the tier-matrix difference in deferred-work, or restrict the docs rule to tier-matrix's enumerated steps and say whether a fallback-full failed-only run counts."
+  },
+  {
+    "location": "Design Notes > Selection ('A failed spec `name` containing `,` therefore splits into fragments that match no spec and falls back to the full set (safe; tested)')",
+    "issue": "The claim is not guaranteed. Fragments can match real spec names. With a failed spec named `a,b` and valid specs `a` and `b`, the seed becomes {a, b}. There is no fallback, the failing spec `a,b` is not driven (unless it is a prerequisite), and the record is `partial`. The test the spec asks for covers only the no-match case.",
+    "implementation_impact": "A developer who implements and tests exactly what is written ships a fix loop that can re-run the wrong scenarios, report a partial pass that never touched the failed spec, and so promote to `cold-version`/`cold-canary` on false convergence. The gate stays honest, but iterations are wasted.",
+    "suggestion": "Make the runner fall back (no `--scenarios`, stderr reason) when any failed-set name contains `,`, or when the joined value would not round-trip through the child's split/strip/dedupe. Test the colliding case (`a,b` with `a` and `b` present). Alternatively, rewrite the sentence so it does not promise a fallback."
+  },
+  {
+    "location": "Acceptance Criteria 1 (b) ('`select_scenarios` returns exactly X's prerequisites then X in run order')",
+    "issue": "'Prerequisites then X' is false when X has no `requires` key. The decided rule (r1-q1) keeps Kahn order over declared edges only, so a spec pulled in by the absent-key rule can run after X. The spec's own case: seed `b`, result `[b, c, a]`. AC (b) does not restrict X to a spec with declared `requires`.",
+    "implementation_impact": "A test author may build the AC (b) fixture with an absent-key X and then assert an order that contradicts the decided behaviour, or 'fix' the implementation to satisfy the AC.",
+    "suggestion": "Reword (b) as 'returns X's selection (X plus its transitive declared `requires`) filtered from the full run order', and require X to declare `requires` in the AC fixture."
+  },
+  {
+    "location": "Design Notes > Notes / Cycles (check (3) and check (4) note content and order)",
+    "issue": "Note content and order are under-specified. 'One note per skipped spec' combined with 'check (3) by its first file' does not say how per-member cycle notes are ordered: by the component's first file then member file, or by member file globally. It also does not say whether two disjoint cycles interleave. Check (4) 'names the skipped prerequisite' is singular, but a spec can have several skipped direct prerequisites, and a Kahn leftover outside any cycle may depend only on another leftover. The spec gives no rule for which name(s) appear in those cases.",
+    "implementation_impact": "Tests that assert exact note lists, which the matrix row 'Invalid requires ... each with a note' invites, depend on choices the spec leaves open. Two implementers would produce different `e2e_scenario_notes`.",
+    "suggestion": "Fix the order as: cycle notes sorted by (component's first file, member file). State that a check (4) note names every skipped direct prerequisite in file-name order, and that for a leftover with no skipped direct prerequisite it names its leftover direct prerequisites."
+  },
+  {
+    "location": "Tasks > ps-e2e-run.py (`select_scenarios(authored, seed)`) + Design Notes > Selection (seed parsing)",
+    "issue": "The type of `seed` is not stated: the raw `--scenarios` string, or an already parsed list. The spec also does not say whether seed parsing (split on `,`, strip, drop empties, dedupe, empty = fallback) happens inside `select_scenarios` or in `main`. The tests in the spec call `select_scenarios` directly ('seed `b`', and the comma-name case), so they depend on this choice.",
+    "implementation_impact": "The developer has to guess the signature, and the spec's comma and empty-seed tests may be written against the wrong layer.",
+    "suggestion": "Specify `seed` as the raw string (or `None` when `--scenarios` is absent) and make `select_scenarios` own the parsing and the empty-seed fallback reason, so that every Selection rule can be unit-tested through one function."
+  },
+  {
+    "location": "I/O matrix row 'Invalid requires' ('the plan's `e2e_scenario_notes` shows it') vs Tasks ('cover every matrix row' in test-ps-e2e-run.py and test-ps-run-layer.py)",
+    "issue": "The row's observable is a ps-plan-layers output (`e2e_scenario_notes` via `_e2e_scenario_notes`), but the Tasks place coverage only in the e2e-run and run-layer suites. Neither suite can observe a plan field.",
+    "implementation_impact": "'Cover every matrix row' cannot be met literally for this row. The developer may skip the plan half or add an unlisted plan test.",
+    "suggestion": "State that `discover_scenarios` notes in test-ps-e2e-run.py cover this row, since `_e2e_scenario_notes` is a pure relay. Alternatively, list one test-ps-plan-layers.py case that writes a cyclic spec and asserts that the note appears in `e2e_scenario_notes`."
+  },
+  {
+    "location": "Code Map > docs ('`references/e2e-quickstart.md` -- drop the \"ignore failed-only\" interim, document `requires`, `--scenarios-from-failed` and the visual-review scope')",
+    "issue": "e2e-quickstart.md has no interim sentence to drop: grep finds no 'failed-only', 'CAP-4', 'interim' or 'diabaikan' in it. The spec gives no location for `requires` documentation in the quickstart either, while cell-contract.md > Docs to update asks the quickstart only for `requires`.",
+    "implementation_impact": "The developer searches for a reference that does not exist and has to decide where in the quickstart `requires`, `--scenarios-from-failed` and the visual-review scope belong.",
+    "suggestion": "Split the bullet. For the quickstart: add `requires` (with an example from bankwire `checkout-with-bank.json`) next to the spec-format/TDD section. For SKILL.md and run-phases.md: drop the interim. Say whether the quickstart needs `--scenarios-from-failed` at all, given that its TDD loop is a direct or tier-0 run."
+  }
+]

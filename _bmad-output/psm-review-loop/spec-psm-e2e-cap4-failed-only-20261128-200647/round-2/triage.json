@@ -1,0 +1,7 @@
+{"round": 2, "critical_high": 14, "fixed": 13, "escalated": 1, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [{"id": "20261128-200647.r2-q1", "finding": "Baris I/O frozen 'Smoke only seed' bilang `partial` bila ada spec authored, tapi Always bullet 2 men-stempel `full` bila set yang di-drive = [smoke] + semua spec valid. Jika file authored ada tapi semuanya tak valid, baris dan aturan bertabrakan.", "options": ["Ubah baris: `partial` bila ada minimal satu spec authored valid, else `full`", "Pertahankan baris literal (`partial` selama ada file authored)"], "recommended": "Ubah baris: `partial` bila ada minimal satu spec authored valid, else `full`", "oscillation": false}],
+ "medium_low": [
+  {"location": "Tasks > docs (run-phases.md Istilah E2E)", "issue": "adversarial-7: tak ada penjelasan reason plan `partial` / `scenario_set: partial` (bukti konvergensi saja, selalu disusul run dingin penuh)"},
+  {"location": "Verification", "issue": "adversarial-8: usul kasus live opsional untuk run subset bankwire (perluasan cakupan)"},
+  {"location": "Design Notes > Fallback reporting", "issue": "adversarial-9: baris END select-scenarios tanpa START dan tanpa bentuk `<outcome> <N>s`; usul fase nol-detik yang utuh"}
+ ]}

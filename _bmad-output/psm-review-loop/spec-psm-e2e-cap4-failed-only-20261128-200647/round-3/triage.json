@@ -1,0 +1,10 @@
+{"round": 3, "critical_high": 14, "fixed": 14, "escalated": 0, "dropped": 0, "code_defects": 0,
+ "merged": [["adversarial-6", "implementer-6"]],
+ "questions_for_budi": [],
+ "medium_low": [
+  {"location": "Boundaries > Never (aggregate) / SKILL.md Vonis dan output", "issue": "adversarial-2: a partial record can be the aggregate's selected record (e2e_screenshot_dir, e2e_smoke_only on a smoke-only seed); cell already reported unproven, aggregate out of scope"},
+  {"location": "Tasks docs (run-phases interim)", "issue": "adversarial-3: diagnostic for undeclared requires causing repeated partial false failures; guidance beyond the contract"},
+  {"location": "Tasks tests (single-cell rule)", "issue": "adversarial-4: add two-version one-browser case (--cells 8.1:chromium,9.1:chromium) to the more-than-one-cell tests"},
+  {"location": "Design Notes > scenario_set stamping / tests", "issue": "adversarial-8: mention parallel workers receive the selected list; add a parallel partial test"},
+  {"location": "Boundaries > Always bullet 4 (RESERVED_PASSTHROUGH)", "issue": "implementer-9: also reject -- --scenarios-from-failed in passthrough; scope beyond the contract's reserved list"}
+ ]}

@@ -153,12 +153,21 @@ host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host 
   itu punya kegagalan tercatat.
 - **Run E2E = persis plan.** Jalankan tepat `--cells <e2e_cells_arg> --tier <e2e_tier>` dari plan
   cakupan-run terbaru (`e2e_cells_arg` null → tanpa run); jangan pernah memilih sel atau tier
-  dengan judgment. Interim sampai CAP-4/5: tiap run dingin dan skenario penuh, satu boot per
-  versi — browser paralel bila versi diadmisi biaya n, berurutan dengan reset ke snapshot di
-  antara engine bila biaya 1 (Slot sedaemon, di bawah) — `e2e_warm` dan `e2e_scenarios:
-  failed-only` diabaikan. Akibatnya pass dingin penuh di loop perbaikan sudah membersihkan sel gagal:
-  `cold-version` terlewati dan browser lain versinya dibuktikan ulang di tier 1 — diurut ulang,
-  tak pernah dibuang.
+  dengan judgment. `e2e_warm` diabaikan sampai CAP-5, jadi tiap run dingin; skenario penuh kecuali
+  `e2e_scenarios: failed-only`; satu boot per versi — browser paralel bila versi diadmisi biaya n,
+  berurutan dengan reset ke snapshot di antara engine bila biaya 1 (Slot sedaemon, di bawah).
+  `e2e_scenarios: failed-only` menambah `--scenarios-from-failed` (flag ps-run-layer, jadi selalu
+  sebelum `--`; interaktif saja — headless tak pernah memberinya): ps-run-layer membaca failed set
+  rekaman `scenario_set: full` terbaru sel itu, dan anak men-drive skenario gagal + `requires`-nya
+  + smoke (`scenario_set: partial`, atau `full` bila fallback ke set penuh atau seleksinya = set
+  penuh). Pass dingin `full` di loop perbaikan (tanpa failed-only, atau panggilan failed-only yang
+  tercap `full`) sudah membersihkan sel gagal: `cold-version` terlewati dan browser lain versinya
+  dibuktikan ulang di tier 1 — diurut ulang, tak pernah dibuang. Sesudah pass failed-only
+  `partial`, plan tak pernah menurunkan `done`, `gate` atau `failed-only` untuk sel itu; kecuali
+  langkah `blocked-*` berlaku (`blocked-infra`, `blocked-by-scope`, tetap didahulukan seperti
+  biasa), langkah berikutnya run dingin penuh: `cold-version` (sel fokus bukan canary),
+  `cold-canary` (sel fokus = canary, tak ada sel lain yang gagal), atau `focus` dingin penuh di
+  canary (sel lain masih gagal).
 - **V bersih** = `per_version[V].clean` dari plan loop V, kecuali (state sesi-mu): (a) **tanpa
   Docker** — run Lapis 2/5 V yang melaporkan `skipped` dihitung sudah, dan V bersih bila file
   Lapis 1 per-versi V tak punya temuan ber-severity `error` (plan tetap `clean: false` di sana,
@@ -173,7 +182,8 @@ host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host 
   sebab infra di bawah. Loop tuan rumah berhenti menunggu `gate`/`done`; Fase 2 tetap menjalankan
   lapis lainnya.
 - **Hasil run** dibaca dari plan cakupan-run berikutnya, **tak pernah** dari histori (satu
-  pengecualian: Tinjauan visual, di bawah, membaca `screenshots` baris terbarunya). Per exit
+  pengecualian: Tinjauan visual, di bawah, membaca `screenshots`, `boot` dan `scenario_set` baris
+  terbarunya). Per exit
   `ps-run-layer.py --layer e2e`:
   - 0, 1 atau 3 dengan baris output → baca lewat plan berikutnya (juga anak yang dihentikan:
     selnya tak mendapat rekaman dan mempertahankan rekaman lamanya);
@@ -234,11 +244,14 @@ host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host 
   satu sel terkonfigurasinya punya rekaman terbaru `parallel-unconfirmed` (juga histori tak
   terbaca atau berekor rusak) selalu biaya 1 sekuensial, berapa pun slot bebas.
 - **Tinjauan visual** (interaktif saja): hanya run dingin
-  skenario penuh — interim itu semua run, termasuk `focus`. Tiap run interaktif ber-`--
-  --screenshot-dir <psm_reports_dir>/e2e-shots`; untuk tiap sel di `appended` yang di-drive
-  (`pass`/`fail`), tinjau file di `screenshots` baris **terbaru** histori selnya
+  skenario penuh, `focus` termasuk. Tiap run interaktif ber-`--
+  --screenshot-dir <psm_reports_dir>/e2e-shots` (juga panggilan `--scenarios-from-failed`); untuk
+  tiap sel di `appended` yang di-drive (`pass`/`fail`) dan yang baris **terbaru** histori selnya
   `<psm_reports_dir>/<module>-e2e-<ver>-<browser>.jsonl` (pola path dari `ps-run-layer.py
-  --help`) — satu-satunya baca histori yang sah. Run dir berstempel ada di baris stderr
+  --help`) ber-`boot: cold` dan `scenario_set: full`, tinjau file di `screenshots` baris itu —
+  satu-satunya baca histori yang sah (`screenshots`, `boot` dan `scenario_set` baris terbaru).
+  Sel `partial` tak pernah ditinjau; panggilan `--scenarios-from-failed` yang tercap `full`
+  (fallback, atau seleksi = set penuh) adalah run dingin penuh biasa dan ditinjau. Run dir berstempel ada di baris stderr
   `screenshots:`; di bawahnya `<ver>/`, mode paralel `<ver>/<engine>/` atau, sesudah pass
   konfirmasi, `<ver>/<engine>-seq/`. Cacat
   yang kamu yakini memblok → read-merge ke `<psm_reports_dir>/<module>-visual-pending.json`
@@ -274,10 +287,12 @@ uv run scripts/ps-plan-layers.py <module-path> --reports-dir <psm_reports_dir> \
    ```bash
    uv run scripts/ps-run-layer.py --layer e2e --module <module-path> \
      --reports-dir <psm_reports_dir> --cells <e2e_cells_arg> --tier <e2e_tier> \
-     --session <t> --config <cfg> -- --screenshot-dir <psm_reports_dir>/e2e-shots
+     --session <t> --config <cfg> [--scenarios-from-failed] \
+     -- --screenshot-dir <psm_reports_dir>/e2e-shots
    ```
 
-   (`-- --screenshot-dir …` interaktif saja.) Plan cakupan-run sesudahnya: sel fokus gagal
+   (`-- --screenshot-dir …` interaktif saja. `--scenarios-from-failed` hanya bila `e2e_scenarios`
+   plan = `failed-only`, interaktif saja; flag ps-run-layer, jadi selalu sebelum `--`.) Plan cakupan-run sesudahnya: sel fokus gagal
    (`e2e_focus_recorded_failure` true) → patch (atau stop konvergensi), ulangi dari plan V;
    langkah tier 0 lain → iterasi berikutnya.
 

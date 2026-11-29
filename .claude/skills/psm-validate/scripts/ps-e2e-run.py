@@ -83,6 +83,7 @@ BROWSER PARALEL (CAP-7, cell-contract.md > Parallel browsers):
 
 Format spec skenario authored (`<module>/tests/e2e/*.json`):
   {"name": "configure-save",
+   "requires": ["bo-activate-country"],
    "steps": [
      {"action": "goto", "area": "bo", "path": "/index.php?controller=AdminModules"},
      {"action": "expect_no_fatal"},
@@ -101,6 +102,23 @@ Area default `fo`. {browser} = engine aktif — pakai untuk nama data unik per-b
 Hanya di pass konfirmasi sesudah run paralel (`rerun-seq`, fallback login BO) {browser} =
 `<engine>-seq`, supaya data pass itu tak bertabrakan dgn pass pertama.
 
+PRASYARAT `requires` & URUTAN JALAN (CAP-4, cell-contract.md > Scenario prerequisites):
+  - `requires` (opsional) = list nama skenario (nama efektif: `name` string tak kosong, else stem
+    file) yang menyiapkan state yang dibutuhkan spec ini. `psm-universal-smoke` di dalamnya = no-op.
+  - Urutan jalan: smoke universal dulu, lalu Kahn atas `requires` yang selalu mengambil spec siap
+    dgn nama file terkecil (tanpa `requires` di mana pun = urutan nama file seperti dulu).
+  - Dilewati dgn catatan `<file>: <alasan> — dilewati`: nama efektif ganda atau =
+    `psm-universal-smoke`; `requires` bukan list string / menyebut spec tak ada / dirinya sendiri;
+    anggota siklus; prasyaratnya dilewati (transitif).
+
+SELEKSI `--scenarios <nama,...>` (diset ps-run-layer `--scenarios-from-failed`, CAP-4):
+  - seed = nama yang gagal; di-drive seed + `requires` transitifnya + smoke, dalam urutan jalan
+    di atas. Seed TANPA kunci `requires` juga menarik tiap spec sah yang nama filenya lebih kecil
+    (beserta prasyaratnya); `"requires": []` tak menarik apa pun.
+  - Sel dicap `scenario_set: partial`, atau `full` bila himpunan yang di-drive = set penuh.
+  - Seed kosong / nama selain smoke yang tak cocok spec sah = set penuh (`full`), satu baris log
+    kemajuan `END select-scenarios fallback-full: <alasan>` + stderr; tak pernah ke field rekaman.
+
 Prasyarat browser (sekali, host): `uv run --with playwright playwright install chromium firefox`
 — lewat playwright yang sama dgn yang diprovisi header PEP723 skrip ini, supaya build browser
 yang di-install cocok dgn yang di-drive.
@@ -108,6 +126,7 @@ yang di-install cocok dgn yang di-drive.
 import argparse
 import contextlib
 import fcntl
+import heapq
 import importlib.util
 import json
 import os
@@ -416,6 +435,71 @@ def deleted_specs(module_dir):
     return sorted(gone)
 
 
+SMOKE_NAME = "psm-universal-smoke"  # nama smoke built-in: dicadangkan, selalu jalan pertama
+
+
+def _effective_name(f, data):
+    """Nama efektif spec: `name` bila isi file objek JSON ber-`name` string tak kosong, else stem
+    file (juga untuk file yang gagal dibaca/di-parse atau isinya bukan objek JSON)."""
+    if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"]:
+        return data["name"]
+    return f.stem
+
+
+def _clean_requires(raw):
+    """`requires` yang sudah dicek list string -> daftar bersih (urutan deklarasi): entri
+    `psm-universal-smoke` dibuang (no-op, smoke selalu jalan), duplikat diringkas (yang pertama)."""
+    out = []
+    for r in raw:
+        if r != SMOKE_NAME and r not in out:
+            out.append(r)
+    return out
+
+
+def _tarjan(nodes, edges):
+    """Komponen terhubung kuat (Tarjan, iteratif) atas `nodes` dgn `edges[n]` = daftar tetangga
+    (sudah dibatasi ke `nodes`). Return list komponen (list node)."""
+    index, low, on_stack, stack, comps = {}, {}, set(), [], []
+    counter = [0]
+    for root in nodes:
+        if root in index:
+            continue
+        work = [(root, iter(edges[root]))]
+        index[root] = low[root] = counter[0]
+        counter[0] += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, it = work[-1]
+            advanced = False
+            for nxt in it:
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter[0]
+                    counter[0] += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(edges[nxt])))
+                    advanced = True
+                    break
+                if nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[node])
+            if low[node] == index[node]:
+                comp = []
+                while True:
+                    w = stack.pop()
+                    on_stack.discard(w)
+                    comp.append(w)
+                    if w == node:
+                        break
+                comps.append(comp)
+    return comps
+
+
 def discover_scenarios(module_dir):
     """Muat spec authored dari <module>/tests/e2e/*.json. Return (scenarios, notes).
 
@@ -423,24 +507,43 @@ def discover_scenarios(module_dir):
     dengan catatan — tak crash, tak diam-diam hilang. Validasi aksi di sini supaya
     typo (mis. 'expect_visable') tak pernah terbaca hijau. Spec yang DIHAPUS tapi masih
     tercatat git juga dicatat: kalau tidak, menghapus uji yang merah menaikkan `ready`.
+
+    Prasyarat `requires` (cell-contract.md > Scenario prerequisites, CAP-4) — pemilik tunggal
+    keabsahan spec, jadi pra-pass ps-plan-layers memancarkan catatannya sebelum boot. Sesudah
+    cek per-file, berurutan (tiap spec yang dilewati dapat SATU catatan, dari cek pertama yang
+    melewatinya): (1) nama efektif dipakai > 1 spec, atau = `psm-universal-smoke` -> semua file
+    bernama itu dilewati, satu catatan per nama; (2) `requires` bukan list string, menyebut spec
+    yang tak ada, atau dirinya sendiri; (3) anggota siklus (Tarjan atas sisa Kahn); (4) prasyarat
+    langsungnya dilewati (transitif). Entri `psm-universal-smoke` di `requires` = no-op.
+
+    Return spec sah dalam URUTAN JALAN: Kahn atas `requires`, selalu mengambil spec siap dgn nama
+    file terkecil (basename penuh, urutan `str`). Tiap dict membawa `requires`: None bila kunci
+    absen, else daftar bersih (tanpa smoke, tanpa duplikat).
     """
-    found, notes = [], []
+    notes = []
     for name in deleted_specs(module_dir):
         notes.append(f"{name}: spec dihapus dari working tree tapi masih tercatat git — "
                      "pulihkan (git checkout) atau commit penghapusannya sbg keputusan sadar")
     e2e_dir = Path(module_dir) / "tests" / "e2e"
     if not e2e_dir.is_dir():
-        return found, notes
+        return [], notes
+    # Catatan per-file dalam urutan file: (file, teks). Teks None = catatan "tanpa expect_*"
+    # yang tertunda — dipertahankan hanya bila spec itu lolos cek (1)-(4).
+    per_file, noexpect = [], {}
+    dropped_names = set()    # nama efektif file yang GUGUR cek per-file atau cek (1)
+    cands = []               # spec yang lolos cek per-file, urut nama file
     for f in sorted(e2e_dir.glob("*.json")):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
-            notes.append(f"{f.name}: gagal parse ({str(e)[:80]}) — dilewati")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            per_file.append((f.name, f"{f.name}: gagal parse ({str(e)[:80]}) — dilewati"))
+            dropped_names.add(f.stem)
             continue
         steps = data.get("steps") if isinstance(data, dict) else None
         if not isinstance(steps, list) or not steps:
-            notes.append(f"{f.name}: tak ada 'steps' list — dilewati "
-                         '(bentuk: {"name": "...", "steps": [{"action": "goto", ...}]})')
+            per_file.append((f.name, f"{f.name}: tak ada 'steps' list — dilewati "
+                             '(bentuk: {"name": "...", "steps": [{"action": "goto", ...}]})'))
+            dropped_names.add(_effective_name(f, data))
             continue
         # Catatan menyebut kosakata yang SAH, bukan cuma yang salah: spec adalah satu-satunya
         # input yang ditulis tangan manusia, dan tanpa daftar ini penulisnya harus menebak
@@ -449,8 +552,9 @@ def discover_scenarios(module_dir):
                           for s in steps
                           if not isinstance(s, dict) or s.get("action") not in SUPPORTED_ACTIONS})
         if unknown:
-            notes.append(f"{f.name}: aksi tak dikenal ({', '.join(unknown)}) — dilewati; "
-                         f"sah: {', '.join(SUPPORTED_ACTIONS)}")
+            per_file.append((f.name, f"{f.name}: aksi tak dikenal ({', '.join(unknown)}) — "
+                             f"dilewati; sah: {', '.join(SUPPORTED_ACTIONS)}"))
+            dropped_names.add(_effective_name(f, data))
             continue
         # Spec tanpa satu pun aksi expect_* tak menegakkan apa pun — ia tetap DIJALANKAN
         # (sebuah `goto` yang kena HTTP 500 tetap temuan yang memblok), tapi tak dihitung
@@ -458,11 +562,161 @@ def discover_scenarios(module_dir):
         # "spec mana yang sah", supaya pra-pass ps-plan-layers ikut memancarkannya SEBELUM
         # container boot — dulu penulisnya baru tahu sesudah N versi x M browser terbakar.
         if not any(isinstance(s, dict) and s.get("action") in ASSERT_ACTIONS for s in steps):
-            notes.append(f"{f.name}: tak ada aksi expect_* — skenario ini tak menegakkan apa pun, "
-                         f"jadi tak dihitung sebagai cakupan uji perilaku (tetap dijalankan); "
-                         f"assertion yang sah: {', '.join(ASSERT_ACTIONS)}")
-        found.append({"name": data.get("name") or f.stem, "source": f.name, "steps": steps})
+            per_file.append((f.name, None))
+            noexpect[f.name] = (f"{f.name}: tak ada aksi expect_* — skenario ini tak menegakkan "
+                                f"apa pun, jadi tak dihitung sebagai cakupan uji perilaku (tetap "
+                                f"dijalankan); assertion yang sah: {', '.join(ASSERT_ACTIONS)}")
+        cands.append({"name": _effective_name(f, data), "source": f.name, "steps": steps,
+                      "_data": data})
+
+    # (1) nama efektif ganda / nama smoke yang dicadangkan.
+    by_name = {}
+    for c in cands:
+        by_name.setdefault(c["name"], []).append(c)
+    notes1, surv = [], {}
+    for name, group in by_name.items():
+        if len(group) > 1 or name == SMOKE_NAME:
+            files = ", ".join(c["source"] for c in group)
+            why = (f"nama {name!r} dicadangkan untuk smoke universal" if name == SMOKE_NAME
+                   else f"nama {name!r} dipakai lebih dari satu spec")
+            notes1.append((group[0]["source"], f"{files}: {why} — dilewati"))
+            dropped_names.add(name)
+        else:
+            surv[name] = group[0]
+    survivors = sorted(surv.values(), key=lambda c: c["source"])
+
+    # Bersihkan & resolusikan `requires` SEKALI, sebelum cek (2)-(4).
+    skipped = {}             # nama -> cek yang melewatinya (2/3/4)
+    notes2, notes3, notes4 = [], [], []
+    for c in survivors:
+        data = c.pop("_data")
+        c["requires"] = None
+        c["_edges"], c["_dropped_req"] = [], []
+        if "requires" not in data:
+            continue
+        raw = data["requires"]
+        if not isinstance(raw, list) or not all(isinstance(r, str) for r in raw):
+            notes2.append((c["source"], f"{c['source']}: requires bukan list string — dilewati"))
+            skipped[c["name"]] = 2
+            continue
+        c["requires"] = _clean_requires(raw)
+        bad = []
+        for r in c["requires"]:
+            if r == c["name"] or (r not in surv and r not in dropped_names):
+                bad.append(r)   # dirinya sendiri / tak ada (termasuk "")
+            elif r in surv:
+                c["_edges"].append(r)
+            else:
+                c["_dropped_req"].append(r)  # hanya cocok file yang gugur -> cek (4)
+        if bad:
+            notes2.append((c["source"], f"{c['source']}: requires menyebut spec yang tak ada atau "
+                           f"dirinya sendiri ({', '.join(repr(r) for r in bad)}) — dilewati"))
+            skipped[c["name"]] = 2
+
+    # Kahn (pemutus seri: nama file terkecil) atas spec yang lolos (1)-(2), edge antar-mereka saja.
+    live = {c["name"]: c for c in survivors if c["name"] not in skipped}
+    deps = {n: [r for r in c["_edges"] if r in live] for n, c in live.items()}
+    indeg = {n: len(d) for n, d in deps.items()}
+    dependents = {n: [] for n in live}
+    for n, d in deps.items():
+        for r in d:
+            dependents[r].append(n)
+    heap = [(live[n]["source"], n) for n, k in indeg.items() if k == 0]
+    heapq.heapify(heap)
+    order = []
+    while heap:
+        _src, n = heapq.heappop(heap)
+        order.append(n)
+        for m in dependents[n]:
+            indeg[m] -= 1
+            if indeg[m] == 0:
+                heapq.heappush(heap, (live[m]["source"], m))
+    # (3) sisa Kahn: anggota komponen kuat >= 2 spec = siklus; sisanya bergantung pada siklus (4).
+    left = sorted((n for n in live if indeg[n] > 0), key=lambda n: live[n]["source"])
+    leftset = set(left)
+    for comp in _tarjan(left, {n: [r for r in deps[n] if r in leftset] for n in left}):
+        if len(comp) < 2:
+            continue
+        files = ", ".join(sorted(live[n]["source"] for n in comp))
+        for n in comp:
+            skipped[n] = 3
+            notes3.append((live[n]["source"],
+                           f"{live[n]['source']}: bagian dari siklus requires ({files}) — dilewati"))
+    # (4) prasyarat langsung dilewati (cek mana pun, termasuk entri yang hanya cocok file gugur),
+    # transitif sampai titik tetap.
+    changed = True
+    while changed:
+        changed = False
+        for n, c in live.items():
+            if n in skipped:
+                continue
+            if c["_dropped_req"] or any(r in skipped for r in c["_edges"]):
+                skipped[n] = 4
+                changed = True
+    for c in survivors:
+        if skipped.get(c["name"]) != 4:
+            continue
+        gone = [r for r in c["requires"] if r in c["_dropped_req"] or r in skipped]
+        notes4.append((c["source"], f"{c['source']}: prasyarat dilewati ({', '.join(gone)}) — "
+                       "dilewati"))
+
+    kept = {c["source"] for c in survivors if c["name"] not in skipped}
+    for src, text in per_file:
+        if text is not None:
+            notes.append(text)
+        elif src in kept:
+            notes.append(noexpect[src])
+    for group in (notes1, notes2, notes3, notes4):
+        notes.extend(text for _src, text in sorted(group, key=lambda x: x[0]))
+    found = []
+    for n in order:
+        if n in skipped:
+            continue
+        c = live[n]
+        found.append({"name": c["name"], "source": c["source"], "steps": c["steps"],
+                      "requires": c["requires"]})
     return found, notes
+
+
+def select_scenarios(authored, seed):
+    """Pilih skenario untuk `--scenarios <seed>` (cell-contract.md > Failed-only rerun, CAP-4).
+
+    `authored` = keluaran discover_scenarios (sudah urut jalan); `seed` = nilai mentah flag.
+    Return (spec terpilih dalam urutan jalan, None), atau (authored, "<alasan>") saat fallback ke
+    set penuh. Seed dipecah di `,`, tiap fragmen di-strip, fragmen kosong dibuang, duplikat
+    diringkas; tak bersisa = `empty seed`. Fragmen `psm-universal-smoke` cocok dgn smoke yang
+    selalu didahulukan `main` (tak pernah tak-cocok); fragmen lain harus nama efektif spec sah,
+    else `unknown: <repr>, ...`. Terpilih = seed + `requires` transitifnya; seed TANPA kunci
+    `requires` juga menarik setiap spec sah yang nama filenya lebih kecil (aturan itu hanya
+    untuk seed: prasyarat yang tertarik hanya menyumbang `requires` deklarasinya). Urutan tak
+    pernah diubah — hasil = `authored` yang disaring. Smoke tak ada di daftar.
+    """
+    frags = []
+    for part in seed.split(","):
+        part = part.strip()
+        if part and part not in frags:
+            frags.append(part)
+    if not frags:
+        return authored, "empty seed"
+    by_name = {s["name"]: s for s in authored}
+    unknown = [f for f in frags if f != SMOKE_NAME and f not in by_name]
+    if unknown:
+        return authored, "unknown: " + ", ".join(repr(f) for f in unknown)
+    want, stack = set(), []
+    for f in frags:
+        if f == SMOKE_NAME:
+            continue
+        s = by_name[f]
+        stack.append(f)
+        if s["requires"] is None:
+            stack.extend(o["name"] for o in authored if o["source"] < s["source"])
+    while stack:
+        n = stack.pop()
+        if n in want:
+            continue
+        want.add(n)
+        stack.extend(by_name[n]["requires"] or [])
+    return [s for s in authored if s["name"] in want], None
 
 
 def _needs_bo(scenarios):
@@ -1791,7 +2045,7 @@ def _rollup(res):
 
 
 def run_one_version(module_dir, mod_name, full_ver, tag, browsers, scenarios, *,
-                    scenario_notes=(), **kwargs):
+                    scenario_notes=(), scenario_set="full", **kwargs):
     """Satu boot versi + durasi fasenya (cell-contract.md > Phase timings).
 
     Satu sink durasi per panggilan: diaktifkan di sini, lalu `boot_wall_clock` diukur dari
@@ -1800,6 +2054,11 @@ def run_one_version(module_dir, mod_name, full_ver, tag, browsers, scenarios, *,
     `lock-wait:`, `barrier-wait:`, `rerun-seq:` + engine, `#n`) masuk ke `phase_durations` sel
     engine itu, sisanya ke `boot_phases` (`{}` bila tak ada fase yang jalan). `scenario_notes`
     (catatan spec level-run) disalin ke tiap versi.
+
+    `scenario_set` (`full`|`partial`, dihitung `main` dari himpunan yang DIPILIH untuk run ini,
+    sama untuk tiap versi — CAP-4) dicap di tiap sel yang `scenario_set`-nya tak null: semua sel
+    dari `_new_cell` (di-drive, boot/install gagal, launch error, crash, sequential-reset,
+    parallel-unconfirmed). Sel `not-run` tetap null, jadi tak pernah jadi "rekaman full terbaru".
     """
     t0 = time.monotonic()
     sink = fl.timing_activate()
@@ -1813,6 +2072,9 @@ def run_one_version(module_dir, mod_name, full_ver, tag, browsers, scenarios, *,
     res["boot_phases"] = timing["boot_phases"]
     res["boot_wall_clock"] = round(wall, 3)
     res["scenario_notes"] = list(scenario_notes)
+    for cell in res["cells"].values():
+        if cell.get("scenario_set") is not None:
+            cell["scenario_set"] = scenario_set
     for engine, cell in res["cells"].items():
         if cell.get("state") == "not-run":
             continue  # engine tak pernah dimulai: phase_durations tetap null
@@ -2114,6 +2376,11 @@ def main():
                     help="Diset ps-run-layer (admisi cost 1): drive engine berurutan, reset ke "
                          "snapshot sebelum tiap engine berikutnya; sesudah engine `fail`, engine "
                          "sisanya tak dimulai (sel not-run)")
+    ap.add_argument("--scenarios", default=None,
+                    help="Diset ps-run-layer (--scenarios-from-failed): seed nama skenario dipisah "
+                         "koma — di-drive seed + `requires` transitifnya + smoke universal "
+                         "(scenario_set partial, atau full bila sama dgn set penuh). Seed kosong / "
+                         "nama tak dikenal = set penuh + satu baris log kemajuan select-scenarios")
     fl.add_progress_args(ap)
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
@@ -2171,14 +2438,25 @@ def main():
         # Sekali saja; tak pernah ke browser_notes/errors (bukan celah cakupan).
         print(sequential_notice(usable), file=sys.stderr)
     authored, notes = discover_scenarios(module_dir)
-    scenarios = [universal_smoke()] + authored
+    # --scenarios (CAP-4): seed -> seleksi; fallback (seed kosong / nama tak dikenal) = set penuh,
+    # alasannya SEKALI ke log kemajuan & stderr — tak pernah ke scenario_notes atau field rekaman
+    # lain (scenario_notes tak kosong membuat pass fallback penuh tak lagi passing).
+    driven, scenario_set = authored, "full"
+    if args.scenarios is not None:
+        driven, why = select_scenarios(authored, args.scenarios)
+        if why is not None:
+            fl.progress("END", "select-scenarios", f"fallback-full: {why}")
+            print(f"select-scenarios: fallback-full: {why}", file=sys.stderr)
+        elif len(driven) != len(authored):
+            scenario_set = "partial"  # seleksi = subset authored (urutan & isi dari authored)
+    scenarios = [universal_smoke()] + driven
 
     tag_map = fl.parse_tag_map(args.tag_map, args.extra_tag_map)
     shot_dir = run_shot_dir(args.screenshot_dir)
     result = {"module": mod_name, "e2e_available": True, "status": "ran",
               "orchestrator": args.orchestrator, "browsers": requested, "browsers_available": usable,
               "headed": args.headed, "screenshot_dir": shot_dir,
-              "scenario_sources": ["builtin:psm-universal-smoke"] + [s["source"] for s in authored],
+              "scenario_sources": ["builtin:psm-universal-smoke"] + [s["source"] for s in driven],
               "scenario_notes": notes, "versions": {}}
     overall_pass = True
     for full_ver in [v.strip() for v in args.versions.split(",")]:
@@ -2194,7 +2472,7 @@ def main():
                             startup_timeout=args.startup_timeout, op_timeout=args.timeout,
                             nav_timeout=args.nav_timeout * 1000, allow_pull=args.allow_image_pull,
                             headed=args.headed, screenshot_dir=shot_dir, scenario_notes=notes,
-                            slot_cost=slot_cost, sequential_browsers=args.sequential_browsers)
+                            scenario_set=scenario_set, slot_cost=slot_cost, sequential_browsers=args.sequential_browsers)
         result["versions"][full_ver] = r
         overall_pass = overall_pass and r["pass"]
     result["pass"] = overall_pass  # field lama run langsung; exit code memakai State per sel

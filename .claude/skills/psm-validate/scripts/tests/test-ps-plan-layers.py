@@ -734,6 +734,24 @@ def test_tier_derivation():
     d = _derive(_add({}, FAIL("8.1:firefox"), PASS("8.1:firefox", scenario_set="partial")))
     ok &= check("promote: partial pass juga mempromosikan (cold-version)",
                 d["e2e_step"] == "cold-version")
+    # CAP-4 AC (c): sesudah pass failed-only `partial`, langkah berikut = run DINGIN PENUH —
+    # tak pernah done/gate/failed-only.
+    ok &= check("CAP-4 AC (c): partial pass non-canary -> cold-version, e2e_scenarios full, warm false",
+                _is(d, "cold-version", ["8.1:chromium", "8.1:firefox"], scenarios="full",
+                    warm=False))
+    d = _derive(_add({}, FAIL(CANARY), PASS(CANARY, scenario_set="partial")))
+    ok &= check("CAP-4 AC (c): canary cold full fail -> canary partial pass = cold-canary, full",
+                _is(d, "cold-canary", [CANARY], scenarios="full", warm=False))
+    H = _add({}, FAIL(CANARY, job="r1"), FAIL("9.1:firefox", job="r1"))
+    ok &= check("CAP-4 AC (c): canary + 9.1:firefox gagal dlm satu run -> focus cell = canary",
+                _derive(H)["e2e_focus_cell"] == CANARY)
+    _add(H, PASS(CANARY, scenario_set="partial"))
+    d = _derive(H)
+    ok &= check("CAP-4 AC (c): lalu canary partial pass (sel lain masih gagal) -> focus dingin "
+                "penuh di canary (warm false, recorded false)",
+                _is(d, "focus", [CANARY], focus_cell=CANARY, scenarios="full", warm=False,
+                    focus_recorded_failure=False)
+                and d["e2e_step"] not in ("done", "gate"))
 
     # Diverge (bacaan Budi)
     d = _derive(_add({}, FAIL(CANARY), WPASS(CANARY), FAIL(CANARY)))
@@ -1313,6 +1331,18 @@ def main():
         ok &= check("CLI pra-pass menandai spec tanpa expect_* SEBELUM container boot",
                     any("hampa.json" in n and "tak menegakkan apa pun" in n
                         for n in (plan2.get("e2e_scenario_notes") or [])))
+        # CAP-4: siklus `requires` dua spec ketahuan di pra-pass (pemilik tunggal:
+        # discover_scenarios), sebelum boot.
+        for a, b in (("cyc-a", "cyc-b"), ("cyc-b", "cyc-a")):
+            (e2e_dir / f"{a}.json").write_text(json.dumps(
+                {"name": a, "requires": [b],
+                 "steps": [{"action": "goto", "area": "fo", "path": "/"},
+                           {"action": "expect_no_fatal"}]}))
+        plan3 = _plan_cli()
+        cyc = [n for n in (plan3.get("e2e_scenario_notes") or []) if "siklus requires" in n]
+        ok &= check("CLI pra-pass: siklus requires dua spec -> catatan keduanya di e2e_scenario_notes",
+                    cyc == ["cyc-a.json: bagian dari siklus requires (cyc-a.json, cyc-b.json) — dilewati",
+                            "cyc-b.json: bagian dari siklus requires (cyc-a.json, cyc-b.json) — dilewati"])
 
     # --- enhancement-1 (analyze ronde-5): vonis Lapis 2/4 juga punya DUA input — module DAN
     # image core-nya. Keduanya SUDAH mencatat tag yang memproduksinya; gerbang kesegaran tak
