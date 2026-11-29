@@ -1,0 +1,116 @@
+[
+  {
+    "location": "Tasks > ps-e2e-run.py (l.131: 'The only builder change is a copy_module flag on RESET_FILES_SH'); Boundaries > Iteration (l.50); Tasks > Tests 'Existing assertions stay unmodified' (l.142)",
+    "issue": "RESET_FILES_SH is not a builder. It is a module-level string constant (ps-e2e-run.py l.1680-1686), used as `lambda: RESET_FILES_SH` in reset_routine (l.1797), and existing tests read it as a string (test-ps-e2e-run.py l.1235, l.1269, l.1279). A constant cannot take a flag. Turning it into a function breaks those unmodified assertions, and the spec gives no other way to drop the trailing `cp -r`.",
+    "implementation_impact": "The implementer has to invent the shape: a new function, a second constant, or string surgery on the constant. Each choice touches the 'CAP-7 byte-identical' and 'existing assertions unmodified' promises differently.",
+    "suggestion": "State: add `reset_files_sh(copy_module=True)` and keep `RESET_FILES_SH = reset_files_sh()` byte-identical for CAP-7 and the existing tests. The iteration calls `reset_files_sh(copy_module=False)`. Same sentinel `PSM_RESET_FILES_OK`."
+  },
+  {
+    "location": "Boundaries > Keeper (l.43-44) vs Design Notes > Lease and idle clock (l.179)",
+    "issue": "l.43 sends every exit after session.json through one finally. That finally deletes the dir, then tears down, and decides 'session.json exists' from disk at exit. It writes -o only when session.json is absent. l.179 says that on TTL expiry the keeper 'deletes its session directory and tears down while holding the lease'. If the TTL branch deletes the directory itself and then reaches the finally, the disk check finds no session.json. The finally then takes the pre-session path: it writes `-o` (a stray result.json nobody deletes) and may skip the post-session handling.",
+    "implementation_impact": "Read literally, the TTL path and the 'read from disk at exit' rule contradict each other. The implementer must guess whether the TTL branch only breaks out of the idle hold, or whether the disk check happens before any deletion.",
+    "suggestion": "Say the TTL branch only leaves the idle hold, keeping the lease fd open. The single finally then reads session.json from disk once, at its start, before deleting anything. If it exists: delete the dir, tear down (release the lease after), and never write -o. Otherwise: tear down and write -o."
+  },
+  {
+    "location": "Boundaries > Shared state (l.63); Design Notes > Warm directory, trust (l.178); Matrix > Untrusted warm dir (l.87)",
+    "issue": "The trust rule says that before use, `os.lstat(WARM_DIR)` must show a real directory with our uid and mode&0o077==0, else Untrusted. The spec never says who creates WARM_DIR or when: the lookup, Teardown's scan, the keeper-kind spawn, or list_jobs. Read literally, a WARM_DIR that does not exist yet (every fresh machine or tmp) fails the lstat, so warm never starts. 'makedirs, then chmod' also runs chmod before the lstat check. os.chmod follows symlinks, so a WARM_DIR planted as a symlink to a directory the user owns would chmod that target to 0700.",
+    "implementation_impact": "There are two opposite readings: absent means untrusted (warm never works), or absent means create and continue. It is also unclear whether a cold run's Teardown should create the directory. The symlink-chmod order matters for safety.",
+    "suggestion": "Define it: lookup and Teardown treat ENOENT as 'no keeper' and create nothing. Only the keeper-kind spawn (under slots.lock) creates WARM_DIR, with os.mkdir(0o700) and no chmod of an existing path. Every path runs the lstat check (not a symlink, uid, mode) before any chmod or use. chmod runs only on a directory this call just created."
+  },
+  {
+    "location": "Matrix > Untrusted warm dir (l.87) vs Design Notes > Warm directory (l.178) and Runner chain > kinds (l.181-183)",
+    "issue": "Design Notes says an untrusted WARM_DIR means 'lookup and Teardown's scan then see no keeper'. The Runner chain turns 'no live keeper' into kind `keeper`, which is admitted and spawned. The matrix row says the opposite: no keeper started, cold-boot fallback. The spec also does not say which wait phase this fallback uses. It is decided at the first lookup, inside the first `wait-slots`, before any admission. The `cold` kind is defined as a re-queue that opens `wait-slots#2` and reruns cleanup_orphans.",
+    "implementation_impact": "Following Design Notes literally spawns a keeper into an untrusted directory. Following the row needs a fourth lookup outcome that the chain never defines. Tests cannot know whether to expect `wait-slots#2` in phase_durations.",
+    "suggestion": "Make the lookup return 'untrusted' as its own outcome that maps straight to kind `cold`. State that this cold cell keeps the first `wait-slots` (no `#2`, no second cleanup_orphans) because no fallback happened after admission. Alternatively, state explicitly that it does open `wait-slots#2`."
+  },
+  {
+    "location": "Design Notes > Runner chain, 'Executor errors' (l.185) and keeper kind claim (l.181); _SlotRun.own_claims / claim_of (ps-run-layer.py l.1056, l.1077, l.1281-1289)",
+    "issue": "An executor exception during the spawning run's keeper-wait returns `fallback`, 'stops no keeper and writes no record'. Three things are left open. (a) keeper-wait is still open, and its outcome list (ok, keeper-start, keeper-stopped, keeper-gone, input-error, stopped) has no value for this case. Until the task closes it under the keeper-wait lock, a later JobStopped wins 'Event first', and the main thread appends a `stopped` record and stops the keeper for a cell already re-queued or running cold. (b) The still-starting keeper keeps its claim. Nobody watches it any more, so the 'release when session.json appears or the keeper exits' flag never fires. (c) own_claims, claim_of and _release_claim are keyed by version, so the cold fallback's new claim for the same version overwrites or is released together with the keeper's claim.",
+    "implementation_impact": "This can produce a stray stopped record or keeper stop for a cold cell, a leaked or lost slot claim, or a corrupted claim map. The existing data structures cannot hold two claims for one version.",
+    "suggestion": "Specify that on an executor error the task closes keeper-wait itself (e.g. outcome `warm-error`) under the keeper-wait lock before returning. Also state what happens to the spawned keeper's claim: released at fallback, or kept under a separate key such as `(ver, 'keeper')` and released when the keeper is seen. Say explicitly that own_claims/claim_of must support a keeper claim and a cold claim for the same version."
+  },
+  {
+    "location": "Design Notes > Runner chain, 'An exception after the spawn follows the existing crash path, the lease still released' (l.185) vs Matrix > Iteration lost (l.94) and Keeper stop (l.177)",
+    "issue": "Iteration lost covers 'rc None' (in today's loop, a task whose future raised, ps-run-layer.py l.1420-1424). It requires the keeper stop to run in the executor task before the lease is released. The executor-error clause instead says an exception after the spawn follows the crash path with the lease released, and says nothing about a keeper stop. Once the task has raised, its finally has already released the lease. A keeper stop 'before releasing the lease' then cannot happen in the task, and the main thread sees rc None and expects Iteration lost.",
+    "implementation_impact": "The two clauses give opposite instructions for the same event: stop the keeper under the lease, or just release. The half-reset container may be reused by the next iteration.",
+    "suggestion": "Pick one. For example: the task wraps everything after `_spawn` in try/except. Any exception there counts as Iteration lost (check the Event, stop the keeper, then release the lease in finally), and the task returns a crash result instead of raising. Or say explicitly that a post-spawn exception keeps the keeper."
+  },
+  {
+    "location": "Boundaries > Iteration, warm-reset shape (l.52) and stopped shape (l.53) vs Design Notes > Records > keeper_boot (l.189); run_one_version scenario_set stamping (ps-e2e-run.py l.2075-2077)",
+    "issue": "l.52 says a warm-reset cell has 'only state/reason/errors and the timing fields set'. Elsewhere, warm-reset records must carry `boot: warm`, `boot_id` (`<keeper>#<run>`), `keeper_boot` (l.189 names warm-reset explicitly), `run_id`, `image_tag`, `scenario_notes` and `browser_notes`, all copied through VERSION_KEYS/CELL_KEYS. The stopped cell is shaped 'as a not-run record does'. `_not_run_cell` also nulls browser_notes, phase_durations and the rest, which conflicts with keeping `browser:<engine>` timing when the engine ran. The spec does not say whether scenarios_run, screenshots, scenario_spans, authored_assertions and bo_authed are nulled. Separately, run_one_version stamps scenario_set on every cell whose value is not null, and `_new_cell` starts at 'full'. If the iteration reuses that wrapper, the null must be applied after the stamping.",
+    "implementation_impact": "Read as 'only these fields', implementing l.52 contradicts l.189. Tests cannot pin an exact record shape for warm-reset or stopped cells.",
+    "suggestion": "Change l.52/l.53 to name only the fields forced to null (findings, inconclusive, parallel_only, scenario_set, plus any others intended), and say every other version-level and record field is set as usual. State that the override runs after the timing sink's scenario_set stamping."
+  },
+  {
+    "location": "Design Notes > Warm directory (l.178: result file 'with O_CREAT|O_EXCL|O_NOFOLLOW') vs Design Notes > Records > keeper-start (l.187: keeper 'writes -o atomically')",
+    "issue": "An atomic write (tmp, then os.replace, as `_write_json_atomic` does in ps-e2e-run.py l.1440) never creates the final path with O_EXCL: rename replaces it. Creating `<warm-id>.result.json` itself with O_CREAT|O_EXCL|O_NOFOLLOW is not atomic for readers. The two rules cannot both apply to the same file.",
+    "implementation_impact": "The implementer must choose between the two, and a test that asserts the O_EXCL creation or the atomic rename will conflict with the other rule.",
+    "suggestion": "Say: the tmp file (in WARM_DIR, unique name) is opened with O_CREAT|O_EXCL|O_NOFOLLOW at mode 0600, then os.replace'd onto `<warm-id>.result.json`. Or drop 'atomically', since ps-run-layer reads -o only after the keeper exits."
+  },
+  {
+    "location": "Tasks > Docs (l.143-147) vs cell-contract.md > Warm container > Chain/Owner/Teardown, Plan > Stop convergence, Docs to update",
+    "issue": "The contract makes the orchestrator responsible for stopping its keepers with `--stop-job`: when the hosting loop ends, at session end (including after the E2E loop ended), and on stop convergence. On Activation must list live keepers of other owner tokens with their stop command, subject to Budi's OK. The spec's Keeper stop rule depends on this ('left to the orchestrator's keeper stop (hosting loop end, session end)'). SKILL.md has no keeper text at all today. The Docs task only says 'the CAP-5 items of cell-contract.md > Docs to update' and names filters, phases and the quickstart. It never names these orchestrator steps.",
+    "implementation_impact": "An implementer may update only the listed bullets. Keepers would then hold a slot until the 60-minute TTL after every interactive session, and the foreign-keeper report would never be written.",
+    "suggestion": "Add explicit doc bullets. SKILL.md Fase 1/2, stop-convergence and session-end text: stop this session's keepers (`--list-jobs`, filtered by job-level owner == token and module == realpath, then `--stop-job`) when the hosting loop ends, after the E2E loop ends, on stop convergence and at session end. SKILL.md On Activation: list other owners' live keepers for the module with the `--stop-job` command, stopped only with Budi's OK."
+  },
+  {
+    "location": "Boundaries > --list-jobs (l.64) vs Design Notes > Warm directory trust (l.178)",
+    "issue": "The spec does not say whether `fl.list_jobs` applies the WARM_DIR trust rules: lstat of WARM_DIR, uid and mode check, entries owned by our uid, JOB_RE names, O_NOFOLLOW reads of session.json and starting. The trust paragraph is written for ps-run-layer's lookup and Teardown. list_jobs' owner/module fields are exactly what the docs and the live test filter on to choose which warm-id gets `--stop-job`. stop_job removes every container labelled with that job id whatever the registry owner (ps-flashlight-run.py l.858-868).",
+    "implementation_impact": "Without trust checks, a planted session.json in a shared /tmp can make the orchestrator attribute a foreign job to its own token and stop it. With trust checks, the shared helper needs to live in fl. The spec does not say which.",
+    "suggestion": "State that list_jobs uses the same trust helper (placed in ps-flashlight-run so both scripts share it). An untrusted WARM_DIR or entry yields owner/module null."
+  },
+  {
+    "location": "Acceptance Criteria > Live (l.155: 'passes a small psm_e2e_warm_ttl via --config as a safety net')",
+    "issue": "No value is given, and the TTL unit is whole minutes (≥1). The idle clock runs from N's lease release to N+1's lease acquire. That gap covers three fl._exec writes, the HTTP probe, the edits, and N+1's ps-run-layer startup. Startup includes the cleanup_orphans docker calls (DOCKER_CMD_TIMEOUT 120 s each) inside wait-slots before the attach lookup. On a slow WSL daemon this can exceed 1 minute. The keeper then tears down, N+1 falls back cold, and the 'no bring-up/wait-healthy' assertion fails.",
+    "implementation_impact": "Choosing 1 minute makes the live test flaky. Choosing too large a value weakens the safety net. The spec leaves that guess to the implementer.",
+    "suggestion": "Fix a value (e.g. 10 minutes), and/or have the test assert N+1's record has `boot: warm` with keeper_boot null, so a TTL-induced cold fallback is reported as such rather than as a reset bug."
+  },
+  {
+    "location": "Acceptance Criteria > Live, items 1-3 (l.151-153)",
+    "issue": "'A docroot file' has no location. A file written under `modules/<mod>/` is removed by `rm -rf modules/$MOD_NAME`, and one under `var/cache/` by the cache wipe. Either way its absence proves nothing about the baseline-diff (`comm -13`) removal that the success signal is about. The deleted module source file also has no positive control showing it was present in the container's `modules/<mod>` after iteration N.",
+    "implementation_impact": "A test that passes trivially could ship. The success signal 'files added since baseline are removed' would then be unproven.",
+    "suggestion": "Require the docroot artefact outside `modules/<mod>` and `var/cache` (e.g. `<docroot>/img/psm-cap5-<rand>.txt` or `override/`). Add to the positive control in item 1 that the to-be-deleted module file exists in the container after N."
+  },
+  {
+    "location": "Tasks > ps-e2e-run.py, baseline via container_step with sentinel= (l.131); Tasks > Tests, _exec_stub (l.138)",
+    "issue": "`_exec_stub` (test-ps-e2e-run.py l.346-360) identifies the sub-phase by the echoed sentinel. Baseline echoes `PSM_SNAPSHOT_DB_OK`, so the stub records and fails it as `snapshot-db`, not `baseline`. A keeper test for 'baseline fails' must therefore pass `fail={'snapshot-db'}`, and its calls list cannot tell baseline apart from a CAP-7 snapshot.",
+    "implementation_impact": "Test authors may write `_exec_stub({'baseline'})`, which never fails, and get a false-green matrix row.",
+    "suggestion": "Note in Tests that baseline is driven and asserted through `_exec_stub` as sub-phase `snapshot-db` (sentinel-keyed). Assert the phase name `baseline` through boot_phases instead."
+  },
+  {
+    "location": "Tasks > ps-run-layer.py (l.134: drift test 'next to the DEFAULT_E2E_SLOTS one')",
+    "issue": "The DEFAULT_E2E_SLOTS drift test lives in tests/test-ps-flashlight-run.py (l.651-655), not in test-ps-run-layer.py. The spec lists it under the ps-run-layer task, and the Tests task names only test-ps-run-layer and test-resolve-psm-config for the config default.",
+    "implementation_impact": "Minor. The implementer may add a second, divergent drift check in the wrong file.",
+    "suggestion": "Name the file: add the `DEFAULT_E2E_WARM_TTL == PSM_DEFAULTS['psm_e2e_warm_ttl']` check in tests/test-ps-flashlight-run.py next to the DEFAULT_E2E_SLOTS check."
+  },
+  {
+    "location": "Tasks > Docs (l.144)",
+    "issue": "Only the run-phases.md Fase 1 E2E command gains `[--warm]`. The SKILL.md Lapis 4 paragraph has its own copy of the command (`ps-run-layer.py --layer e2e --cells … [--scenarios-from-failed]`) and is being told that `e2e_warm: true` is 'the only case that passes --warm'.",
+    "implementation_impact": "The two docs end up inconsistent, and an orchestrator following SKILL.md never passes --warm.",
+    "suggestion": "Add `[--warm]` (interactive `focus` with `e2e_warm: true` only) to the SKILL.md Lapis 4 command as well."
+  },
+  {
+    "location": "Design Notes > Runner chain, spawn failure (l.181) and Records > keeper-start (l.187)",
+    "issue": "A spawn failure (warm dir, stderr log, or Popen OSError) yields a keeper-start record whose `boot_id` is 'the keeper's claim RUN_ID'. No process with that RUN_ID ever ran bring-up. cell-contract.md > Fields defines boot_id as the RUN_ID of the process that ran bring-up.",
+    "implementation_impact": "Minor. The aggregate's e2e_phase_durations may list a phantom boot with empty phases, and the field's meaning drifts.",
+    "suggestion": "Set boot_id null for the spawn-failure keeper-start record, or state explicitly that the claim RUN_ID is kept on purpose."
+  },
+  {
+    "location": "Matrix > Lease held (l.88)",
+    "issue": "Every other fallback names its log token (`keeper-stopped`, `keeper-gone`, `keeper-dead`, `warm-dir-untrusted`, `warm-error`, `lease-error`). Lease held only says 'reason logged'.",
+    "implementation_impact": "Tests covering this row cannot assert a stable token, and docs cannot name it.",
+    "suggestion": "Name it, e.g. `lease-held`."
+  },
+  {
+    "location": "Design Notes > Records > stopped in keeper-wait, ordered steps (l.188) vs Warm directory (l.178)",
+    "issue": "The ordered main-thread list (set Event, wait for task, close keeper-wait, append record, keeper stop, drop task) has no step for the spawning run to delete `<warm-id>.result.json` and the warm directory. That deletion is required when the stopped keeper had not yet written session.json, because 'on any keeper exit before then that run deletes it'. The spec also does not say whether to read -o first (it is unused here).",
+    "implementation_impact": "The implementer may leak the -o file and warm directory on every stop during keeper-wait. A later lookup only cleans them once they classify as dead.",
+    "suggestion": "Append to the ordered list: after the keeper stop returns, if session.json does not exist, delete -o and the warm directory (spawning run only)."
+  },
+  {
+    "location": "Matrix > Keeper dead (l.90)",
+    "issue": "The row is worded 'the keeper found live at lookup is not live at the pre-iteration check'. The spawning run did not find its keeper at lookup; it spawned it. That keeper can write session.json and then die (e.g. SIGKILL, so its finally does not run) before the pre-check. Taken literally, that case falls outside every row.",
+    "implementation_impact": "Minor ambiguity. It is unclear whether the spawning run also uses the keeper-dead path (delete dir, cold, log keeper-dead).",
+    "suggestion": "Reword the row to 'the keeper (found at lookup or spawned by this run) is not live at the pre-iteration check'."
+  }
+]

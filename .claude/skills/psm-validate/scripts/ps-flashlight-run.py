@@ -48,6 +48,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -297,7 +298,8 @@ PROGRESS_SLOW_AFTER = 180        # detik sebelum fase ditandai SLOW
 PROGRESS_SLOW_AFTER_PHASE = {"pull": 900}  # unduh image multi-GB memang lama
 # Fase TUNGGU (cell-contract.md > Phase timings): lamanya = lamanya fase yang ditunggu, yang
 # punya batasnya sendiri — jadi TAK PERNAH ditandai SLOW, apa pun --slow-after.
-WAIT_PHASES = ("wait-slots", "keeper-wait")
+# `idle` = keeper warm (CAP-5) menahan container di antara iterasi; ALIVE = sisa TTL.
+WAIT_PHASES = ("wait-slots", "keeper-wait", "idle")
 WAIT_PHASE_PREFIXES = ("lock-wait:", "barrier-wait:")
 DOCKER_CMD_TIMEOUT = 120         # perintah docker pendek (run/network/inspect/rm/down) —
                                  # tanpa batas, daemon yang tersendat menggantung run selamanya
@@ -306,7 +308,7 @@ _PROGRESS_LOCK = threading.Lock()
 
 
 def is_wait_phase(name):
-    """True untuk fase tunggu (wait-slots, keeper-wait, lock-wait:<e>, barrier-wait:<e>)."""
+    """True untuk fase tunggu (wait-slots, keeper-wait, idle, lock-wait:<e>, barrier-wait:<e>)."""
     base = (name or "").split("#", 1)[0]
     return base in WAIT_PHASES or base.startswith(WAIT_PHASE_PREFIXES)
 
@@ -602,6 +604,14 @@ _JOB = {"id": None, "entry_path": None, "entry": None}
 # Kunci lintas proses (cell-contract.md > Config keys > psm_e2e_slots): `slots.lock` dipegang
 # ps-run-layer selama hitung-lalu-klaim slot. Di luar psm-jobs/ (yang *.json-nya entri proses).
 LOCK_DIR = Path(tempfile.gettempdir()) / "psm-locks"
+# Keeper container warm (cell-contract.md > Warm container, CAP-5): `<WARM_DIR>/<warm-id>/`
+# memuat `starting`, `lease` dan `session.json`; `<WARM_DIR>/<warm-id>.result.json` = `-o`
+# keeper yang keluar sebelum session.json. Di luar psm-jobs/ (yang *.json-nya entri proses);
+# tes mengalihkannya bersama JOB_REGISTRY & LOCK_DIR.
+WARM_DIR = Path(tempfile.gettempdir()) / "psm-warm"
+WARM_SESSION = "session.json"
+WARM_STARTING = "starting"
+WARM_LEASE = "lease"
 
 
 class JobStopped(BaseException):
@@ -784,11 +794,144 @@ def _labelled_jobs():
     return {j.strip() for j in (r.stdout or "").splitlines() if valid_job_id(j.strip())}
 
 
+# --- Direktori warm (CAP-5): kepercayaan & baca/tulis privat ------------------------
+# /tmp dipakai bersama (WSL multi-user): WARM_DIR hanya dipercaya bila direktori NYATA (bukan
+# symlink) milik euid ini tanpa bit group/other. Entri di bawahnya dibaca lstat/O_NOFOLLOW;
+# entri milik uid lain atau nama yang gagal JOB_RE tak menamai siapa pun.
+def warm_dir_status(create=False):
+    """('trusted'|'missing'|'untrusted', alasan) untuk fl.WARM_DIR.
+
+    `create` (hanya lookup run `--warm`): buat dgn `os.mkdir(WARM_DIR, 0o700)` lalu `os.chmod`
+    0o700 HANYA bila panggilan itu yang membuatnya (umask); path yang sudah ada tak pernah
+    di-chmod. Lalu, selalu: `os.lstat` harus direktori nyata ber-`st_uid == os.geteuid()` dan
+    `mode & 0o077 == 0`. Cek gagal atau OSError dari mkdir/chmod/lstat = 'untrusted'. Tanpa
+    `create`, path yang tak ada = 'missing' (= tak ada keeper).
+    """
+    if create:
+        try:
+            os.mkdir(WARM_DIR, 0o700)
+            created = True
+        except FileExistsError:
+            created = False
+        except OSError as e:
+            return "untrusted", f"mkdir: {e}"
+        if created:
+            try:
+                os.chmod(WARM_DIR, 0o700)
+            except OSError as e:
+                return "untrusted", f"chmod: {e}"
+    try:
+        st = os.lstat(WARM_DIR)
+    except FileNotFoundError:
+        return ("untrusted", "lstat: hilang") if create else ("missing", "tak ada")
+    except OSError as e:
+        return "untrusted", f"lstat: {e}"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return "untrusted", "bukan direktori nyata (symlink/berkas)"
+    if st.st_uid != os.geteuid():
+        return "untrusted", f"milik uid {st.st_uid}, bukan {os.geteuid()}"
+    if st.st_mode & 0o077:
+        # Milik euid ini (dicek di atas): beri perintah perbaikannya — path yang sudah ada TAK
+        # pernah di-chmod skrip ini (bisa saja milik/dipakai pihak lain dengan sengaja).
+        return "untrusted", (f"mode {oct(st.st_mode & 0o777)} punya bit group/other — perbaiki: "
+                             f"chmod 700 {WARM_DIR}")
+    return "trusted", "ok"
+
+
+def warm_entry_dir(warm_id):
+    """`<WARM_DIR>/<warm-id>` bila namanya lolos JOB_RE dan lstat-nya direktori nyata milik
+    euid ini; else None (tak menamai siapa pun). Kepercayaan WARM_DIR sendiri dicek pemanggil
+    (warm_dir_status)."""
+    if not valid_job_id(warm_id):
+        return None
+    path = WARM_DIR / warm_id
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        return None
+    return path
+
+
+def read_private_json(path):
+    """Objek JSON (dict) dari `path` dibuka O_NOFOLLOW: berkas reguler milik euid ini. Symlink,
+    milik uid lain, bukan dict, tak terbaca/tak ter-parse = None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            return None
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            data = json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return data if isinstance(data, dict) else None
+
+
+def write_private_json(path, data):
+    """Tulis JSON atomik & privat: tmp bernama unik di folder yang SAMA, dibuka
+    `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` mode 0600, lalu `os.replace` ke nama final
+    (`session.json`, `starting`, `<warm-id>.result.json`). OSError merambat; tmp dibersihkan."""
+    path = Path(path)
+    tmp = path.parent / f".{path.name}.{OWNER_PID}.{uuid.uuid4().hex[:8]}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def warm_info(warm_id):
+    """Isi `session.json`, else `starting`, keeper `warm_id` (dict) — None bila direktorinya tak
+    menamai siapa pun atau keduanya tak ter-parse. Hanya membaca; kepercayaan WARM_DIR dicek
+    pemanggil."""
+    d = warm_entry_dir(warm_id)
+    if d is None:
+        return None
+    for name in (WARM_SESSION, WARM_STARTING):
+        info = read_private_json(d / name)
+        if info is not None:
+            return info
+    return None
+
+
+def _warm_owner_module(job, status):
+    """{owner, module} level-job utk job yang punya `<WARM_DIR>/<job>`; None bila tak punya."""
+    if status == "missing" or not os.path.lexists(WARM_DIR / job):
+        return None
+    info = warm_info(job) if status == "trusted" else None
+    info = info or {}
+    owner, module = info.get("owner"), info.get("module")
+    return {"owner": owner if isinstance(owner, str) else None,
+            "module": module if isinstance(module, str) else None}
+
+
 def list_jobs():
-    """Ringkas job psm di host ini: proses terdaftar (+status) dan container berlabel."""
+    """Ringkas job psm di host ini: proses terdaftar (+status) dan container berlabel.
+
+    Job yang punya `<WARM_DIR>/<job>/` (keeper warm, CAP-5) mendapat `owner` dan `module`
+    (realpath, beda dari `processes[].module` yang berupa nama) level-job dari `session.json`,
+    else `starting` (null bila keduanya tak ter-parse atau WARM_DIR tak dipercaya). Hanya
+    membaca — tak pernah menghapus.
+    """
     reg = _registry_entries()
     docker_ok = docker_available()
     jobs = sorted(set(reg) | (_labelled_jobs() if docker_ok else set()))
+    warm_status = warm_dir_status()[0]
     out = {"mode": "list-jobs", "host": OWNER_HOST, "docker_available": docker_ok, "jobs": []}
     for job in jobs:
         procs = []
@@ -798,9 +941,13 @@ def list_jobs():
                                                 "started", "progress_file")}
                          | {"state": state, "reason": reason})
         arts = _job_artifacts(job)[0] if docker_ok else {"container": [], "network": []}
-        out["jobs"].append({"job": job, "active": any(p["state"] == "alive" for p in procs),
-                            "processes": procs, "containers": arts["container"],
-                            "networks": arts["network"]})
+        item = {"job": job, "active": any(p["state"] == "alive" for p in procs),
+                "processes": procs, "containers": arts["container"],
+                "networks": arts["network"]}
+        warm = _warm_owner_module(job, warm_status)
+        if warm is not None:
+            item.update(warm)
+        out["jobs"].append(item)
     return out
 
 

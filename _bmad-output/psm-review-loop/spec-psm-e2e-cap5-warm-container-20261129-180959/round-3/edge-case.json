@@ -1,0 +1,68 @@
+[
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:84 (Keeper start fails), :181 (Runner chain, keeper-wait tick), :183 (Records > keeper-start)",
+    "issue": "In one keeper-wait tick the spawning run sees both a Popen exit with an rc outside STOPPED_CODES and 2 (for example the keeper crashes while entering `idle`) and an existing `session.json`. The spec does not say which signal wins. If the exit wins, the run writes a `keeper-start` record and deletes a directory the keeper already owns. If `session.json` wins, the run attaches and the pre-check reports `keeper-dead`.",
+    "implementation_impact": "Two implementations can disagree: one blocks `e2e_warm` for the rest of the session with a `keeper-start` record, the other falls back cold with no record. Tests cannot pin either outcome.",
+    "suggestion": "Fix the tick order: check session.json first, so a keeper that has written session.json is never keeper-start and its later exit is handled by attach/pre-check (keeper-gone/keeper-dead); keeper-start only when the exit is seen and session.json is absent."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:45 (keeper branch before playwright_available), :84, :183 (Records > keeper-start); cell-contract.md > Runner > Output",
+    "issue": "The keeper branch runs before `playwright_available()`, so it also runs before the child's existing `docker_available()` check. The spec does not say whether the keeper probes Docker. If the daemon drops after ps-run-layer's own check, a cold child would report `status: skipped` (no record, `e2e_status: skipped`). The keeper instead fails pull or bring-up, or writes a skipped-shaped `-o` and exits 0 before `session.json`.",
+    "implementation_impact": "A Docker flake is recorded as `keeper-start`, which blocks `e2e_warm` for the rest of the session. A cold run would have reported `skipped`, so the same condition gives a different outcome depending on whether the run was warm.",
+    "suggestion": "State whether the keeper checks fl.docker_available() first and, if absent, writes -o {status: skipped} and exits 0; ps-run-layer then maps a keeper -o with status skipped to the existing skipped output (no record) instead of keeper-start."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:93 (Iteration lost), :185 (Records > keeper_boot); cell-contract.md > Evidence record (crash / browser-unavailable written by ps-run-layer)",
+    "issue": "When a warm iteration leaves no per-cell result, ps-run-layer writes the record itself: `crash`, `browser-unavailable`, or an rc None runner failure. The spec does not give that record's `boot`, `boot_id` or `keeper_boot`. The `keeper_boot` rule lists only `warm-reset` and `stopped` among the inconclusive records it covers.",
+    "implementation_impact": "A crashed warm iteration could be recorded as `boot: cold`, or with a null `boot_id`, and the spawning run's `keeper_boot` is silently lost. `e2e_phase_durations` then never shows the keeper's boot.",
+    "suggestion": "Add to Records: a ps-run-layer-written record for a warm iteration has boot: warm, boot_id <keeper boot_id>#<iteration RUN_ID> (null keeper part when session.json was unreadable), and carries keeper_boot under the same spawning-run rule as warm-reset/stopped."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:93 (Iteration lost row), :173 (Keeper stop list)",
+    "issue": "An iteration child that exits 2 is in neither the Iteration lost row (crash, STOPPED_CODES, rc None) nor the Keeper stop list. The spec does not say whether ps-run-layer keeps or stops the keeper, or when it releases the lease relative to its own exit 2.",
+    "implementation_impact": "Implementers will choose differently. If ps-run-layer keeps the keeper, a keeper whose slot nobody uses may outlive the failed run. If it stops the keeper, a freshly booted container is destroyed over an argv error.",
+    "suggestion": "Add a matrix row: iteration rc 2 -> no record, keeper kept (no reset ran), lease released, ps-run-layer exits 2; or add it explicitly to the Keeper stop list."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:91 (Reset fails row), :93 (Iteration lost), :173 (Keeper stop)",
+    "issue": "Only Iteration lost requires stopping the keeper before the lease is released. For Reset fails (`warm-reset`), the spec does not order the keeper stop against the lease release.",
+    "implementation_impact": "If the lease is released first, a same-owner run can attach to the half-reset container in that gap. Its pre-check passes and its `reset-db` runs DROP on a database that may be missing, and then the pending stop tears the container down mid-iteration.",
+    "suggestion": "Apply the Iteration lost ordering to every keeper stop that follows an iteration: stop the keeper (fl.stop_job) while still holding the lease, then unlock and close the lease fd."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:174 (Warm directory), :177 (Runner chain > keeper)",
+    "issue": "ps-run-layer creates `<WARM_DIR>/<warm-id>/` under `slots.lock` before `Popen`, and opens `<reports>/<warm-id>.stderr.log` for append. The spec does not cover `Popen` raising (OSError, EMFILE) or the stderr log failing to open after the directory exists. The claim is already written and the directory holds neither `starting` nor `session.json`.",
+    "implementation_impact": "The empty directory names no one, so no lookup or Teardown ever deletes it. The claim stays until the run ends, and no record type exists for the cell, so it can end up with no record at all.",
+    "suggestion": "Specify: on Popen or stderr-open failure, still under slots.lock, delete the warm directory, release the claim, and return a keeper-start result with errors [\"keeper spawn failed: <error>\"] and boot_phases null (or crash)."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:62 (Teardown), :174 (Warm directory under slots.lock)",
+    "issue": "Teardown's scan of this owner's keepers is not stated to run under `slots.lock`, but spawning happens under it (directory, then `Popen`, then `starting`). A non-warm run that scans while a same-owner `--warm` run is spawning sees a directory with no file (it names no one) and skips it.",
+    "implementation_impact": "A keeper of this owner survives the Teardown of a gate or cold run and still holds a daemon slot after the run's first slot count. That breaks the rule that keepers are stopped before slots are counted.",
+    "suggestion": "Run the Teardown lookup under slots.lock (release it around each fl.stop_job wait), or re-scan once after the last stop, so a keeper whose starting is written concurrently is caught."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:62 (Teardown inside first wait-slots)",
+    "issue": "JobStopped (`--stop-job` on the run) can arrive while Teardown is inside an in-process `fl.stop_job` (up to JOB_STOP_GRACE plus Docker removal) or between sequential keeper stops. The spec does not say whether the remaining keepers are still stopped, or what record each queued cell gets.",
+    "implementation_impact": "If JobStopped interrupts `stop_job` partway, the keeper may already be signalled while its artifacts and registry directory are not removed, and later keepers are skipped. The inner 60 s grace also races the outer `--stop-job` SIGKILL.",
+    "suggestion": "Specify: on JobStopped during Teardown, finish no further keeper stops, append stopped records for queued cells as the existing wait-slots stop does, and leave remaining keepers to the orchestrator's session-end stop (logged)."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:179 (Runner chain > cold, phase_durations), :184 (Records > stopped in keeper-wait)",
+    "issue": "The spec gives the `keeper-wait` outcome only for a stop (`stopped`). It is unspecified for the other ends of the wait: `session.json` appeared, keeper exited (`keeper-start`), `keeper-stopped`, and `keeper-gone` when the found keeper died. Phase entries are `{seconds, outcome}`.",
+    "implementation_impact": "Records from a cold fallback and from `keeper-start` would carry inconsistent or ad hoc outcome strings for `keeper-wait`. The aggregate and tests cannot tell a successful wait from a failed one.",
+    "suggestion": "Define keeper-wait outcomes: ok (session.json seen), failed (keeper-start), keeper-stopped, keeper-gone, stopped; state they are the phase's outcome in phase_durations."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:59, :177 (keeper logs <reports>/<warm-id>.progress.log and .stderr.log)",
+    "issue": "Every keeper start creates `<reports>/<warm-id>.progress.log` and `<reports>/<warm-id>.stderr.log` under a fresh warm-id. The spec never says who deletes them: not the keeper teardown, not the dead-keeper cleanup, not the `keeper-start` path.",
+    "implementation_impact": "Per-keeper log files pile up without limit in `psm_reports_dir` over fix loops and sessions, mixed in with the evidence histories.",
+    "suggestion": "State the retention: keep them as diagnostics (documented), or delete them with the warm directory on the keeper-start and dead-keeper cleanup paths, or prune logs whose warm-id has no WARM_DIR entry at Teardown."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:90 (Mismatch), :161-168 (session.json fields); cell-contract.md > Pre-iteration check",
+    "issue": "The pre-check compares `requested`, `db_image`, `admin_path`, `module`, `version` and `image_tag` from `session.json`, but no rule covers a `session.json` that parses and lacks one of these keys. A keeper started by an older or newer script revision can write such a file, and the pre-check could read the missing value as null.",
+    "implementation_impact": "A missing key can raise KeyError in the executor task (rc None, treated as Iteration lost). Or null compares unequal (Mismatch, keeper stopped), or a null-to-null comparison passes and the iteration attaches to a container booted with unknown settings.",
+    "suggestion": "Specify: a session.json missing any compared key is a Mismatch (fl.stop_job, cold boot, log reason session-incomplete), checked before any field comparison."
+  }
+]

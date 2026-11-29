@@ -1,0 +1,50 @@
+[
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:178 (Design Notes > Warm directory), :87 (Untrusted warm dir row)",
+    "issue": "The trust rule says `os.lstat` must show a real directory before use, otherwise the Untrusted warm dir row applies. On a fresh host, or after /tmp is cleaned, `<tmp>/psm-warm` does not exist yet. The spec never says whether a missing WARM_DIR means 'no keeper, create it at spawn' or 'untrusted, cold fallback'. It also does not say when the directory is created (at lookup, at Teardown's scan, or only at spawn under `slots.lock`) relative to the lstat check.",
+    "implementation_impact": "Read literally, the first `--warm` run fails lstat and falls back cold without starting a keeper. Nothing else ever creates WARM_DIR, so warm never bootstraps.",
+    "suggestion": "State: missing WARM_DIR at lookup/Teardown = no keeper (no fallback); at spawn, under slots.lock, makedirs(mode=0o700) then run the lstat trust check; only an existing non-conforming WARM_DIR is untrusted."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:178 (Design Notes > Warm directory: 'makedirs, then chmod')",
+    "issue": "'makedirs, then chmod' leaves three existing-directory branches unordered against the lstat check. (1) `makedirs(exist_ok=True)` succeeds on a planted symlink to a directory, and `os.chmod` follows the symlink, so it changes the target's mode before lstat rejects the link. (2) chmod on a directory owned by another uid raises EPERM. Under the Runner chain that is a 'failure to create the warm directory', which gives a `keeper-start` record, not the Untrusted row (cold fallback, no record). (3) chmod on our own directory with group/other bits silently repairs it, which contradicts the 'loose mode = untrusted' row.",
+    "implementation_impact": "A planted symlink can chmod a directory Budi owns. A foreign-owned WARM_DIR disables warm for the session through a `keeper-start` record instead of a silent cold fallback. Whether loose modes are rejected or fixed depends on the implementer.",
+    "suggestion": "Order: try os.mkdir(WARM_DIR, 0o700); on FileExistsError skip chmod; if just created, os.chmod(WARM_DIR, 0o700, follow_symlinks=False) or fchmod on an O_DIRECTORY|O_NOFOLLOW fd; then run the lstat uid/mode check, any failure = Untrusted row (never keeper-start)."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:64 (--list-jobs), :178 (trust rules), :145 (docs keeper filter)",
+    "issue": "The WARM_DIR trust rules (lstat real directory, own uid, mode & 0o077 == 0, O_NOFOLLOW, an entry not owned by the current uid names no one) are stated for lookup, Teardown's scan and attach. They are not stated for `--list-jobs`, which reads `<WARM_DIR>/<job>/session.json` or `starting` to fill job-level `owner`/`module`. The orchestrator, the docs and the live test filter keepers on those fields and then `--stop-job` the warm-id.",
+    "implementation_impact": "A symlinked or foreign WARM_DIR can feed forged owner/module values into the keeper filter. If a once-trusted WARM_DIR becomes untrusted, the orchestrator also cannot identify its own keepers, which then hold slots until TTL.",
+    "suggestion": "list_jobs applies the same trust helper: untrusted WARM_DIR or an entry failing lstat/uid/O_NOFOLLOW/JOB_RE gives owner=null, module=null (and a note), never values read through it."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:181-185 (Runner chain: keeper claim release, cold fallback 'new claim RUN_ID', executor errors)",
+    "issue": "Suppose an executor exception (`warm-error`) or a `lease-error` hits a spawning run while its keeper is still booting. The task returns `fallback`, and the cold re-queue takes a new claim. The keeper claim is released only when the task flags that it saw `session.json` or the keeper's exit, and in this path the task never flags either. ps-run-layer keys `own_claims` by version (one claim per version, `self.own_claims[ver] = ...`), and the spec does not say whether the cold claim replaces the keeper claim or sits next to it.",
+    "implementation_impact": "If the cold claim overwrites the keeper claim, the keeper drops out of `slot_claims` before its container runs. Other runs then undercount and over-admit. If the keeper claim is never released, it lingers in the registry until ps-run-layer exits.",
+    "suggestion": "On any fallback from a spawning run whose keeper has neither written session.json nor exited, release the keeper claim in the main loop before admitting the cold claim (_release_claim(ver) then new claim), or key own_claims by run id; test the warm-error-during-keeper-wait path."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:185 (keeper-wait outcomes; executor errors), :178 (directory belongs to the spawning run until session.json)",
+    "issue": "The keeper-wait outcomes are listed as ok, keeper-start, keeper-stopped, keeper-gone, input-error and stopped. There is no outcome for a `warm-error` raised inside keeper-wait. Nothing says who keeps polling the abandoned keeper `Popen` after that. Nothing says who deletes the warm directory and `<warm-id>.result.json` if that keeper later exits before `session.json`, even though the directory belongs to the spawning run until `session.json` exists.",
+    "implementation_impact": "The phase is left open or gets an ad-hoc outcome. An unreaped keeper stays a zombie that `_pid_alive` reports as alive, so another run's keeper stop can wait the full JOB_STOP_GRACE. A failed keeper's `-o` and directory leak until some lookup classifies the keeper as dead.",
+    "suggestion": "Add keeper-wait outcome 'error' for warm-error/lease-error; on that path the main thread keeps the Popen and polls it each loop pass, and on keeper exit before session.json deletes the dir and result file (no record), or explicitly stops the keeper before falling back cold."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:185 ('one executor task that returns a child result, a keeper-start result or a fallback(reason)')",
+    "issue": "The task's result set has three kinds, but two of the paths the spec defines fit none of them. A keeper exit 2 (`input-error`: no record, ps-run-layer exits 2) is neither a child result nor a fallback. A task that returns with no side effect because the stop Event won also has no matching kind. The spec does not say how `_on_reaped` and `_e2e_exit` tell these apart.",
+    "implementation_impact": "The main loop may treat the input-error case as a crash or as an rc None child, which appends a `crash` record and exits 1 instead of exiting 2 with no record. A stopped return may also be counted as reaped.",
+    "suggestion": "Enumerate task results: child(result), keeper_start(record), fallback(reason), input_error(stderr_log), stopped(); map input_error to the cold child-exit-2 path (no record, exit 2) and stopped to no-op."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:62 (Teardown 'for the module'), :171 (lookup by module realpath), :145 (orchestrator filter on realpath)",
+    "issue": "Keepers are matched by module realpath. If the module path is a symlink that gets retargeted, or the module directory is moved or renamed, between keeper start and a later run, the old keeper's `session.json` names a realpath that is no longer current. Lookup, Teardown and the orchestrator's `--list-jobs` filter all compare against the current realpath, so none of them matches it, and the spec has no rule for this branch.",
+    "implementation_impact": "The orphaned keeper is never stopped by Teardown or by the session-end stop. It holds a daemon slot and a container until the idle TTL (60 min by default), while a second keeper starts for the new realpath.",
+    "suggestion": "Teardown (and the orchestrator stop) also stop this owner's keepers whose module realpath no longer exists or whose module_inode equals the current module's inode; or document the TTL-bounded leak as accepted."
+  },
+  {
+    "location": "_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md:141, :155 (live test 'passes a small psm_e2e_warm_ttl via --config as a safety net')",
+    "issue": "The safety-net TTL is called 'small' but has no value and no lower bound. Between the end of iteration N and the moment N+1 takes the lease, the test writes three artefacts through `fl._exec`, edits files, starts ps-run-layer, and waits through `wait-slots` (cleanup_orphans, `docker ps` up to 120 s on WSL). None of this touches the lease mtime. If the idle age reaches the TTL first, the keeper tears down and N+1 cold-boots.",
+    "implementation_impact": "The assertion 'N+1 progress log has no bring-up/wait-healthy' fails intermittently on a slow host. The failure looks like a warm-path bug when it is a timing artefact of the test.",
+    "suggestion": "Fix the test TTL (e.g. 10 min) above the worst-case N to N+1 gap, and on a cold N+1 have the test check the keeper log for 'END idle ttl' and fail with that cause stated."
+  }
+]

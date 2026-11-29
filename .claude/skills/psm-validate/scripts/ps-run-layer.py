@@ -33,8 +33,8 @@ adanya sesudah `--`, jadi flag baru di skrip lapis tak perlu didaftarkan ulang d
 
 `--config <psm-config.json>` berlaku untuk SEMUA lapis dan diteruskan apa adanya ke tiap anak
 (Lapis 2/5 tak memvalidasinya). `--config`, `--browsers`, `--engines`, `--run-id`, `--slot-cost`,
-`--progress-append`, `--sequential-browsers`, `--engine-worker`, `--tier`, `--scenarios` (dan flag
-lain milik skrip ini, termasuk
+`--progress-append`, `--sequential-browsers`, `--engine-worker`, `--tier`, `--scenarios`,
+`--keep-warm`, `--use-warm`, `--warm-owner`, `--warm-ttl` (dan flag lain milik skrip ini, termasuk
 singkatan awalan >= 4 karakter, mis. `--slo`; khusus `--tier` baru mulai `--tie`, karena `--ti`
 adalah singkatan `--timeout` anak yang sah, dan `--scenarios` baru mulai `--sce`, supaya `--scr…`
 tetap sampai ke `--screenshot-dir` anak) DILARANG di passthrough sesudah `--`.
@@ -102,6 +102,34 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     ber-whitespace di tepi, atau histori tak terbaca -> tanpa `--scenarios` (skenario penuh), satu
     baris alasan di stderr. Anak memilih seed + `requires` + smoke dan mencap `scenario_set`
     (`partial`|`full`); runner menyalinnya apa adanya. Anak tak pernah membaca histori.
+  - WARM (CAP-5, cell-contract.md > Warm container; interaktif saja, plan `e2e_warm: true`):
+    `--warm` hanya lapis e2e, TEPAT SATU sel, bukan `--merge-only` (selain itu exit 2);
+    `psm_e2e_warm_ttl` (menit idle keeper, kosong = 60) divalidasi di SETIAP run e2e non-merge.
+    Owner keeper = `--session`. Di wait-slots pertama: cleanup-orphans, lalu TEARDOWN (ALIVE
+    `stopping keepers`): run tanpa `--warm` menghentikan keeper owner ini untuk module ini (semua
+    versi), run `--warm` yang versi lain — lalu lookup `<tmp>/psm-warm/<warm-id>/` (session.json,
+    else `starting`) atas (realpath module, V, owner). Tak ada keeper = kind `keeper`: diadmisi
+    biaya 1, lookup diulang di bawah slots.lock, lalu keeper `ps-e2e-run.py --keep-warm --job-id
+    <warm-id> --run-id <klaim> --slot-cost 1 --warm-ttl <ttl> --warm-owner <session> -o
+    <tmp>/psm-warm/<warm-id>.result.json` (passthrough + --config) di-spawn sesi baru, lalu fase
+    `keeper-wait` (ALIVE menyebut `<reports>/<warm-id>.progress.log`) sampai session.json ada.
+    Keeper hidup = kind `attach` (tanpa admisi; masih `starting` = keeper-wait dulu). Attach =
+    flock non-blocking `lease`, pre-iteration check (keeper hidup, container healthy, tag, nilai
+    DIMINTA orchestrator/ps_domain/db_image/admin_path = `warm_requested` ps-e2e-run, module,
+    versi, inode module), lalu anak `--use-warm <warm-id>` (RUN_ID baru, tanpa --slot-cost)
+    selama lease dipegang. Job ID run ini & warm Job ID dicetak di SATU baris log (stderr).
+    Fallback dingin (lease sibuk, keeper-gone/-dead/-foreign/-stopped, mismatch [keeper
+    dihentikan], warm-dir-untrusted, warm-error/lease-error [health container `unknown` / daemon
+    tak terjangkau: keeper dibiarkan]) = diantre ulang dgn admisi normal (`wait-slots#2`,
+    rekaman `boot: cold`). Keeper keluar sebelum session.json = rekaman `inconclusive`
+    `keeper-start` (errors/boot_phases dari `-o`; rc 143/-15/137/-9 = dihentikan pihak lain:
+    tanpa rekaman, fallback; rc bukan-nol tanpa berkas `-o` = keeper-gone, fallback; rc 2 =
+    exit 2). Stop run saat keeper-wait = rekaman `stopped` lalu keeper dihentikan (terbatas
+    WARM_STOP_BOUND, di bawah tenggat --stop-job); run yang meledak menghentikan keeper yang ia
+    telurkan selama belum ada session.json. Reset gagal (`warm-reset`) / iterasi hilang = keeper dihentikan (kecuali run ini
+    sendiri sedang dihentikan). Rekaman iterasi run yang menelurkan keeper membawa `keeper_boot`;
+    `phase_durations` sel memuat `keeper-wait` bila fase itu jalan. Bukti warm TAK PERNAH
+    gate-grade. Hentikan keeper: `ps-flashlight-run.py --stop-job <warm-id>`.
   - Baris terakhir stdout: satu JSON `{"e2e_status": "ran"|"skipped", "reason",
     "appended": ["<ver>:<browser>", ...], "source_fingerprint"}` — dicetak di setiap exit
     kecuali error input pra-spawn dan stop.
@@ -117,6 +145,8 @@ Contoh:
   uv run scripts/ps-run-layer.py --layer e2e --module modules/mymod --session <token> \\
       --tier 1 --cells 1.7.8:chromium+firefox,9.1:firefox --reports-dir reports \\
       --config reports/psm-config.json -- --tag-map 1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx
+  uv run scripts/ps-run-layer.py --layer e2e --module modules/mymod --session <token> \\
+      --tier 0 --cells 9.1:chromium --warm --reports-dir reports --config reports/psm-config.json
   uv run scripts/ps-run-layer.py --layer flashlight --module modules/mymod \\
       --versions 1.7.8,8.1,9.1 --reports-dir reports --config reports/psm-config.json
 """
@@ -127,8 +157,11 @@ import json
 import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -164,10 +197,14 @@ SERIAL_LAYERS = {
 # passthrough hanya bisa jadi salah ketik yang menyesatkan pembaca log.
 # `--scenarios`: seed failed-only diset skrip ini dari histori sel (`--scenarios-from-failed`,
 # CAP-4) — salinan di passthrough akan menyempitkan run tanpa jejak di sisi runner.
+# `--keep-warm`, `--use-warm`, `--warm-owner`, `--warm-ttl`: flag warm (CAP-5) yang diset skrip ini
+# SAJA (`--warm`) — dari passthrough ia akan menjadikan anak keeper/iterasi tanpa lookup, lease,
+# maupun pre-iteration check (satu-satunya penjaga identitas container warm).
 RESERVED_PASSTHROUGH = ("--versions", "-o", "--output", "--cleanup-orphans", "--progress-file",
                         "--job-id", "--stop-job", "--list-jobs", "--config", "--browsers",
                         "--engines", "--run-id", "--slot-cost", "--progress-append",
-                        "--sequential-browsers", "--engine-worker", "--tier", "--scenarios")
+                        "--sequential-browsers", "--engine-worker", "--tier", "--scenarios",
+                        "--keep-warm", "--use-warm", "--warm-owner", "--warm-ttl")
 # Panjang singkatan awalan MINIMUM per flag reserved (default 4, mis. `--co`). `--tier` baru
 # tertangkap mulai `--tie`: `--ti` adalah singkatan `--timeout` milik anak yang sah dan harus
 # tetap sampai ke anak. `--scenarios` baru mulai `--sce`, supaya `--scr…` tetap sampai ke
@@ -179,6 +216,16 @@ DEFAULT_JOBS = 3  # Lapis 2/5: tiap job mem-boot container PS + DB
 # --jobs. Default dikunci ke PSM_DEFAULTS resolver lewat test drift.
 DEFAULT_E2E_SLOTS = 6
 SLOT_POLL = 5  # detik antar-pass admisi bila tak ada anak yang selesai
+# Keeper warm (CAP-5, cell-contract.md > Config keys > psm_e2e_warm_ttl): menit idle sebelum
+# keeper membongkar dirinya. Default dikunci ke PSM_DEFAULTS resolver lewat test drift.
+DEFAULT_E2E_WARM_TTL = 60
+KEEPER_WAIT_TICK = 1.0   # detik antar-cek fase keeper-wait (<= 1 s; test mengecilkannya)
+WARM_STOP_SETTLE = 2.0   # detik menunggu Event stop run sebelum rc STOPPED iterasi = Iteration lost
+# Keeper stop di jalur stop/crash run ini sendiri: dibatasi jauh di bawah fl.JOB_STOP_GRACE
+# (--stop-job luar men-SIGKILL runner sesudah tenggat itu): SIGTERM, tunggu <= WARM_STOP_BOUND,
+# SIGKILL bila masih hidup, lalu fl.stop_job ber-grace WARM_STOP_JOB_GRACE (hapus container).
+WARM_STOP_BOUND = 10.0
+WARM_STOP_JOB_GRACE = 5
 
 # --- Penggabungan bukti per-versi ---------------------------------------------------------
 # Aturannya tinggal di sini, bersama satu-satunya yang menggabungkan. Sebelumnya ia CLI
@@ -651,12 +698,14 @@ CELL_KEYS = ("started_at", "finished_at", "scenario_set", "scenarios_run", "find
              "inconclusive", "authored_assertions", "bo_authed", "launch_error", "browser_notes",
              "console_errors", "screenshots", "phase_durations", "scenario_spans", "parallel_only")
 # State sel yang DISET anak (ps-e2e-run CHILD_SET_REASONS): `inconclusive` ber-reason ini
-# dipertahankan apa adanya, tanpa derive_state (seperti `not-run`). Hanya dua yang terakhir
-# membawa `errors` level-sel (sub-fase yang gagal).
-CHILD_SET_REASONS = ("crash", "parallel-unconfirmed", "sequential-reset")
-CELL_ERROR_REASONS = ("parallel-unconfirmed", "sequential-reset")
+# dipertahankan apa adanya, tanpa derive_state (seperti `not-run`). Hanya CELL_ERROR_REASONS
+# yang membawa `errors` level-sel (sub-fase yang gagal); `warm-reset`/`stopped` = iterasi warm
+# (CAP-5).
+CHILD_SET_REASONS = ("crash", "parallel-unconfirmed", "sequential-reset", "warm-reset", "stopped")
+CELL_ERROR_REASONS = ("parallel-unconfirmed", "sequential-reset", "warm-reset")
 UNCONFIRMED_REASON = "parallel-unconfirmed"  # rekaman terbaru begini -> admisi biaya 1 sekuensial
 STOPPED_CODES = (143, -15)  # anak yang di-reap dgn SIGTERM = dihentikan, tak pernah `crash`
+KILLED_CODES = (137, -9)    # keeper yang di-SIGKILL (mis. sesudah tenggat stop run lain)
 DOCKER_SKIP_REASON = "Docker tidak tersedia — Lapis 4 butuh flashlight; lewati, andalkan lapis lain."
 _CELL_TOKEN = re.compile(r"^([^:+,\s]+):([^:+,\s]+(?:\+[^:+,\s]+)*)$")
 
@@ -725,7 +774,9 @@ def read_e2e_config(path, fl):
     `psm_flashlight_tag_map`, `psm_flashlight_startup_timeout`, `psm_e2e_slots` (kosong =
     default; bukan bilangan bulat >= 1 = error, juga bila --slots diberikan), `psm_e2e_canary`
     (normalizer bersama ps-flashlight-run; tak sah = error menyebut key-nya, apa pun
-    `psm_e2e_enabled` — run ini tak membacanya). Error -> InputError."""
+    `psm_e2e_enabled` — run ini tak membacanya), `psm_e2e_warm_ttl` (seperti psm_e2e_slots:
+    kosong/absen = DEFAULT_E2E_WARM_TTL; bukan bilangan bulat >= 1 = error, warm atau tidak —
+    tak ada keeper yang dimulai). Error -> InputError."""
     try:
         cfg = fl.read_config_json(path) if path else {}
         versions = fl.normalize_versions(cfg.get("psm_target_versions"))
@@ -757,8 +808,18 @@ def read_e2e_config(path, fl):
         except ValueError:
             raise InputError(f"--config: psm_e2e_slots={cfg.get('psm_e2e_slots')!r} harus "
                              "bilangan bulat >= 1") from None
+    warm_ttl = cfg.get("psm_e2e_warm_ttl")
+    if isinstance(warm_ttl, str) and not warm_ttl.strip():
+        warm_ttl = None  # kosong = default
+    if warm_ttl is not None:
+        try:
+            warm_ttl = parse_slots(warm_ttl)
+        except ValueError:
+            raise InputError(f"--config: psm_e2e_warm_ttl={cfg.get('psm_e2e_warm_ttl')!r} harus "
+                             "bilangan bulat >= 1 (menit)") from None
     return {"versions": versions, "browsers": browsers, "tag_map": tag_map,
-            "startup_timeout": timeout, "slots": slots, "canary": canary}
+            "startup_timeout": timeout, "slots": slots, "canary": canary,
+            "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL}
 
 
 def parse_slots(raw):
@@ -831,7 +892,7 @@ def child_shape_ok(payload, ver):
 
 
 def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=None,
-                 state="inconclusive", errors=None, wait=None):
+                 state="inconclusive", errors=None, wait=None, phases=None, keeper_boot=None):
     """Satu rekaman histori (RECORD_KEYS persis). `reason` terisi = sel tanpa hasil anak
     (`crash`/`browser-unavailable`/`no-slots` dgn `state` inconclusive, atau `not-run`).
     State yang DISET anak dipertahankan apa adanya, tanpa derive_state: `not-run` (fail-fast
@@ -844,6 +905,9 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
     `ctx["run_id"]` (milik ps-run-layer: not-run/no-slots). `wait` = hasil `wait-slots`
     ({seconds, outcome}) yang digabung ke `phase_durations` (dict baru bila null). `tier` =
     `ctx["tier"]` (int `--tier`) di SETIAP jenis rekaman — semua lewat fungsi ini.
+    `phases` = fase tunggu lain sel ini (`keeper-wait`, `wait-slots#2`; CAP-5) yang digabung
+    SESUDAH `wait-slots`; `keeper_boot` = boot keeper ({boot_id, boot_phases, wall_clock}) yang
+    dibawa iterasi warm dari run yang menelurkan keeper (selain itu null).
     """
     rec = dict.fromkeys(RECORD_KEYS)
     if vres is not None:
@@ -861,7 +925,7 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
             rec[k] = cell.get(k)
     rec.update(version=ver, browser=engine, session=ctx["session"],
                source_fingerprint=ctx["fingerprint"], job_id=ctx["job_id"],
-               tier=ctx["tier"], keeper_boot=None)
+               tier=ctx["tier"], keeper_boot=keeper_boot)
     child_set = cell is not None and (
         cell.get("state") == "not-run"
         or (cell.get("state") == "inconclusive" and cell.get("reason") in CHILD_SET_REASONS))
@@ -876,9 +940,13 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
     else:
         st = pl.derive_state(rec, engine)
         rec.update(state=st["state"], conclusive=st["conclusive"], reason=st["reason"])
-    if wait is not None:
+    if wait is not None or phases:
         pd = rec["phase_durations"]
-        rec["phase_durations"] = {**(pd if isinstance(pd, dict) else {}), "wait-slots": wait}
+        pd = dict(pd) if isinstance(pd, dict) else {}
+        if wait is not None:
+            pd["wait-slots"] = wait
+        pd.update(phases or {})
+        rec["phase_durations"] = pd
     # Sel yang engine-nya tak pernah jalan: started_at = saat diadmisi, finished_at = saat ditulis.
     if pl.parse_utc(rec["started_at"]) is None:
         rec["started_at"] = admitted
@@ -889,9 +957,11 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
     return rec
 
 
-def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=None, wait=None):
+def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=None, wait=None,
+                      phases=None, keeper_boot=None):
     """Rekaman untuk satu anak yang selesai (bukan exit 2/stop/skipped). Return [record]."""
-    kw = {"admitted": admitted, "ctx": ctx, "run_id": run_id, "wait": wait}
+    kw = {"admitted": admitted, "ctx": ctx, "run_id": run_id, "wait": wait, "phases": phases,
+          "keeper_boot": keeper_boot}
     if not child_shape_ok(payload, ver):
         log(f"versi {ver}: output anak tak ada/tak terbaca/salah bentuk — sel diadmisi = crash")
         return [build_record(pl, ver, e, vres=None, cell=None, reason="crash", **kw)
@@ -956,6 +1026,9 @@ def _e2e_input(args, extra, fl, log):
     if args.scenarios_from_failed and n_cells != 1:
         raise InputError(f"--scenarios-from-failed butuh TEPAT SATU sel (--cells/--versions "
                          f"meresolusi {n_cells}) — failed set dibaca per sel")
+    if args.warm and n_cells != 1:
+        raise InputError(f"--warm butuh TEPAT SATU sel (--cells/--versions meresolusi {n_cells}) "
+                         "— keeper warm melayani satu (versi, browser)")
     extra, shot_base = split_screenshot_dir(extra)
     # Batas tunggu `no-slots` = batas startup kontrak: --startup-timeout passthrough, else
     # psm_flashlight_startup_timeout, else default skrip. <= 0 diterima (tanpa jatah tunggu).
@@ -984,9 +1057,25 @@ def _e2e_input(args, extra, fl, log):
         fingerprint = pl.source_fingerprint(args.module, args.reports_dir)
     except pl.PlanInputError as e:
         raise InputError(str(e)) from None
+    requested = None
+    if args.warm:
+        # Nilai DIMINTA (sebelum `auto` di-resolve / port mengambang) yang dibandingkan
+        # pre-iteration check dgn `requested` session.json — SATU fungsi milik ps-e2e-run, jadi
+        # default tak pernah digandakan di sini. Dihitung sekali, sebelum admisi.
+        (wver, _wb), = cells
+        wargv = [args.module, "--versions", wver, *extra,
+                 *(["--config", args.config] if args.config else [])]
+        try:
+            requested = e2e_module().warm_requested(wargv)
+        except SystemExit:
+            raise InputError("--warm: passthrough/--config ditolak parser ps-e2e-run (lihat pesan "
+                             "di atas) — nilai yang diminta keeper tak bisa dihitung") from None
+        except Exception as e:  # noqa: BLE001 — config tak terbaca dsb. = error input
+            raise InputError(f"--warm: nilai yang diminta keeper tak bisa dihitung: {e}") from None
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
             "fingerprint": fingerprint, "slots": slots, "startup_timeout": startup_timeout,
-            "tier": tier, "browsers": list(cfg["browsers"])}
+            "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
+            "warm_requested": requested}
 
 
 def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
@@ -1026,6 +1115,108 @@ def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
 def _count_error_tail(err):
     """Ekor galat hitungan docker: 200 karakter terakhir, whitespace diringkas jadi satu spasi."""
     return " ".join(str(err).split())[-200:]
+
+
+# --- Keeper warm (CAP-5, cell-contract.md > Warm container) ---------------------------------
+def keeper_liveness(fl, warm_id, info):
+    """'live'|'foreign'|'dead' untuk keeper `warm_id` (Design Notes > Lookup and liveness) —
+    SATU helper untuk lookup, pre-iteration check dan Teardown (test men-stub-nya).
+
+    live: entri registry Job ID warm `alive` (entry_state), atau — selama belum ada entri —
+    `keeper_pid` di `info` (`starting`/session.json) hidup dan cmdline-nya memuat `--keep-warm`
+    dan warm-id. foreign: entrinya `foreign` (tak pernah di-attach, dihapus, atau dihentikan).
+    dead: selain itu."""
+    try:
+        entries = fl._registry_entries(warm_id).get(warm_id, [])
+    except OSError:
+        entries = []
+    if entries:
+        states = []
+        for e in entries:
+            try:
+                states.append(fl.entry_state(e)[0])
+            except Exception:  # noqa: BLE001 — entri rusak = tak hidup
+                states.append("dead")
+        if "alive" in states:
+            return "live"
+        return "foreign" if "foreign" in states else "dead"
+    pid = (info or {}).get("keeper_pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and fl._pid_alive(pid):
+        cmd = fl._proc_cmdline(pid) or ""
+        if "--keep-warm" in cmd and warm_id in cmd:
+            return "live"
+    return "dead"
+
+
+def warm_candidates(fl, owner, module_real, version_ok):
+    """[(warm_id, info, punya session.json?)] direktori `<WARM_DIR>/<warm-id>/` yang session.json-
+    nya, else `starting`-nya, menamai `owner`, `module_real` dan versi yang lolos `version_ok`.
+    Nama yang gagal JOB_RE, entri bukan milik euid ini, atau direktori tanpa file yang ter-parse
+    tak menamai siapa pun. Kepercayaan WARM_DIR dicek pemanggil (warm_dir_status)."""
+    out = []
+    try:
+        names = sorted(os.listdir(fl.WARM_DIR))
+    except OSError:
+        return out
+    for name in names:
+        d = fl.warm_entry_dir(name)
+        if d is None:
+            continue
+        sess = fl.read_private_json(d / fl.WARM_SESSION)
+        info = sess if sess is not None else fl.read_private_json(d / fl.WARM_STARTING)
+        if not info or info.get("owner") != owner or info.get("module") != module_real:
+            continue
+        ver = info.get("version")
+        if isinstance(ver, str) and version_ok(ver):
+            out.append((name, info, sess is not None))
+    return out
+
+
+def delete_warm(fl, warm_id):
+    """Hapus `<WARM_DIR>/<warm-id>/` dan `<WARM_DIR>/<warm-id>.result.json` (keeper mati / keluar
+    sebelum session.json). Container dibiarkan ke `--cleanup-orphans`."""
+    if fl.warm_entry_dir(warm_id) is not None:
+        shutil.rmtree(fl.WARM_DIR / warm_id, ignore_errors=True)
+    try:
+        (fl.WARM_DIR / f"{warm_id}.result.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _keeper_popen(cmd, stderr):
+    """Spawn keeper (diganti test): Popen PID = PID keeper (interpreter langsung, seperti
+    WORKER_CMD ps-e2e-run), sesi baru, stdin/stdout DEVNULL, stderr ke `<reports>/<warm-id>.stderr.log`."""
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=stderr, start_new_session=True)
+
+
+def _keeper_result(fl, path, rc):
+    """(`errors`, `boot_phases`) dari `-o` keeper yang keluar sebelum session.json (dibaca
+    O_NOFOLLOW, milik euid ini). Hilang / bukan objek ber-`errors` list dan `boot_phases`
+    dict-atau-null -> errors `keeper exited rc=<rc> without result`, boot_phases null."""
+    data = fl.read_private_json(path)
+    if (isinstance(data, dict) and isinstance(data.get("errors"), list)
+            and (data.get("boot_phases") is None or isinstance(data.get("boot_phases"), dict))):
+        return list(data["errors"]), data.get("boot_phases")
+    return [f"keeper exited rc={rc} without result"], None
+
+
+def _with_run_id(cmd, run_id):
+    """argv dgn nilai `--run-id` diganti `run_id` (klaim baru / RUN_ID iterasi)."""
+    out = list(cmd)
+    i = out.index("--run-id")
+    out[i + 1] = run_id
+    return out
+
+
+WARM_SESSION_TYPES = {"owner": str, "module": str, "version": str, "image_tag": str,
+                      "boot_id": str}
+WARM_REQUESTED_KEYS = ("orchestrator", "ps_domain", "db_image", "admin_path")
+
+
+class _WarmTransient(Exception):
+    """Pre-iteration check tak bisa memutuskan (health `unknown` / daemon tak terjangkau):
+    fallback dingin `warm-error`, keeper TAK dihentikan."""
 
 
 class _SlotRun:
@@ -1084,6 +1275,28 @@ class _SlotRun:
         self.note = None             # detail ALIVE sebelum hitungan pertama
         self.tokens = []
         self.budget, self.accum, self.last_tick, self.last_pass = 0.0, False, None, None
+        self.ex = None
+        # --- container warm (CAP-5): satu sel; rantai lookup -> start/keeper-wait -> attach ---
+        self.warm = bool(getattr(args, "warm", False))
+        self.module_real = os.path.realpath(args.module)
+        self.extra, self.script = list(extra), script
+        self.warm_ttl = inp.get("warm_ttl") or DEFAULT_E2E_WARM_TTL
+        self.requested = inp.get("warm_requested")
+        self.wait_name = {}                          # versi -> nama fase tunggu yang terbuka
+        self.more = {v: {} for v in self.versions}   # fase sel lain: keeper-wait, wait-slots#2
+        self.rec_run_id, self.rec_keeper_boot = {}, {}
+        self.warm_ver = self.versions[0] if self.warm else None
+        self.warm_kind = None                        # keeper | attach | cold
+        self.warm_id = self.warm_info = self.warm_proc = None
+        self.warm_spawned = False                    # run ini yang menelurkan keeper
+        self.warm_future = None
+        self.keeper_boot = None
+        self.iter_run_id = None
+        self.stop_event = threading.Event()          # diset pada JobStopped run ini
+        self.kw_lock = threading.Lock()              # tutup keeper-wait vs set Event: satu menang
+        self.kw_window = self.kw_closed = False
+        self.kw_phase = None
+        self.warm_flag = threading.Event()           # session.json terlihat / keeper keluar
 
     def _unconfirmed_versions(self, cfg_browsers):
         """Versi yang WAJIB diadmisi biaya 1 sekuensial: salah satu sel terkonfigurasinya
@@ -1148,6 +1361,10 @@ class _SlotRun:
         if w is None:
             return None
         res = w.end(outcome)
+        name = self.wait_name.get(ver, "wait-slots")
+        if name != "wait-slots":
+            # tunggu kedua (fallback dingin CAP-5): `wait-slots#2`, bukan pengganti wait-slots
+            return self.more[ver].setdefault(name, res)
         self.wait_res.setdefault(ver, res)
         return self.wait_res[ver]
 
@@ -1241,13 +1458,13 @@ class _SlotRun:
         for ver in list(self.queue):
             if self.append_error:
                 break
-            wait = self._close_wait(ver, outcome)
+            self._close_wait(ver, outcome)
             decided = utc_now()
             ok = True
             for e in self.engines_of[ver]:
                 rec = build_record(self.pl, ver, e, vres=None, cell=None, reason=reason,
                                    admitted=decided, ctx=self.ctx, state=state, errors=errors,
-                                   wait=wait)
+                                   wait=self.wait_res.get(ver), phases=self.more.get(ver))
                 ok = self._append(rec) and ok
             out.append((ver, ok))
         self.queue = []
@@ -1318,7 +1535,9 @@ class _SlotRun:
             return
         records = records_for_child(self.pl, ver, self.engines_of[ver], payload,
                                     self.admitted[ver], self.ctx, self.log,
-                                    run_id=self.claim_of[ver], wait=self.wait_res.get(ver))
+                                    run_id=self.rec_run_id.get(ver, self.claim_of[ver]),
+                                    wait=self.wait_res.get(ver), phases=self.more.get(ver),
+                                    keeper_boot=self.rec_keeper_boot.get(ver))
         if any(r["reason"] == "crash" for r in records):
             self.keep = True
         failed = None
@@ -1362,6 +1581,12 @@ class _SlotRun:
                     break
                 cost, seq = adm
                 self.queue.pop(0)
+                if self.warm and ver == self.warm_ver and self.warm_kind == "keeper":
+                    charged = self._admit_keeper(ver, tokens)
+                    if charged is not None:
+                        total += charged
+                        continue
+                    # WARM_DIR tak tepercaya di lookup ulang: sel dingin biasa (kind `cold`).
                 self.cmds[ver] = [*self.base_cmds[ver], "--slot-cost", str(cost),
                                   *(["--sequential-browsers"] if seq else [])]
                 if seq and ver not in self.forced_seq:
@@ -1405,8 +1630,15 @@ class _SlotRun:
             self.waits[ver] = self.fl.wait_phase(self.logs[ver], ver, "wait-slots",
                                                  self._wait_detail).start()
         self._cleanup()
-        self.note = "first count pending"
         self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.versions)))
+        # Teardown (CAP-5): keeper owner ini untuk module ini — run tanpa --warm: semua versi;
+        # run --warm: versi lain — dihentikan DI DALAM wait-slots pertama, sebelum hitungan
+        # pertama; lalu lookup run --warm yang menetapkan kind sel.
+        self.note = "stopping keepers"
+        self._teardown_keepers()
+        if self.warm:
+            self._warm_first_lookup()
+        self.note = "first count pending"
         first = True
         while self.queue or self.running:
             if not first:
@@ -1416,10 +1648,17 @@ class _SlotRun:
                     time.sleep(SLOT_POLL)
             first = False
             self._tick()
+            if self.warm and self.warm_flag.is_set():
+                # session.json terlihat / keeper keluar: klaim keeper dilepas di thread utama.
+                self.warm_flag.clear()
+                self._release_claim(self.warm_ver)
             done = sorted((f for f in self.running if f.done()),
                           key=lambda f: self.order[self.running[f]])
             for fut in done:
                 ver = self.running.pop(fut)
+                if fut is self.warm_future:
+                    self._on_warm_reaped(ver, fut)
+                    continue
                 try:
                     rc = fut.result()
                 except Exception:  # runner meledak = anak tanpa output (crash), bukan crash kita
@@ -1432,9 +1671,610 @@ class _SlotRun:
                 self._no_slots()
             self.accum = bool(self.queue) and not self.running and self._admitting()
 
+    # --- container warm (CAP-5, cell-contract.md > Warm container) ------------------------
+    def _lookup(self):
+        """Lookup keeper owner ini untuk (module realpath, V). Return (status, warm_id|alasan,
+        info, punya session.json?) — status `untrusted` (WARM_DIR, `create`), `live` atau `none`.
+        Keeper `dead` dihapus direktorinya (container ke --cleanup-orphans) dan tak dihitung;
+        `foreign` tak pernah disentuh. Pemanggil memegang slots.lock."""
+        fl = self.fl
+        status, why = fl.warm_dir_status(create=True)
+        if status != "trusted":
+            return "untrusted", why, None, False
+        ver = self.warm_ver
+        for wid, info, has_s in warm_candidates(fl, self.args.session, self.module_real,
+                                                lambda v: v == ver):
+            state = keeper_liveness(fl, wid, info)
+            if state == "live":
+                return "live", wid, info, has_s
+            if state == "dead":
+                delete_warm(fl, wid)
+        return "none", None, None, False
+
+    def _teardown_keepers(self):
+        """Teardown: keeper HIDUP owner ini (`--session`) untuk module ini — semua versi, atau
+        versi selain V pada run `--warm` — dihentikan satu per satu (Keeper stop). Pindai di
+        bawah slots.lock (dilepas selama menghentikan); yang mati dihapus direktorinya."""
+        fl = self.fl
+        version_ok = (lambda v: v != self.warm_ver) if self.warm else (lambda v: True)
+        stops = []
+        with self._slots_lock():
+            if fl.warm_dir_status()[0] == "trusted":
+                for wid, info, _s in warm_candidates(fl, self.args.session, self.module_real,
+                                                     version_ok):
+                    state = keeper_liveness(fl, wid, info)
+                    if state == "live":
+                        stops.append((wid, info))
+                    elif state == "dead":
+                        delete_warm(fl, wid)
+        for wid, info in stops:
+            self.log(f"teardown: keeper {wid} (versi {info.get('version')}) milik sesi ini "
+                     "dihentikan sebelum hitungan slot")
+            self._keeper_stop(wid, info)
+
+    def _keeper_stop(self, wid, info=None, proc=None, bounded=False):
+        """Keeper stop: `fl.stop_job(warm-id)`. Keeper yang menelurkan run ini disinyal & ditunggu
+        lewat Popen-nya dulu; keeper yang hidup HANYA lewat `starting` (belum ada entri registry)
+        di-SIGTERM `keeper_pid`-nya (dicek ulang aturan live), ditunggu <= JOB_STOP_GRACE, SIGKILL
+        sesudahnya. Galat dilog, tak pernah fatal.
+
+        `bounded` (jalur stop / crash run ini sendiri): tunggu <= WARM_STOP_BOUND (bukan
+        JOB_STOP_GRACE) dan `fl.stop_job(grace=WARM_STOP_JOB_GRACE)`, supaya runner masih sampai
+        `finish` & exit 143 sebelum --stop-job luar men-SIGKILL-nya."""
+        fl = self.fl
+        grace = WARM_STOP_BOUND if bounded else fl.JOB_STOP_GRACE
+        try:
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=grace)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        try:
+                            proc.wait(timeout=2 if bounded else 10)
+                        except subprocess.TimeoutExpired:
+                            pass
+            elif info is not None:
+                try:
+                    has_entry = bool(fl._registry_entries(wid).get(wid))
+                except OSError:
+                    has_entry = False
+                pid = info.get("keeper_pid")
+                if not has_entry and keeper_liveness(fl, wid, info) == "live":
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError as e:
+                        self.log(f"peringatan: SIGTERM keeper {wid} (pid {pid}) gagal ({e})")
+                    deadline = time.monotonic() + grace
+                    while time.monotonic() < deadline and keeper_liveness(fl, wid, info) == "live":
+                        time.sleep(0.2)
+                    if keeper_liveness(fl, wid, info) == "live":
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+            res = fl.stop_job(wid, grace=WARM_STOP_JOB_GRACE) if bounded else fl.stop_job(wid)
+            self.log(f"keeper {wid} dihentikan (--stop-job: {res.get('status')})")
+        except Exception as e:  # noqa: BLE001 — keeper stop tak boleh mematikan run
+            self.log(f"peringatan: keeper {wid} gagal dihentikan ({e})")
+
+    def _log_job_ids(self):
+        self.log(f"warm: job {self.ctx['job_id']} + warm job {self.warm_id} (keeper "
+                 f"{self.warm_ver}; hentikan: ps-flashlight-run.py --stop-job {self.warm_id})")
+
+    def _submit_warm(self):
+        self.warm_future = self.ex.submit(self._warm_task)
+        self.running[self.warm_future] = self.warm_ver
+
+    def _to_attach(self, wid, info, has_session):
+        """Sel `attach`: keeper hidup ada — tak diadmisi slot; wait-slots ditutup `ok` & sel
+        dianggap diadmisi SAAT itu. Tanpa session.json (keeper masih `starting`) = keeper-wait."""
+        ver = self.warm_ver
+        with self.kw_lock:
+            self.warm_kind = "attach"
+            self.warm_id, self.warm_info = wid, info
+            self.kw_window = not has_session
+        self._close_wait(ver, "ok")
+        self.admitted[ver] = utc_now()
+        self._log_job_ids()
+        self._submit_warm()
+
+    def _warm_first_lookup(self):
+        """Lookup pertama (di wait-slots pertama, sesudah cleanup & Teardown) yang menetapkan kind."""
+        ver = self.warm_ver
+        with self._slots_lock():
+            status, wid, info, has_s = self._lookup()
+            if status == "untrusted":
+                self.log(f"warm-dir-untrusted: {self.fl.WARM_DIR} ({wid}) — sel {ver} boot dingin, "
+                         "tanpa keeper")
+                self.warm_kind = "cold"
+            elif status == "live":
+                self.queue.remove(ver)
+                self._to_attach(wid, info, has_s)
+            else:
+                self.warm_kind = "keeper"
+
+    def _warm_record(self, ver, reason, errors, boot_phases, boot_id, run_id):
+        """Rekaman `keeper-start` / `stopped` keeper-wait: `boot: warm`, fase wait-slots (+
+        keeper-wait), `errors`/`boot_phases` diberikan, `keeper_boot` null."""
+        rec = build_record(self.pl, ver, self.engines_of[ver][0], vres=None, cell=None,
+                           reason=reason, admitted=self.admitted.get(ver) or utc_now(),
+                           ctx=self.ctx, run_id=run_id, errors=errors,
+                           wait=self.wait_res.get(ver), phases=self.more.get(ver))
+        rec.update(boot="warm", boot_id=boot_id, boot_phases=boot_phases)
+        return rec
+
+    def _admit_keeper(self, ver, tokens):
+        """Admisi sel `keeper` (biaya 1) di bawah slots.lock. Lookup diulang: keeper ditemukan ->
+        `attach` (klaim tak diambil, return 0); WARM_DIR tak tepercaya -> None (sel dingin biasa);
+        else spawn keeper (return biaya yang tetap diklaim)."""
+        status, wid, info, has_s = self._lookup()
+        if status == "untrusted":
+            self.log(f"warm-dir-untrusted: {self.fl.WARM_DIR} ({wid}) — sel {ver} boot dingin, "
+                     "tanpa keeper")
+            self.warm_kind = "cold"
+            return None
+        if status == "live":
+            self._to_attach(wid, info, has_s)
+            return 0
+        return self._spawn_keeper(ver, tokens)
+
+    def _spawn_keeper(self, ver, tokens):
+        """Spawn keeper di bawah slots.lock: klaim RUN_ID (biaya 1), direktori warm dibuat SEBELUM
+        Popen, `starting` ditulis SESUDAHNYA. Gagal buat direktori / log stderr / Popen: direktori
+        dihapus, klaim dilepas, rekaman `keeper-start` (tanpa keeper-wait). Return biaya diklaim."""
+        fl = self.fl
+        wid = fl.make_job_id(self.module_name, "e2e-warm")
+        claim = self.claim_of[ver]
+        self.own_claims[ver] = {"run": claim, "cost": 1}
+        self._write_claims()
+        tokens.append(f"claim:{self.ctx['job_id']}/{claim}=1")
+        self._close_wait(ver, "ok")
+        self.admitted[ver] = utc_now()
+        with self.kw_lock:  # warm-id disimpan SEBELUM Popen: JobStopped sejak kini = keeper-wait
+            self.warm_kind = "keeper"
+            self.warm_id, self.warm_spawned, self.kw_window = wid, True, True
+        d = fl.WARM_DIR / wid
+        reports = Path(self.args.reports_dir)
+        cmd = [sys.executable, str(self.script), self.args.module, "--versions", ver,
+               "--keep-warm", "--job-id", wid, "--run-id", claim, "--slot-cost", "1",
+               "--progress-file", str(reports / f"{wid}.progress.log"),
+               "--warm-ttl", str(self.warm_ttl), "--warm-owner", self.args.session,
+               "-o", str(fl.WARM_DIR / f"{wid}.result.json"), *self.extra]
+        created = False
+        try:
+            os.mkdir(d, 0o700)
+            created = True
+            with open(reports / f"{wid}.stderr.log", "ab") as err_fh:
+                self.warm_proc = _keeper_popen(cmd, err_fh)
+        except OSError as e:
+            if created:
+                shutil.rmtree(d, ignore_errors=True)
+            with self.kw_lock:
+                self.kw_window = False
+            self.own_claims.pop(ver, None)
+            self._write_claims()
+            self.log(f"keeper-start: keeper {wid} gagal di-spawn ({e})")
+            self._append(self._warm_record(ver, "keeper-start", [f"keeper spawn failed: {e}"],
+                                           None, claim, claim))
+            return 0
+        starting = {"owner": self.args.session, "module": self.module_real, "version": ver,
+                    "keeper_pid": self.warm_proc.pid}
+        try:
+            fl.write_private_json(d / fl.WARM_STARTING, starting)
+        except OSError as e:
+            self.log(f"peringatan: `starting` keeper {wid} gagal ditulis ({e}) — run lain baru "
+                     "mengenali keeper ini begitu session.json ada")
+        self.warm_info = starting
+        self._log_job_ids()
+        self._submit_warm()
+        return 1
+
+    # task executor: keeper-wait -> attach -> pre-iteration check -> iterasi
+    def _fallback(self, reason, detail):
+        self.log(f"{reason}: {detail} — sel {self.warm_ver} boot dingin (fallback)")
+        return ("fallback", reason)
+
+    def _close_kw(self, outcome):
+        """Tutup keeper-wait (task) — hanya bila Event stop BELUM diset (satu kunci dgn thread
+        utama: tepat satu menang). Lalu tandai versi (klaim keeper dilepas thread utama)."""
+        with self.kw_lock:
+            if self.stop_event.is_set():
+                return False
+            if self.kw_phase is not None:
+                self.more[self.warm_ver]["keeper-wait"] = self.kw_phase.end(outcome)
+            self.kw_closed, self.kw_window = True, False
+        self.warm_flag.set()
+        return True
+
+    def _warm_task(self):
+        """Satu task executor. Return ("child", rc) | ("keeper-start", errors, boot_phases) |
+        ("fallback", alasan) | ("input-error", rc) | ("stopped",) (Event: tanpa efek samping)."""
+        try:
+            if self.kw_window:
+                out = self._keeper_wait()
+                if out is not None:
+                    return out
+            return self._attach_run()
+        except Exception as e:  # noqa: BLE001 — jaring terakhir: galat executor = fallback
+            self.log(f"warm-error: {type(e).__name__}: {e}")
+            return ("fallback", "warm-error")
+
+    def _keeper_wait(self):
+        """Fase `keeper-wait` (log versi, ALIVE menyebut log keeper). Tick <= KEEPER_WAIT_TICK:
+        Event -> kembali tanpa efek; session.json DICEK SEBELUM keluarnya keeper. None = lanjut
+        attach."""
+        fl, ver, wid = self.fl, self.warm_ver, self.warm_id
+        d = fl.WARM_DIR / wid
+        keeper_log = str(Path(self.args.reports_dir) / f"{wid}.progress.log")
+        try:
+            with self.kw_lock:
+                if self.stop_event.is_set():
+                    return ("stopped",)
+                self.kw_phase = fl.wait_phase(self.logs[ver], ver, "keeper-wait",
+                                              f"keeper {wid} log {keeper_log}").start()
+            while True:
+                if self.stop_event.is_set():
+                    return ("stopped",)
+                if os.path.lexists(d / fl.WARM_SESSION):
+                    return None if self._close_kw("ok") else ("stopped",)
+                if self.warm_proc is not None:
+                    rc = self.warm_proc.poll()
+                    if rc is not None:
+                        return self._keeper_exited(rc)
+                elif keeper_liveness(fl, wid, self.warm_info) != "live":
+                    if not self._close_kw("keeper-gone"):
+                        return ("stopped",)
+                    return self._fallback("keeper-gone", f"keeper {wid} keluar sebelum "
+                                          "session.json")
+                time.sleep(KEEPER_WAIT_TICK)
+        except Exception as e:  # noqa: BLE001 — galat executor (Runner chain)
+            if not self._close_kw("warm-error"):
+                return ("stopped",)
+            self.log(f"warm-error: keeper-wait: {type(e).__name__}: {e} — keeper {wid} dibiarkan "
+                     "(Teardown / stop keeper orkestrator / TTL)")
+            return ("fallback", "warm-error")
+
+    def _keeper_exited(self, rc):
+        """Keeper yang DITELURKAN run ini keluar sebelum session.json: rc 2 = input-error; rc di
+        STOPPED_CODES atau KILLED_CODES (SIGKILL, mis. sesudah tenggat stop run lain) = dihentikan
+        pihak lain (`keeper-stopped`, fallback dingin, tanpa rekaman); rc bukan-nol TANPA berkas
+        `-o` = keeper sudah melewati session.json (ia menulis `-o` hanya sebelumnya) -> `keeper-gone`
+        (fallback dingin, tanpa rekaman); selain itu `keeper-start` (errors/boot_phases dari `-o`).
+        `-o` & direktori dihapus."""
+        fl, wid = self.fl, self.warm_id
+        result = fl.WARM_DIR / f"{wid}.result.json"
+        if rc == 2:
+            outcome = "input-error"
+        elif rc in STOPPED_CODES or rc in KILLED_CODES:
+            outcome = "keeper-stopped"
+        elif rc != 0 and not os.path.lexists(result):
+            outcome = "keeper-gone"
+        else:
+            outcome = "keeper-start"
+        errors, boot_phases = (_keeper_result(fl, result, rc)
+                               if outcome == "keeper-start" else (None, None))
+        if not self._close_kw(outcome):
+            return ("stopped",)
+        delete_warm(fl, wid)
+        if outcome == "input-error":
+            return ("input-error", rc)
+        if outcome == "keeper-stopped":
+            return self._fallback("keeper-stopped", f"keeper {wid} dihentikan pihak lain (rc={rc}) "
+                                  "sebelum session.json")
+        if outcome == "keeper-gone":
+            return self._fallback("keeper-gone", f"keeper {wid} keluar rc={rc} tanpa -o — sudah "
+                                  "melewati session.json")
+        self.log(f"keeper-start: keeper {wid} keluar rc={rc} sebelum session.json")
+        return ("keeper-start", errors, boot_phases)
+
+    def _precheck(self, sess):
+        """Pre-iteration check (di bawah lease) atas session.json. Return alasan mismatch | None.
+        Health `unknown`, atau `gone` saat daemon tak terjangkau, = _WarmTransient (bukan
+        Mismatch: keeper tak dihentikan)."""
+        if not isinstance(sess, dict):
+            return "session.json tak terbaca / bukan objek"
+        ver = self.warm_ver
+        for k, typ in WARM_SESSION_TYPES.items():
+            if not isinstance(sess.get(k), typ):
+                return f"session.json: `{k}` hilang / salah tipe"
+        expect = {"owner": self.args.session, "module": self.module_real, "version": ver,
+                  "image_tag": self.ctx["tags"][ver]}
+        for k, v in expect.items():
+            if sess[k] != v:
+                return f"{k} berbeda (keeper {sess[k]!r}, diminta {v!r})"
+        req = sess.get("requested")
+        if not isinstance(req, dict):
+            return "session.json: `requested` hilang / salah tipe"
+        for k in WARM_REQUESTED_KEYS:
+            if not isinstance(req.get(k), str):
+                return f"session.json: `requested.{k}` hilang / salah tipe"
+            if req[k] != (self.requested or {}).get(k):
+                return (f"requested {k} berbeda (keeper {req[k]!r}, diminta "
+                        f"{(self.requested or {}).get(k)!r})")
+        resolved = sess.get("resolved")
+        if not isinstance(resolved, dict) or not isinstance(resolved.get("ps_domain"), str):
+            return "session.json: `resolved.ps_domain` hilang / salah tipe"
+        inode = sess.get("module_inode")
+        if not (isinstance(inode, list) and len(inode) == 2
+                and all(isinstance(x, int) and not isinstance(x, bool) for x in inode)):
+            return "session.json: `module_inode` hilang / salah tipe"
+        try:
+            st = os.stat(self.module_real)
+        except OSError as e:
+            return f"module {self.module_real} tak bisa di-stat ({e}) — module_inode tak terbandingkan"
+        if inode != [st.st_dev, st.st_ino]:
+            return (f"module_inode berbeda (keeper {inode}, kini {[st.st_dev, st.st_ino]}) — "
+                    "direktori module diganti, bind mount masih pohon lama")
+        container = sess.get("session")
+        if not isinstance(container, dict) or not isinstance(container.get("ps_container"), str):
+            return "session.json: `session.ps_container` hilang / salah tipe"
+        health = self.fl._health_status(container["ps_container"])
+        if health == "unknown" or (health == "gone" and not self.fl.docker_available()):
+            # docker inspect timeout / daemon tak terjangkau: sementara, bukan bukti mismatch —
+            # keeper dibiarkan (warm-error, fallback dingin).
+            raise _WarmTransient(f"health container {health} (docker inspect timeout / daemon "
+                                 "tak terjangkau)")
+        if health != "healthy":
+            return f"container tak healthy ({health})"
+        return None
+
+    def _maybe_keeper_stop(self, wid, info, why):
+        """Keeper stop dari task (Mismatch / Reset fails / Iteration lost) — dilewati bila run ini
+        sendiri sedang dihentikan (Event): keeper diserahkan ke stop keeper orkestrator / TTL."""
+        if self.stop_event.is_set():
+            self.log(f"keeper {wid}: tak dihentikan ({why}) — run ini sendiri sedang dihentikan")
+            return
+        self.log(f"keeper {wid} dihentikan: {why}")
+        self._keeper_stop(wid, info, proc=self.warm_proc)
+
+    def _after_iteration(self, rc, wid, info):
+        """Sesudah anak iterasi di-reap (lease masih dipegang): Iteration lost (rc None, rc di
+        STOPPED_CODES — sesudah menunggu Event <= WARM_STOP_SETTLE — atau hasil tak terbaca) atau
+        sel `warm-reset` -> Keeper stop. Anak exit 2 (input ditolak, container tak disentuh) dan
+        `skipped` tak menghentikan keeper."""
+        ver = self.warm_ver
+        if rc == 2:
+            return
+        payload = None
+        if rc is not None:
+            try:
+                payload = json.loads(Path(self.outs[ver]).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                payload = None
+        if isinstance(payload, dict) and payload.get("status") == "skipped":
+            return
+        if rc is None or rc in STOPPED_CODES or not child_shape_ok(payload, ver):
+            if rc in STOPPED_CODES:
+                self.stop_event.wait(WARM_STOP_SETTLE)
+            self._maybe_keeper_stop(wid, info, f"Iteration lost (rc={rc}) — container bisa "
+                                    "setengah ter-reset")
+            return
+        cells = payload["versions"][ver]["cells"]
+        if any(isinstance(c, dict) and c.get("reason") == "warm-reset" for c in cells.values()):
+            self._maybe_keeper_stop(wid, info, "warm-reset (reset iterasi gagal)")
+
+    def _attach_run(self):
+        """Attach di bawah lease non-blocking, pre-iteration check, lalu anak `--use-warm`."""
+        fl, ver, wid = self.fl, self.warm_ver, self.warm_id
+        if self.stop_event.is_set():
+            return ("stopped",)
+        d = fl.WARM_DIR / wid
+        fd, locked, spawned, sess = None, False, False, None
+        try:
+            try:
+                fd = os.open(d / fl.WARM_LEASE, os.O_RDWR | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                return self._fallback("keeper-gone", f"lease keeper {wid} tak ada")
+            except OSError as e:
+                return self._fallback("lease-error", f"open lease: {e}")
+            try:
+                if os.fstat(fd).st_uid != os.geteuid():
+                    return self._fallback("lease-error", "lease bukan milik euid ini")
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return self._fallback("lease-held", f"lease keeper {wid} dipegang iterasi lain")
+            except OSError as e:
+                return self._fallback("lease-error", f"flock lease: {e}")
+            locked = True
+            try:
+                os.utime(fd)
+            except OSError as e:
+                return self._fallback("lease-error", f"utime lease: {e}")
+            if not os.path.lexists(d / fl.WARM_SESSION):
+                return self._fallback("keeper-gone", f"session.json keeper {wid} tak ada sesudah "
+                                      "flock")
+            state = keeper_liveness(fl, wid, self.warm_info)
+            if state == "dead":
+                delete_warm(fl, wid)
+                return self._fallback("keeper-dead", f"keeper {wid} tak hidup lagi — direktori "
+                                      "sesi dihapus, container ke --cleanup-orphans")
+            if state != "live":  # `foreign`: tak pernah dihapus/dihentikan (seperti _lookup)
+                return self._fallback("keeper-foreign", f"keeper {wid} kini {state} — tak "
+                                      "di-attach, direktori dibiarkan")
+            sess = fl.read_private_json(d / fl.WARM_SESSION)
+            try:
+                why = self._precheck(sess)
+            except _WarmTransient as e:
+                return self._fallback("warm-error", f"pre-iteration check keeper {wid}: {e} — "
+                                      "keeper tak dihentikan")
+            if why is not None:
+                if self.stop_event.is_set():
+                    return ("stopped",)
+                self.log(f"keeper {wid} dihentikan: mismatch")
+                self._keeper_stop(wid, sess or self.warm_info, proc=self.warm_proc)
+                return self._fallback("mismatch", why)
+            if self.warm_spawned:
+                bid, bph, wall = (sess.get("boot_id"), sess.get("boot_phases"),
+                                  sess.get("wall_clock"))
+                self.keeper_boot = {
+                    "boot_id": bid if isinstance(bid, str) else None,
+                    "boot_phases": bph if isinstance(bph, dict) else None,
+                    "wall_clock": (wall if isinstance(wall, (int, float))
+                                   and not isinstance(wall, bool) else None)}
+            if self.stop_event.is_set():
+                return ("stopped",)
+            self.iter_run_id = uuid.uuid4().hex[:12]
+            cmd = [*_with_run_id(self.base_cmds[ver], self.iter_run_id), "--use-warm", wid]
+            self.cmds[ver] = cmd
+            self.log(f"warm: iterasi {ver} di keeper {wid} (run {self.iter_run_id})")
+            spawned = True
+            rc = _spawn(cmd)
+            self._after_iteration(rc, wid, sess)
+            return ("child", rc)
+        except Exception as e:  # noqa: BLE001 — galat executor (Runner chain)
+            if spawned:
+                self.log(f"versi {ver}: iterasi warm meledak sesudah spawn ({e}) — Iteration lost")
+                self._maybe_keeper_stop(wid, sess or self.warm_info, "Iteration lost (exception)")
+                return ("child", None)
+            self.log(f"warm-error: {type(e).__name__}: {e}")
+            return ("fallback", "warm-error")
+        finally:
+            if fd is not None:
+                if locked:
+                    try:
+                        os.utime(fd)  # jam idle keeper dihitung dari lepas lease terakhir
+                    except OSError as e:
+                        self.log(f"peringatan: utime lease sebelum unlock gagal ({e})")
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                os.close(fd)
+
+    # thread utama
+    def _on_warm_reaped(self, ver, fut):
+        try:
+            res = fut.result()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"warm-error: task warm meledak ({e})")
+            res = ("fallback", "warm-error")
+        self.warm_future = None
+        self._release_claim(ver)  # klaim keeper (bila masih ada) dilepas SEBELUM klaim baru
+        self.warm_flag.clear()
+        kind = res[0]
+        if kind == "child":
+            self.rec_run_id[ver] = self.iter_run_id
+            if self.warm_spawned:
+                self.rec_keeper_boot[ver] = self.keeper_boot
+            self._on_reaped(ver, res[1])
+        elif kind == "keeper-start":
+            claim = self.claim_of[ver]
+            self._append(self._warm_record(ver, "keeper-start", res[1], res[2], claim, claim),
+                         force=True)
+        elif kind == "input-error":
+            self.log(f"error: versi {ver}: keeper {self.warm_id} menolak input (exit 2) — baca "
+                     f"{Path(self.args.reports_dir) / (self.warm_id + '.stderr.log')}")
+            self.exit2 = self.keep = True
+            self._fire(f"input-error after {ver}")
+        elif kind == "fallback":
+            self._requeue_cold(ver, res[1])
+
+    def _requeue_cold(self, ver, reason):
+        """Fallback dingin: diantre ulang dgn admisi normal & klaim RUN_ID baru; log versi tak
+        dikosongkan lagi; tunggu kedua = `wait-slots#2` (cleanup-orphans lagi sebelum hitungan
+        pertamanya; akumulator no-slots yang sama)."""
+        if self.warm_spawned:
+            self.log(f"versi {ver}: fallback dingin ({reason}) — keeper_boot keeper "
+                     f"{self.warm_id} tak dibawa rekaman")
+        self.keeper_boot = None
+        self.warm_kind = "cold"
+        self.claim_of[ver] = uuid.uuid4().hex[:12]
+        self.base_cmds[ver] = _with_run_id(self.base_cmds[ver], self.claim_of[ver])
+        self.wait_name[ver] = "wait-slots#2"
+        self.note = "cleanup-orphans running"
+        self.waits[ver] = self.fl.wait_phase(self.logs[ver], ver, "wait-slots#2",
+                                             self._wait_detail).start()
+        self.queue.append(ver)
+        self._cleanup()
+        self.note = "first count pending"
+
+    def on_stop(self):
+        """JobStopped run ini (thread utama, sebelum finish): set Event di bawah kunci keeper-wait.
+        Event menang (keeper-wait belum ditutup task) = kasus Stopped in keeper-wait: tunggu task
+        kembali, tutup keeper-wait `stopped`, append rekaman `stopped`, Keeper stop, buang task
+        dari `running`. Selain itu tak ada rekaman/keeper stop."""
+        if not self.warm:
+            return
+        with self.kw_lock:
+            self.stop_event.set()
+            won = self.kw_window and not self.kw_closed and self.warm_id is not None
+        fut = self.warm_future
+        try:
+            if not won:
+                if fut is not None:
+                    wait([fut], timeout=2 * KEEPER_WAIT_TICK + 1)
+                    if fut.done() and not fut.exception() and fut.result()[0] != "child":
+                        res = fut.result()
+                        if res[0] == "keeper-start" and fut in self.running:
+                            # Task sudah kembali `keeper-start` tapi loop belum me-reap-nya:
+                            # rekaman tetap di-append (force), tak dibuang diam-diam.
+                            claim = self.claim_of[self.warm_ver]
+                            self._append(self._warm_record(self.warm_ver, "keeper-start", res[1],
+                                                           res[2], claim, claim), force=True)
+                        self.running.pop(fut, None)  # tanpa anak: DONE rc=stopped dari finish
+                return
+            ver, wid = self.warm_ver, self.warm_id
+            if fut is not None:
+                wait([fut], timeout=2 * KEEPER_WAIT_TICK + 1)
+            if self.kw_phase is not None:
+                self.more[ver]["keeper-wait"] = self.kw_phase.end("stopped")
+            boot_id = None
+            try:
+                entries = self.fl._registry_entries(wid).get(wid) or []
+                boot_id = next((e.get("run") for e in entries if e.get("run")), None)
+            except OSError:
+                pass
+            run_id = self.claim_of[ver] if self.warm_spawned else self.fl.RUN_ID
+            self.log(f"dihentikan di keeper-wait: sel {ver}:{self.engines_of[ver][0]} = stopped; "
+                     f"keeper {wid} dihentikan")
+            self._append(self._warm_record(ver, "stopped", [], None, boot_id, run_id))
+            self._keeper_stop(wid, self.warm_info, proc=self.warm_proc, bounded=True)
+            if self.warm_spawned and not os.path.lexists(self.fl.WARM_DIR / wid
+                                                         / self.fl.WARM_SESSION):
+                delete_warm(self.fl, wid)  # belum ada session.json: direktori milik run ini
+            if fut is not None:
+                self.running.pop(fut, None)
+        except Exception as e:  # noqa: BLE001 — stop tetap berakhir 143
+            self.log(f"peringatan: penanganan stop warm gagal ({e})")
+
+    def on_crash(self):
+        """Run ini meledak (exception / KeyboardInterrupt, sebelum finish("crash")): keeper yang
+        DITELURKAN run ini dan belum menulis session.json (direktori masih milik run ini)
+        dihentikan (terbatas, seperti jalur stop) dan direktorinya dihapus, supaya tak yatim
+        sampai TTL. Keeper ber-session.json dibiarkan (stop keeper orkestrator / TTL)."""
+        if not self.warm:
+            return
+        with self.kw_lock:
+            self.stop_event.set()  # task warm kembali tanpa efek samping
+        wid, proc = self.warm_id, self.warm_proc
+        try:
+            fut = self.warm_future
+            if fut is not None:
+                wait([fut], timeout=2 * KEEPER_WAIT_TICK + 1)
+                if fut.done() and not fut.exception() and fut.result()[0] != "child":
+                    self.running.pop(fut, None)  # tanpa anak: DONE rc=crash dari finish
+            if not (self.warm_spawned and wid and proc is not None):
+                return
+            sess = self.fl.WARM_DIR / wid / self.fl.WARM_SESSION
+            if os.path.lexists(sess):
+                return
+            self.log(f"run meledak: keeper {wid} (belum ada session.json) dihentikan")
+            self._keeper_stop(wid, self.warm_info, proc=proc, bounded=True)
+            if not os.path.lexists(sess):
+                delete_warm(self.fl, wid)
+        except Exception as e:  # noqa: BLE001 — crash asli tetap yang merambat
+            self.log(f"peringatan: keeper {wid} gagal dihentikan saat crash ({e})")
+
     def finish(self, mode, run_rc=None):
         """Tutup tunggu yang masih terbuka, lalu beri DONE pada log yang skrip ini kosongkan
         dan belum ber-DONE — hanya bila tak ada anak versi itu yang masih jalan."""
+        if mode != "normal":
+            # Task warm yang masih jalan (keeper-wait / attach) kembali tanpa efek samping.
+            self.stop_event.set()
+        if self.kw_phase is not None:
+            self.kw_phase.end("stopped" if mode == "stopped" else "cancelled")  # idempoten
         in_flight = set(self.running.values())
         for ver in self.versions:
             if ver in self.done_written or ver in in_flight:
@@ -1525,8 +2365,10 @@ def run_e2e(args, extra, log):
             run.loop()
         except BaseException as e:
             if type(e).__name__ != "JobStopped":
+                run.on_crash()
                 run.finish("crash")
                 raise
+            run.on_stop()
             run.finish("stopped")
             log("dihentikan: job ini (--stop-job) — rekaman yang sudah di-append tetap")
             return 143
@@ -1633,6 +2475,10 @@ def main(argv=None):
                          "`e2e_scenarios: failed-only`): seed anak `--scenarios` = failed set "
                          "rekaman scenario_set full terbaru sel itu; tak ada / kosong = skenario "
                          "penuh (alasan di stderr)")
+    ap.add_argument("--warm", action="store_true",
+                    help="Lapis e2e saja, TEPAT SATU sel, bukan --merge-only (CAP-5, plan "
+                         "`e2e_warm: true`, interaktif saja): iterasi di container keeper warm "
+                         "owner --session ini (dimulai bila belum ada; idle TTL psm_e2e_warm_ttl)")
     ap.add_argument("--config", help="JSON psm-config (resolve-psm-config.py) — diteruskan apa "
                                      "adanya ke tiap anak. Lapis e2e membaca himpunan sel, "
                                      "psm_flashlight_tag_map dan psm_flashlight_startup_timeout")
@@ -1683,7 +2529,8 @@ def main(argv=None):
     if args.layer != "e2e":
         for flag, val in (("--cells", args.cells), ("--session", args.session),
                           ("--slots", args.slots), ("--tier", args.tier),
-                          ("--scenarios-from-failed", args.scenarios_from_failed or None)):
+                          ("--scenarios-from-failed", args.scenarios_from_failed or None),
+                          ("--warm", args.warm or None)):
             if val is not None:
                 log(f"error: {flag} hanya untuk lapis e2e")
                 return 2
@@ -1710,7 +2557,8 @@ def main(argv=None):
             given = [f for f, v in (("--cells", args.cells), ("--versions", args.versions),
                                     ("--session", args.session), ("--tier", args.tier),
                                     ("--scenarios-from-failed",
-                                     args.scenarios_from_failed or None))
+                                     args.scenarios_from_failed or None),
+                                    ("--warm", args.warm or None))
                      if v is not None]
             if extra:
                 given.append("passthrough sesudah `--`")

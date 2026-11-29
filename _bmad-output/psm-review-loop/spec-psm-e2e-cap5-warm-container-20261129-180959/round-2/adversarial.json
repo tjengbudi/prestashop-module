@@ -1,0 +1,74 @@
+[
+  {
+    "location": "Boundaries > Teardown; Design Notes > Lookup and liveness; I/O matrix 'Stopped in keeper-wait'",
+    "issue": "The spec says Teardown stops this owner's keepers 'live or still starting' via in-process fl.stop_job, and the keeper-wait stop path also uses fl.stop_job(warm-id). But stop_job (ps-flashlight-run.py l.807) only signals processes found in the registry under <tmp>/psm-jobs/<warm-id>/. Between Popen and the keeper's job_register, the liveness rule counts the keeper as live through `starting`'s keeper_pid, yet stop_job finds no entry, signals nothing and returns `not-found`.",
+    "implementation_impact": "A keeper stopped in that window keeps booting, writes session.json and holds a daemon slot for the full TTL (default 60 min). The run that asked to stop it believes it is gone. The stop path and the liveness rule disagree about which keepers can be stopped.",
+    "suggestion": "Define the stop of a keeper that has no registry entry yet: SIGTERM `starting`'s keeper_pid after re-verifying it with the same liveness rule (pid alive, cmdline names ps-e2e-run.py), then wait for exit, or wait boundedly for the registry entry to appear and then call stop_job. Use one helper for Teardown, the Mismatch stop and the keeper-wait stop, and add a unit test where stop_job is called before the keeper registers."
+  },
+  {
+    "location": "I/O matrix 'Stopped in keeper-wait'; Design Notes > Runner chain (executor task)",
+    "issue": "The matrix requires that 'the executor task attaches nothing after the stop', but the spec gives no mechanism for it. JobStopped is raised only in the main thread. The executor thread is blocked in keeper-wait, and run.finish() calls ex.shutdown(wait=False, cancel_futures=True), which never stops a task that is already running. concurrent.futures also joins worker threads at interpreter exit. Two further gaps: JobStopped can arrive inside `_pass` after Popen but before the warm-id is recorded anywhere the stop handler can see, and the in-process fl.stop_job(warm-id) waits up to JOB_STOP_GRACE (60 s) plus Docker removal, which is the same grace the outer --stop-job gives ps-run-layer before it sends SIGKILL.",
+    "implementation_impact": "If session.json appears during the stop, the background task can still take the lease and spawn an iteration child that nothing stops. ps-run-layer may also hang at exit until the task finishes, or be SIGKILLed mid-cleanup (exit -9, not 143). A keeper spawned just before the signal can be left running unstopped.",
+    "suggestion": "Specify a shared stop Event. keeper-wait polls it each tick, and the task re-checks it under a lock immediately before taking the lease and before `_spawn`, returning a 'stopped' result without side effects. Record the warm-id (and Popen) in run state atomically with the spawn so the stop handler always knows it. In the stop path, send SIGTERM to the keeper and do not block on the full stop_job grace (or bound it well below JOB_STOP_GRACE)."
+  },
+  {
+    "location": "Boundaries > Iteration; I/O matrix (no row for iteration crash / iteration SIGTERM)",
+    "issue": "The keeper's fate is defined only for warm-reset (stop it) and install/wait-http failures (keep it). It is undefined when the iteration child crashes, exits without a result, or is SIGTERMed on its own (STOPPED_CODES: `_on_reaped` appends nothing). Such an iteration can die between `DROP DATABASE` and the dump load. Killing the `docker exec` client does not kill the mysql process inside the container, which keeps running. reset_db_sh issues a plain `DROP DATABASE` (no IF EXISTS), so the next iteration's reset-db fails on a missing database.",
+    "implementation_impact": "The next iteration attaches to a half-reset container. The pre-check only tests health, so it passes. That iteration then either races a still-running restore or fails with warm-reset, which turns e2e_warm off for the rest of the session. The result depends on timing.",
+    "suggestion": "Add a rule and a matrix row: whenever the iteration child is reaped without a parseable result (crash, rc in STOPPED_CODES, or rc None), ps-run-layer stops the keeper (fl.stop_job) before releasing the lease. Optionally make the warm reset-db use `DROP DATABASE IF EXISTS` through the parameterized builder, without changing CAP-7 bytes."
+  },
+  {
+    "location": "Design Notes > Lookup and liveness; Boundaries > Keeper (deletes <tmp>/psm-warm/<warm-id>/); Records > keeper-start",
+    "issue": "The lifecycle of the warm directory is underspecified. (a) The spec does not say who creates <WARM_DIR>/<warm-id>/: the keeper (for `lease`) or ps-run-layer (for `starting`). (b) A directory holding neither `starting` nor `session.json` is neither live nor clearly dead. Teardown and lookup run outside slots.lock and could delete a booting keeper's directory. (c) When the keeper exits early, both the keeper and ps-run-layer may delete the directory, and that can race ps-run-layer's atomic write of `starting`. (d) The spec says --list-jobs 'shares this rule', which suggests a read-only listing command deletes directories. (e) A failed keeper that nobody is waiting on leaves `<warm-id>.result.json` next to the directories; dead-keeper cleanup deletes only the directory. A keeper exit 2 also leaves its directory.",
+    "implementation_impact": "Implementers will pick different owners and orders. The possible failures are a crash on writing `starting` into a directory just removed, deletion of a live keeper's directory, and stale result files accumulating in /tmp/psm-warm.",
+    "suggestion": "Specify that ps-run-layer creates the directory (mkdir, under slots.lock) before Popen and writes `starting`, and that the keeper never deletes its directory on an exit before session.json (ps-run-layer does). Treat a directory with neither file as 'starting-pending', and skip it (never delete) unless it is older than a stated bound. State that --list-jobs only reads. Dead-keeper cleanup also deletes the `<warm-id>.result.json` sibling, and a keeper exit 2 triggers the same cleanup."
+  },
+  {
+    "location": "Design Notes > Lookup and liveness ('Otherwise it is dead: whoever finds it deletes the directory')",
+    "issue": "Liveness is binary: alive only when entry_state returns `alive`. But entry_state also returns `foreign` (another host, another PID namespace, a bad pid), which the existing code treats as 'cannot judge, do not touch', not as dead. The spec's rule maps `foreign` to dead and deletes the directory.",
+    "implementation_impact": "A keeper that is alive but seen from another PID namespace sharing /tmp (a devcontainer, or tooling running in a container) would have its session directory and lease deleted. Its idle and TTL logic and later attaches then break, contrary to the existing ownership semantics.",
+    "suggestion": "Make liveness three-way: `alive` means live, `dead` means delete the directory, and `foreign` means ignore it (never attach, delete or stop, the same as another owner's keeper). Add a test with a foreign entry."
+  },
+  {
+    "location": "Boundaries > Teardown; Code Map 'run_e2e (hook between the Docker check and job_register, l.1495-1516)'",
+    "issue": "The keeper Teardown is placed before job_register and before `_SlotRun.loop()` truncates the version progress logs. Each stop_job can take up to 60 s of grace plus up to 120 s per Docker removal, and several keepers are stopped one after another. During that time ps-run-layer is not registered, so `--stop-job <its job>` cannot find it, and each version log still holds the previous run's lines, including its `DONE`.",
+    "implementation_impact": "An orchestrator following 'Pantau run Docker' reads a stale DONE and concludes the new run has finished, or the 3-minute stall rule fires with no new lines. The operator also cannot stop the run during this phase.",
+    "suggestion": "Move the hook to after job_register and after the progress-log reset (still before the first slot count, for example inside wait-slots right after cleanup_orphans). Alternatively, emit a dedicated never-SLOW wait phase (for example `keeper-stop`, ALIVE naming the warm-id) to each version log, and add it to WAIT_PHASES next to `idle`."
+  },
+  {
+    "location": "Boundaries > Child flags / Iteration; Docs > e2e-quickstart.md ('the TDD loop mentions warm')",
+    "issue": "The iteration child never takes or checks the lease and does not verify that session.json's version, module and image_tag match its own arguments. Its input errors allow a direct `ps-e2e-run.py --use-warm <id>` run, and the docs task invites warm usage in the direct-run TDD loop. Such a run bypasses the lease (so it can race the keeper's TTL teardown or a concurrent iteration) and the pre-iteration check. It also stamps its own resolved image_tag and version on a container that may differ.",
+    "implementation_impact": "A direct warm run can reset a container another iteration is driving. Its output can carry an image_tag or version that does not match the container actually tested. The protection lives only in ps-run-layer, while the child flag is publicly usable.",
+    "suggestion": "Either make `--use-warm` require `--run-id` (the runner-set marker) and state in the docs that warm is reachable only through `ps-run-layer.py --warm`, or have the child verify that session.json's module realpath, version and image_tag equal its own and refuse otherwise (exit 2). Specify exactly what e2e-quickstart.md says (ps-run-layer --warm only, never a direct --use-warm)."
+  },
+  {
+    "location": "Boundaries > Iteration ('A failed install, wait-http or warmup-bo follows the cold state rules')",
+    "issue": "warmup-bo is best-effort in the cold path (`_warmup_bo` never fails a boot), so a 'failed warmup-bo' outcome does not exist. wait-http also has two cold outcomes: no response at all is an error, while a response with a bad status continues to the smoke. The CAP-7 reset_routine the spec asks to reuse instead treats any no-response as `wait-http: no response` and stops.",
+    "implementation_impact": "An implementer reusing reset_routine for the iteration would create a new failure mode (a warmup-bo or wait-http failure path) and divergent reasons. A 5xx shop might then be classified differently in warm and cold runs, and the parity the spec claims would not hold.",
+    "suggestion": "State that after the reset sub-phases the iteration runs `install`, `wait-http` and `warmup-bo` through the same code and outcomes as `_run_one_version_inner` (install failure leads to errors/install; wait-http with no response leads to errors; a responded non-200 continues; warmup-bo never fails), and that it does not use reset_routine's wait-http/warmup tail."
+  },
+  {
+    "location": "Boundaries > --list-jobs; Docs (On Activation, run-phases 'filtered by its owner token and module')",
+    "issue": "list_jobs already emits a per-process `module` field holding the module basename (from job_register). The spec adds a job-level `module` read from session.json or `starting`, which holds the realpath. The same key now has two meanings in one payload, and the orchestrator is told to filter by 'module'.",
+    "implementation_impact": "An orchestrator comparing against the basename matches the process field, and one comparing against the path matches the job field. An orchestrator that picks the wrong one misses its own keepers (they idle for the TTL) or offers to stop the wrong ones.",
+    "suggestion": "Name the job-level field `module_path` (realpath), or state that the job-level `module` is the realpath and the docs filter on that field, with a test asserting both fields' values for a warm job."
+  },
+  {
+    "location": "Design Notes > Records > keeper-start; I/O matrix 'Starting keeper found'",
+    "issue": "The keeper-start fallback message is `keeper exited rc=<rc> without result`. When this run only found a starting keeper (spawned by an earlier, dead ps-run-layer), it has no Popen, so it cannot learn the rc or wait() for the exit. Keeper exit can then only be observed by liveness polling. A found keeper's exit 2 also cannot be told apart from any other exit, yet the spec maps keeper exit 2 to 'no record, ps-run-layer exits 2'.",
+    "implementation_impact": "Behaviour for a found-then-failed keeper is undefined: rc is unknown, and whether exit 2 or keeper-start applies is unclear. Implementations will diverge, and the record may carry a bogus rc.",
+    "suggestion": "For keepers this run did not spawn: detect exit through the liveness rule, write `keeper exited (not spawned by this run) without result` when `-o` is missing, and always use keeper-start (never the exit-2 path). Add a unit test for this row."
+  },
+  {
+    "location": "Boundaries > Keeper ('writes its -o result (errors, boot_phases)'); Records > keeper-start",
+    "issue": "The keeper's -o subset is `errors` and `boot_phases` only. A cold wait-healthy failure also captures `boot_log` (the tail of the container logs), and records carry `boot_wall_clock`. The keeper tears its container down before exiting, so the container logs are gone afterwards.",
+    "implementation_impact": "A keeper that fails in wait-healthy or bring-up leaves a keeper-start record with no container log. Diagnosing it is harder than diagnosing the same failure on a cold boot, and boot_wall_clock is null for no stated reason.",
+    "suggestion": "Include `boot_log` and `boot_wall_clock` in the keeper's -o result and copy them into the keeper-start record, as the cold path does."
+  },
+  {
+    "location": "Code Map > ps-run-layer.py",
+    "issue": "The Code Map omits the places the Runner chain must change. `records_for_child(..., run_id=self.claim_of[ver])` in `_on_reaped` hardcodes the claim RUN_ID that the spec replaces with the iteration's fresh RUN_ID. `plan_children` builds base_cmds with `uv run`, whereas the keeper must be spawned with sys.executable. `__init__` bakes `--run-id claim_of[ver]` into base_cmds, which the cold fallback must regenerate with a new claim. `merge_only`'s `given` list (l.1709) also needs `--warm`.",
+    "implementation_impact": "An implementer following the Code Map can leave the record's run_id as the claim or reuse the stale `--run-id` for the cold fallback. Neither mistake is caught unless the tests assert those exact values.",
+    "suggestion": "Add `_on_reaped`/`records_for_child` (run_id), `_SlotRun.__init__` base_cmds/claim_of (rebuilt on a cold fallback), `plan_children` (contrast with the keeper's sys.executable argv) and the merge-only `given` list to the Code Map. Name test assertions for record run_id = iteration RUN_ID and for the fallback's new claim."
+  }
+]

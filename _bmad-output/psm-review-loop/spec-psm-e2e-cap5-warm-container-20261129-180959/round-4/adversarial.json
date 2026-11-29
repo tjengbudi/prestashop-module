@@ -1,0 +1,68 @@
+[
+ {
+  "location": "Design Notes > Runner chain / Records > `stopped` in keeper-wait; Code Map `_SlotRun.finish`",
+  "issue": "The spec never says who closes the `keeper-wait` phase, or who writes the version log's `DONE` line, when the run is stopped while the warm task is in keeper-wait, attach or pre-check. In the current code the `JobStopped` handler calls `finish(\"stopped\")` straight away in the main thread. `finish` skips every version whose future is still in `self.running` (`in_flight`), and the warm task only notices the stop Event within ≤1 s. So no `DONE` is written, because no child runs that would write one. The `stopped` record is also appended 'first' from the main thread, yet it needs `keeper-wait`'s end result, and that `wait_phase` object belongs to the task thread.",
+  "implementation_impact": "A run stopped in keeper-wait leaves a version log with no `DONE`. The orchestrator's 'no new line ±3 min without DONE' rule then reports it as stalled. The `stopped` record's `phase_durations.keeper-wait` either races with the task thread (missing, or `cancelled` instead of `stopped`), or the main thread ends a `wait_phase` that another thread is also ending.",
+  "suggestion": "Define the order. On `JobStopped` the main thread sets the Event, ends `keeper-wait` with outcome `stopped` itself (`wait_phase.end` is idempotent) and waits for the warm task to return (bounded by one tick). Only then does it build and append the `stopped` record and call `finish`. Also state that `finish` writes `DONE rc=stopped` for a warm version whose task returned without spawning an iteration child."
+ },
+ {
+  "location": "Design Notes > Runner chain (task returns a child result, a `keeper-start` result or `fallback(reason)`); Code Map `_on_reaped`, `finish`",
+  "issue": "`_on_reaped(ver, rc)` and `finish()` assume that `self.reaped[ver]` is an int exit code or None. `finish` evaluates `rc in STOPPED_CODES` and `rc < 0 or rc > 128` to choose the `DONE` detail. `_on_reaped` reads `self.outs[ver]`, releases `claim_of[ver]` and passes `run_id=self.claim_of[ver]`. The spec adds structured task results but does not say what goes into `reaped`, what `DONE` detail a `keeper-start` or fallback version gets, or that a fallback must not be recorded as reaped before it is re-queued.",
+  "implementation_impact": "If the task result object is stored in `reaped`, `finish` raises a TypeError at run end. If a fallback goes through `_on_reaped`, it releases claims and appends records for a cell that is about to run cold. The record `run_id` falls back to the claim instead of the iteration RUN_ID.",
+  "suggestion": "Add a short mapping to Runner chain. A child result goes to `_on_reaped` with the iteration RUN_ID and no claim release. A `keeper-start` result appends its record, sets `reaped[ver] = None` (or a dedicated marker) and writes `DONE rc=keeper-start`. A fallback is never stored in `reaped`: it only re-queues. Name `_on_reaped` and `finish` as the places to change."
+ },
+ {
+  "location": "Design Notes > Runner chain > `cold` (phase_durations holds `wait-slots`, `keeper-wait`, `wait-slots#2`); Code Map `build_record`",
+  "issue": "`_close_wait` caches each version's first result (`self.wait_res.setdefault(ver, res)`) and always returns it. `build_record(..., wait=)` and `_unstarted_records` carry exactly one wait value, written as `phase_durations[\"wait-slots\"]`. A cold fallback's second wait (and a `no-slots` record that comes after it) cannot reach `phase_durations` as `wait-slots#2`, and `keeper-wait` has no slot at all. None of these helpers is in the Code Map.",
+  "implementation_impact": "An implementer who reuses `_close_wait`/`_unstarted_records` as they are records the first wait's seconds again, with no `wait-slots#2`. A `no-slots` fallback record silently loses `keeper-wait`. Unit tests for the matrix rows would catch this only if they assert every key.",
+  "suggestion": "List `_close_wait`, `waits`/`wait_res`, `_unstarted_records` and `build_record` in the Code Map. State that the wait results are kept per version as an ordered dict of phase names (`wait-slots`, `keeper-wait`, `wait-slots#2`) and passed whole to `build_record`. Add a matrix test for 'keeper-stopped fallback, then `no-slots`'."
+ },
+ {
+  "location": "Design Notes > Keeper stop (the Event check covers Iteration lost only)",
+  "issue": "The skip-when-the-run-is-stopping rule is written only for Iteration lost. Two other keeper stops also run inside the executor task with the same `JOB_STOP_GRACE` wait and container removal: Reset fails (after reading the child's result, before releasing the lease) and Mismatch (under the lease at the pre-check). Neither checks the stop Event. If the run's own `--stop-job` arrives just before or while either path starts, it hits the same race with the outer stop grace that the decided rule exists to avoid.",
+  "implementation_impact": "A stop that lands on a Reset-fails or Mismatch iteration can still end in SIGKILL (exit -9 instead of 143) with no `DONE`. The rule is then implemented differently in three branches of the same task.",
+  "suggestion": "Write the Event check once for every keeper stop the task performs (Reset fails, Mismatch, Iteration lost): when the Event is set, the task only releases the lease. Add Reset fails and Mismatch variants to the Event test."
+ },
+ {
+  "location": "Always > Iteration (`install`, `wait-http`, `warmup-bo` run through `_run_one_version_inner`'s code); Code Map `run_one_version` / `_run_one_version_inner`",
+  "issue": "The work after `healthy` (install outcome mapping, `base_urls`, `_wait_http_phase` responded/no-response handling, `_warmup_bo`, `_drive_sequential`, `_rollup`) sits inside `_run_one_version_inner`'s `try`, and that `try`'s `finally` always calls `fl._teardown(session)`. Boot and image gating come before it. The iteration cannot call that function, and the spec names no extraction point. Nor does it say that the iteration needs `run_one_version`'s timing-sink wrapper to get `boot_phases`/`phase_durations`.",
+  "implementation_impact": "The implementer may duplicate the cold body (outcomes drift from the cold path the spec promises to match) or reuse it with the `finally` still attached (the iteration tears down the keeper's container). Either way it also risks breaking 'CAP-7 behaviour stays byte-identical', which the Tasks state only for the snapshot/reset builders.",
+  "suggestion": "Name the refactor in the Code Map and Tasks. Extract a `_drive_booted(session, ps_domain_eff, ...)` that runs from install through `_rollup` and has no teardown. The cold path calls it inside its existing try/finally; the iteration calls it after the resets, under the same timing-sink wrapper as `run_one_version`. Extend the byte-identical requirement to this extraction."
+ },
+ {
+  "location": "Always > Shared state / `--list-jobs`; Design Notes > Lookup and liveness, `session.json`",
+  "issue": "Three scripts read the warm directory's schema (`starting`, `session.json`, `lease`). `ps-flashlight-run` (`list_jobs`: owner/module, 'null when neither parses') and `ps-run-layer` (lookup: 'a directory where neither file parses names no one'; pre-check fields) read it. `ps-e2e-run` writes it and reads it back in the iteration ('missing, unparseable or without `session`/`boot_id`'). The spec gives no single reader or writer. Each script defines 'parses' and the required keys separately.",
+  "implementation_impact": "The scripts can disagree. A `session.json` with a missing `owner`, a wrong type or an extra field can be listed as owned in `--list-jobs` while lookup ignores it, or the reverse. Then the On Activation report, Teardown and the live test's warm-id filter act on different sets.",
+  "suggestion": "Add `fl.read_warm(warm_id) -> {owner, module, version, keeper_pid, session?}|None` and `fl.write_warm_json(path, obj)` (atomic) to `ps-flashlight-run.py` next to `WARM_DIR`. Require all three scripts to use them, and state the required keys and types once."
+ },
+ {
+  "location": "Tasks > Tests > `tests/live/test-cap5-live.py`; Acceptance Criteria > Live",
+  "issue": "The live test must delete a file from the module source and change a PHP constant between N and N+1. The spec only says to copy `test-cap7-live.py`'s skip logic and `PSM_LIVE_VERSIONS`. It does not require CAP-7's plain temp copy of `{project-root}/modules/bankwire`. It also does not say the mutation must be made in place in that copy, as opposed to re-copying or recreating the directory.",
+  "implementation_impact": "If the test edits the repo fixture directly, a crash or SIGKILL leaves the working tree dirty. It can also break other sessions running bankwire on the shared daemon at the same time. If the copy is recreated, the keeper's read-only bind mount keeps pointing at the old inode, so N+1 tests stale code and the 'deleted file absent' and 'constant visible' checks pass or fail for the wrong reason.",
+  "suggestion": "State that the test runs on a plain temp copy, as CAP-7 does. The keeper and all runs use that copy's path. The mutations before N+1 are an in-place `unlink` and a rewrite of the existing file in that copy, and the working folder is kept on failure."
+ },
+ {
+  "location": "I/O matrix > Mismatch / Keeper dead (spawning run); Records > `keeper_boot` ('a spawning run that falls back cold drops it')",
+  "issue": "Suppose the keeper a run has just spawned fails that same run's pre-iteration check. For example, its `image_tag` differs from ps-run-layer's resolved tag, or its `requested` values differ. The tag is resolved by ps-run-layer's `resolve_tags(extra, cfg[\"tag_map\"], ...)` and by the child's `fl.parse_tag_map` + `apply_config_file` + `fl.resolve_tag`: two separate code paths. The run then stops the keeper and boots cold, and writes no record that blocks warm. If the disagreement is deterministic, every later warm iteration pays for a keeper boot, a stop and a cold boot, and nothing surfaces the cause except a log line.",
+  "implementation_impact": "A resolution drift turns 'warm saves boot time' into roughly twice the cold cost per fix-loop iteration, silently and for the whole session.",
+  "suggestion": "Add a unit or drift test that ps-run-layer's resolved tag and the `warm_requested` dict equal what a keeper given the same argv writes to `session.json`. Optionally state that a spawning run whose own keeper mismatches logs it as `keeper-mismatch-own` so the operator can see it (a record would be an Ask First plan change)."
+ },
+ {
+  "location": "Design Notes > Runner chain (`keeper-wait` ends `ok`/`keeper-start`/`keeper-stopped`/`keeper-gone`/`stopped`; keeper `idle` ends `ttl` or `stopped`)",
+  "issue": "`fl.wait_phase` used as a context manager ends with outcome `cancelled` on any exception. `JobStopped` is a BaseException raised in the main thread. Unless the code calls `end(\"stopped\")` explicitly before the exception unwinds, the keeper's `idle` (and any `with`-style `keeper-wait`) logs `END ... cancelled`, not the `stopped` outcome the spec lists.",
+  "implementation_impact": "Progress-log readers and tests that expect `END idle stopped` or `END keeper-wait stopped` see `cancelled`, and the record's `keeper-wait.outcome` does not match the Records note.",
+  "suggestion": "State that the keeper catches `JobStopped` around `idle` and calls `end(\"stopped\")` before it deletes the directory and tears down. Do the same for ps-run-layer's `keeper-wait`. Add a test that checks the END token."
+ },
+ {
+  "location": "Design Notes > Runner chain (keeper spawned as `[sys.executable, ps-e2e-run.py, …]`, like `WORKER_CMD`)",
+  "issue": "`WORKER_CMD` reuses `sys.executable` from inside ps-e2e-run's own `uv run` environment (it has the playwright dependency). The keeper is instead started with ps-run-layer's `sys.executable`, whose PEP 723 block declares no dependencies, while cold children and iterations go through `uv run`. Today this works only because ps-e2e-run, ps-flashlight-run and ps-scenario-run import nothing third-party at module level. The spec neither states nor tests this.",
+  "implementation_impact": "A future top-level third-party import in ps-e2e-run (for example a `from playwright...` hoisted for typing) makes every keeper die at import with rc 1. Every warm run then gets `keeper-start`, which also turns warm off for the session. Cold runs keep working, so the regression is hard to spot.",
+  "suggestion": "State the constraint ('the keeper runs under ps-run-layer's interpreter; ps-e2e-run must import only stdlib at module level'). Add a test that imports ps-e2e-run in a subprocess whose `sys.modules` blocks `playwright` and runs `build_parser()` plus the keeper's input validation."
+ },
+ {
+  "location": "Tasks > `resolve-psm-config.py` / Verification",
+  "issue": "The drift test pins `DEFAULT_E2E_WARM_TTL` to `PSM_DEFAULTS`. Nothing checks that the `--warm-ttl` ps-run-layer passes to the keeper is the validated config value, and not the default when the key is present, or a string such as `\" 30 \"`. The I/O matrix's only TTL input case is `psm_e2e_warm_ttl=0` → exit 2.",
+  "implementation_impact": "A config-plumbing bug (validating the value but passing `DEFAULT_E2E_WARM_TTL`, or passing the raw string through) goes unnoticed: keepers idle 60 minutes regardless of the operator's setting.",
+  "suggestion": "Add runner tests that check the spawned keeper argv carries `--warm-ttl 15` when the config has `\"15\"`, `--warm-ttl 60` when the key is empty or absent, and that non-integer values (`\"abc\"`, `\"1.5\"`, `true`) exit 2."
+ }
+]

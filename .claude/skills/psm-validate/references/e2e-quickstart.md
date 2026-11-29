@@ -96,6 +96,14 @@ plan). Static dibaca dari `<module>-static.json` (atau `--static`); agregat tanp
 `--versions`/`--e2e`/`--tier` (`--e2e` = exit 2). Vonisnya `e2e_cells['9.1']['chromium']` (`state`, `gate_grade`, `reason`,
 `findings`); `ready=false` memang diharapkan selama sel lain belum terbukti.
 
+Iterasi **warm** (tanpa boot ulang tiap putaran merah→hijau, CAP-5) hanya lewat `ps-run-layer.py
+… --warm` dengan satu sel (psm-validate interaktif memberinya bila plan `e2e_warm: true`), tak
+pernah `ps-e2e-run.py --use-warm`/`--keep-warm` langsung — flag itu milik ps-run-layer (lookup,
+lease, cek kecocokan). Warm Job ID ada di stderr (`warm: job … + warm job <warm-id>`); keeper
+menyala sampai `psm_e2e_warm_ttl` menit menganggur, jadi hentikan begitu selesai:
+`uv run scripts/ps-flashlight-run.py --stop-job <warm-id>`. Rekaman warm tak pernah gate-grade —
+akhiri dengan run dingin (tanpa `--warm`, yang juga menghentikan keeper sesi itu).
+
 ### Format spec skenario (`<module>/tests/e2e/*.json`)
 
 Satu file = satu skenario `{ "name", "requires", "steps":[...] }` (`requires` opsional). Aksi yang didukung:

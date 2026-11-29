@@ -1,0 +1,56 @@
+[
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:88 (Keeper gone row), :176 (Lease and idle clock)",
+    "issue": "Opening `lease` is handled only for ENOENT, and `flock` only for busy (EWOULDBLOCK). Every other errno is an implicit branch with no outcome: EACCES/EPERM (a WARM_DIR shared by another user), EMFILE, ENOTDIR, or ENOLCK from flock.",
+    "implementation_impact": "The exception escapes the executor task. The main loop reads that as rc None, so the cell gets a `crash` record and the run keeps its diagnostics dir, where a cold fallback was the likely intent. If the error comes after the flock, nothing says the fd is closed.",
+    "suggestion": "Add to the Keeper gone row: any other OSError opening or locking `lease` -> close the fd if it is open, cold-boot fallback, log `lease-error: <errno>`; never `crash`, never a keeper stop."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:182 (Runner chain: executor task returns a child result, a keeper-start result or a fallback); ps-run-layer.py:1418-1422 (loop maps a raising future to rc None)",
+    "issue": "The warm task can return only three result kinds. The spec does not cover the task itself raising, for example: `session.json` unreadable during the pre-check, `fl.stop_job` raising on Mismatch, `os.replace`/JSON errors, or `_spawn` raising before any child exists.",
+    "implementation_impact": "The existing loop turns this into a `crash` record with the iteration's run_id, even when no child ran. Several things are left undefined: whether the lease is released, whether the keeper claim is released, whether the keeper is stopped, and whether a spawning run's keeper Popen is reaped.",
+    "suggestion": "Wrap the task body: on an unexpected exception, release the lease in `finally`, release any keeper claim, log `warm-task-error: <exc>`, keep the keeper (no stop), and return `fallback(warm-task-error)`. Or name the record it gets and its run_id/boot_id."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:182 ('from then until session.json exists or the keeper exits, a JobStopped is the Stopped in keeper-wait case'), :185 (stopped order)",
+    "issue": "`JobStopped` can land after `session.json` is on disk but before the task's ≤1 s tick has seen it, so `keeper-wait` is still open. The spec does not say which signal decides. One option is the filesystem (`session.json` exists, so this is not the keeper-wait case). The other is task state (keeper-wait still open, so it is).",
+    "implementation_impact": "The two readings differ. In one, the run writes a `stopped` record and stops the keeper. In the other, it writes no record and leaves the keeper to the TTL. The open `keeper-wait` phase then gets no outcome: once the Event is set the task never closes it, and `finish` closes only `wait-slots`.",
+    "suggestion": "State the deciding signal: e.g. the main thread decides on task state ('keeper-wait not yet closed ok' = Stopped in keeper-wait, even when session.json exists). Otherwise close `keeper-wait` `stopped` and append no record."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:178 (Runner chain > keeper: Popen and `starting` under slots.lock), :174 (spawning run signals and waits through its Popen)",
+    "issue": "The SIGTERM handler raises `JobStopped` in the main thread, and spawn runs in the main thread under `slots.lock`. `JobStopped` can be raised inside `subprocess.Popen()` after fork/exec, or before the handle is stored or `starting` is written.",
+    "implementation_impact": "The keeper then runs with no Popen handle, no `starting` and no registry entry yet. The Stopped-in-keeper-wait keeper stop cannot reach it. It boots, takes a slot and idles until the TTL or the orchestrator's stop. The warm dir is left with no owner file.",
+    "suggestion": "Block SIGTERM with `signal.pthread_sigmask(SIG_BLOCK, {SIGTERM})` from mkdir until the Popen handle and `starting` are both stored, then unblock, so the pending JobStopped lands in the defined Stopped in keeper-wait path."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:43 ('Once session.json exists, on SIGTERM ...'), :44 (-o only before session.json), :167 (atomic tmp + os.replace)",
+    "issue": "The keeper's own idea of whether `session.json` exists can drift from the disk. A SIGTERM can land between `os.replace(session.json)` and the keeper updating its internal state, or the other way round. Nothing makes the two happen as one step.",
+    "implementation_impact": "In one window the keeper takes the pre-session exit path. It writes `-o`, tears down and leaves the directory in place with `session.json`. The spawning run has already seen `session.json`, attaches and hits `keeper-dead`, and the `-o` file leaks, because the Keeper dead row deletes only the session dir. In the other window the keeper deletes a directory that ps-run-layer still owns.",
+    "suggestion": "Block SIGTERM around `os.replace` + the state flip, or decide by `session.json` existence on disk at exit time; and make the Keeper dead row also delete `<warm-id>.result.json`."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:42 (idle ALIVE detail = remaining TTL), :176 (busy lease past TTL -> keeps waiting)",
+    "issue": "When an iteration holds the lease past the TTL, the keeper keeps waiting with an idle age ≥ TTL. Remaining TTL is then zero or negative, and the spec gives no ALIVE detail for that state.",
+    "implementation_impact": "The keeper log, which the docs tell operators to watch, shows a negative or frozen countdown and reads like a keeper that will never expire. Tests that assert the ALIVE detail have no defined value.",
+    "suggestion": "Define the detail at or past the TTL, e.g. `ttl expired, waiting for lease` (remaining clamped at 0)."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:38 (`--warm-ttl` without `--keep-warm` = exit 2), :61 (psm_e2e_warm_ttl read in read_e2e_config); cell-contract.md > Config keys ('Maps to the keeper's --warm-ttl'); ps-flashlight-run.py:1531 (shared CONFIG_KEY_TO_DEST)",
+    "issue": "The spec does not say that `psm_e2e_warm_ttl` stays out of the child's `CONFIG_KEY_TO_DEST`, even though the contract says it 'maps to the keeper's --warm-ttl'. `PSM_DEFAULTS` now puts `psm_e2e_warm_ttl: \"60\"` into every config JSON, and every child receives `--config`.",
+    "implementation_impact": "If the key is added to the map (`--engines` is explicitly called out as outside it), `apply_config_file` fills `warm_ttl` for every cold version process and iteration. Each one then fails 'warm-ttl without keep-warm' with exit 2, so every E2E run ends in input-error.",
+    "suggestion": "State: `psm_e2e_warm_ttl` is NOT in `CONFIG_KEY_TO_DEST`; only ps-run-layer reads it and passes `--warm-ttl` explicitly to the keeper. Add a test: a cold child with a config containing the key does not exit 2."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:178 ('The claim is released when session.json appears or the keeper exits'), :182 (executor task); ps-run-layer.py:1336-1370 (_pass iterates own_claims), :1270-1290 (_release_claim)",
+    "issue": "Only the executor task, a worker thread, sees `session.json` appear or the keeper exit, so it would release the keeper claim. The spec does not say which thread mutates `own_claims` and rewrites the registry `slot_claims`. Today only the main thread does both.",
+    "implementation_impact": "If the task releases the claim directly, `own_claims` changes size while `_pass` iterates it (RuntimeError). The `_release_claim` OSError path also pops without the lock, and `slot_claims` writes can interleave, so slot accounting drifts.",
+    "suggestion": "Specify that the task only signals; the main loop releases the keeper claim (e.g. task sets a per-version flag or queue item checked each loop pass), or that every own_claims mutation holds one threading.Lock plus slots.lock."
+  },
+  {
+    "location": "spec-psm-e2e-cap5-warm-container.md:43 (keeper deletes the dir and tears down only on SIGTERM or TTL once session.json exists), :176 (idle loop)",
+    "issue": "After `session.json`, the keeper's exit paths are defined only for SIGTERM and TTL expiry. Any other exception in the idle loop is unhandled: a progress-log write error (reports dir removed, disk full), a `fl.wait_phase` failure, or a lease `stat`/`flock` OSError.",
+    "implementation_impact": "The keeper may die and leave `session.json` with its container running, or tear down and leave the directory behind. Either way, attach hits `keeper-dead`/Mismatch, and the container holds a slot until `--cleanup-orphans`. Implementers may or may not reuse the SIGTERM delete-then-teardown order.",
+    "suggestion": "State that after session.json every keeper exit (exception included) follows the SIGTERM order (delete <WARM_DIR>/<warm-id>/, then teardown) in a `finally`, and that heartbeat/progress OSErrors are logged and ignored."
+  }
+]

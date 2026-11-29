@@ -653,6 +653,11 @@ def main():
             Path(__file__).resolve().parent.parent / "ps-run-layer.py", "DEFAULT_E2E_SLOTS")
         ok &= check("drift: DEFAULT_E2E_SLOTS ps-run-layer == psm_e2e_slots",
                     "psm_e2e_slots" in D and str(slots_default) == str(D["psm_e2e_slots"]))
+        # TTL idle keeper warm (cell-contract.md > Config keys > psm_e2e_warm_ttl, CAP-5).
+        warm_ttl_default = _literal_const(
+            Path(__file__).resolve().parent.parent / "ps-run-layer.py", "DEFAULT_E2E_WARM_TTL")
+        ok &= check("drift: DEFAULT_E2E_WARM_TTL ps-run-layer == psm_e2e_warm_ttl",
+                    "psm_e2e_warm_ttl" in D and str(warm_ttl_default) == str(D["psm_e2e_warm_ttl"]))
         # customization-2: psm_reports_dir dulu required=True tanpa default kanonik skrip,
         # jadi janji SKILL "resolver absen -> default skrip" tak bisa ditepati. Default skrip
         # bentuk TANPA token; resolver ber-token {project-root}/... -> bandingkan sesudah strip.
@@ -736,6 +741,7 @@ def main():
     ok &= test_configured_cells()
     ok &= test_timing_sink()
     ok &= test_cap3_plumbing()
+    ok &= test_cap5_warm()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
@@ -1409,6 +1415,160 @@ def test_cap3_plumbing():
         mod._JOB.clear()
         mod._JOB.update(saved[3])
         mod.JOB_REGISTRY, mod.subprocess.run = saved[4], saved[5]
+    return ok
+
+
+def test_cap5_warm():
+    """CAP-5: fase tunggu `idle` (tak pernah SLOW), WARM_DIR + helper kepercayaan, baca/tulis
+    privat, dan `owner`/`module` level-job di --list-jobs untuk entri warm (hanya membaca)."""
+    import stat as _stat
+    import time as _t
+    ok = True
+    print("\n[CAP-5: WARM_DIR, kepercayaan, idle, list-jobs warm]")
+    ok &= check("WARM_DIR = <tmp>/psm-warm, bersebelahan dgn JOB_REGISTRY & LOCK_DIR",
+                mod.WARM_DIR == Path(tempfile.gettempdir()) / "psm-warm"
+                and mod.WARM_DIR.parent == mod.JOB_REGISTRY.parent == mod.LOCK_DIR.parent)
+    ok &= check("idle = fase tunggu (juga idle#2); fase lain tetap bukan",
+                mod.is_wait_phase("idle") and mod.is_wait_phase("idle#2")
+                and "idle" in mod.WAIT_PHASES and not mod.is_wait_phase("idler"))
+    saved = (mod.PROGRESS_HEARTBEAT, dict(mod._PROGRESS), mod.WARM_DIR, mod.JOB_REGISTRY,
+             mod.docker_available, os.geteuid)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            # idle lewat fl.phase maupun fl.wait_phase: ALIVE saja, tak pernah SLOW
+            log = Path(td) / "k.progress.log"
+            mod.PROGRESS_HEARTBEAT = 0.03
+            mod.progress_init(str(log), slow_after=0.01)
+            with mod.phase("idle"):
+                _t.sleep(0.15)
+            wp = mod.wait_phase(str(log), "9.1", "idle", detail=lambda: "ttl 59s left").start()
+            _t.sleep(0.12)
+            wp.end("ttl")
+            toks = [ln.split()[5:7] for ln in log.read_text().splitlines()]
+            ok &= check("idle: ALIVE berdenyut, tak ada SLOW walau --slow-after kecil; END ttl",
+                        ["ALIVE", "idle"] in toks and not any(t[0] == "SLOW" for t in toks)
+                        and "ttl 59s left" in log.read_text()
+                        and log.read_text().splitlines()[-1].split()[5:8] == ["END", "idle", "ttl"])
+            mod._PROGRESS.clear()
+            mod._PROGRESS.update(saved[1])
+
+            # warm_dir_status: missing / create 0700 (umask) / mode longgar / symlink / uid lain
+            mod.WARM_DIR = Path(td) / "psm-warm"
+            ok &= check("warm_dir: tak ada & tanpa create -> missing (tak ada keeper), tak dibuat",
+                        mod.warm_dir_status()[0] == "missing" and not mod.WARM_DIR.exists())
+            old_mask = os.umask(0o277)
+            try:
+                st1 = mod.warm_dir_status(create=True)
+            finally:
+                os.umask(old_mask)
+            ok &= check("warm_dir: create -> mkdir 0700 + chmod 0700 meski umask 0277 -> trusted",
+                        st1[0] == "trusted"
+                        and _stat.S_IMODE(os.lstat(mod.WARM_DIR).st_mode) == 0o700)
+            os.chmod(mod.WARM_DIR, 0o755)
+            st2 = mod.warm_dir_status(create=True)
+            ok &= check("warm_dir: sudah ada ber-mode 0755 -> untrusted & TAK di-chmod",
+                        st2[0] == "untrusted"
+                        and _stat.S_IMODE(os.lstat(mod.WARM_DIR).st_mode) == 0o755)
+            ok &= check("warm_dir: mode longgar milik sendiri -> alasan memuat petunjuk "
+                        "`chmod 700 <WARM_DIR>` (tanpa chmod oleh skrip)",
+                        f"chmod 700 {mod.WARM_DIR}" in st2[1]
+                        and _stat.S_IMODE(os.lstat(mod.WARM_DIR).st_mode) == 0o755)
+            os.chmod(mod.WARM_DIR, 0o700)
+            real = Path(td) / "real-warm"
+            real.mkdir(mode=0o700)
+            link = Path(td) / "link-warm"
+            link.symlink_to(real)
+            mod.WARM_DIR = link
+            ok &= check("warm_dir: symlink (ke direktori 0700 milik sendiri) -> untrusted",
+                        mod.warm_dir_status()[0] == "untrusted"
+                        and mod.warm_dir_status(create=True)[0] == "untrusted")
+            mod.WARM_DIR = Path(td) / "psm-warm"
+            me = os.geteuid()
+            os.geteuid = lambda: me + 1
+            ok &= check("warm_dir: milik uid lain -> untrusted", mod.warm_dir_status()[0] == "untrusted")
+            ok &= check("warm_dir: milik uid lain -> tanpa petunjuk chmod (bukan milik kita)",
+                        "chmod" not in mod.warm_dir_status()[1])
+            os.geteuid = saved[5]
+            filep = Path(td) / "berkas"
+            filep.write_text("x")
+            mod.WARM_DIR = filep
+            ok &= check("warm_dir: berkas biasa -> untrusted", mod.warm_dir_status()[0] == "untrusted")
+            mod.WARM_DIR = Path(td) / "psm-warm"
+
+            # write_private_json / read_private_json
+            target = mod.WARM_DIR / "x.json"
+            mod.write_private_json(target, {"a": 1})
+            ok &= check("write_private_json: mode 0600, isi utuh, tanpa sisa tmp",
+                        _stat.S_IMODE(os.lstat(target).st_mode) == 0o600
+                        and json.loads(target.read_text()) == {"a": 1}
+                        and [p.name for p in mod.WARM_DIR.iterdir()] == ["x.json"])
+            mod.write_private_json(target, {"a": 2})
+            ok &= check("write_private_json: menimpa atomik (os.replace)",
+                        mod.read_private_json(target) == {"a": 2})
+            (mod.WARM_DIR / "lnk.json").symlink_to(target)
+            (mod.WARM_DIR / "list.json").write_text("[1]")
+            (mod.WARM_DIR / "bad.json").write_text("{bukan")
+            ok &= check("read_private_json: symlink / bukan dict / rusak / tak ada -> None",
+                        mod.read_private_json(mod.WARM_DIR / "lnk.json") is None
+                        and mod.read_private_json(mod.WARM_DIR / "list.json") is None
+                        and mod.read_private_json(mod.WARM_DIR / "bad.json") is None
+                        and mod.read_private_json(mod.WARM_DIR / "nope.json") is None)
+            os.geteuid = lambda: me + 1
+            ok &= check("read_private_json: milik uid lain -> None",
+                        mod.read_private_json(target) is None)
+            os.geteuid = saved[5]
+
+            # warm_entry_dir / warm_info / list_jobs
+            mod.JOB_REGISTRY = Path(td) / "reg"
+            mod.docker_available = lambda: False
+            w_sess, w_start, w_none, w_bad, plain = (
+                "m-e2e-warm-1200-aaaa", "m-e2e-warm-1200-bbbb", "m-e2e-warm-1200-cccc",
+                "m-e2e-warm-1200-dddd", "m-e2e-1200-eeee")
+            for j in (w_sess, w_start, w_none, w_bad, plain):
+                d = mod.JOB_REGISTRY / j
+                d.mkdir(parents=True)
+                (d / "1.json").write_text(json.dumps({"job": j, "pid": 1, "host": "lain",
+                                                      "script": "ps-e2e-run.py", "module": "m"}))
+            for j in (w_sess, w_start, w_none):
+                (mod.WARM_DIR / j).mkdir(mode=0o700)
+            mod.write_private_json(mod.WARM_DIR / w_sess / "session.json",
+                                   {"owner": "a" * 16, "module": "/abs/m", "boot_id": "b"})
+            mod.write_private_json(mod.WARM_DIR / w_sess / "starting",
+                                   {"owner": "z" * 16, "module": "/lain"})
+            mod.write_private_json(mod.WARM_DIR / w_start / "starting",
+                                   {"owner": "b" * 16, "module": "/abs/m", "version": "9.1",
+                                    "keeper_pid": 1})
+            (mod.WARM_DIR / w_none / "session.json").write_text("{rusak")
+            (mod.WARM_DIR / w_bad).symlink_to(mod.WARM_DIR / w_sess)
+            ok &= check("warm_entry_dir: nama gagal JOB_RE / symlink / tak ada -> None",
+                        mod.warm_entry_dir("BAD") is None and mod.warm_entry_dir(w_bad) is None
+                        and mod.warm_entry_dir("m-e2e-warm-1200-ffff") is None
+                        and mod.warm_entry_dir(w_sess) == mod.WARM_DIR / w_sess)
+            before = sorted(str(p) for p in mod.WARM_DIR.rglob("*"))
+            jobs = {j["job"]: j for j in mod.list_jobs()["jobs"]}
+            ok &= check("list_jobs: owner/module dari session.json (menang atas starting)",
+                        (jobs[w_sess].get("owner"), jobs[w_sess].get("module")) == ("a" * 16, "/abs/m"))
+            ok &= check("list_jobs: tanpa session.json -> dari starting",
+                        (jobs[w_start]["owner"], jobs[w_start]["module"]) == ("b" * 16, "/abs/m"))
+            ok &= check("list_jobs: keduanya tak ter-parse / direktori symlink -> null",
+                        (jobs[w_none]["owner"], jobs[w_none]["module"]) == (None, None)
+                        and (jobs[w_bad]["owner"], jobs[w_bad]["module"]) == (None, None))
+            ok &= check("list_jobs: job tanpa direktori warm tak mendapat kunci owner/module; "
+                        "processes[].module tetap nama",
+                        "owner" not in jobs[plain] and "module" not in jobs[plain]
+                        and jobs[w_sess]["processes"][0]["module"] == "m")
+            ok &= check("list_jobs: hanya membaca (tak ada yang dihapus)",
+                        sorted(str(p) for p in mod.WARM_DIR.rglob("*")) == before)
+            os.chmod(mod.WARM_DIR, 0o750)
+            jobs = {j["job"]: j for j in mod.list_jobs()["jobs"]}
+            ok &= check("list_jobs: WARM_DIR tak dipercaya -> owner/module null",
+                        (jobs[w_sess]["owner"], jobs[w_sess]["module"]) == (None, None))
+            os.chmod(mod.WARM_DIR, 0o700)
+    finally:
+        mod.PROGRESS_HEARTBEAT = saved[0]
+        mod._PROGRESS.clear()
+        mod._PROGRESS.update(saved[1])
+        mod.WARM_DIR, mod.JOB_REGISTRY, mod.docker_available, os.geteuid = saved[2:6]
     return ok
 
 

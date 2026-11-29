@@ -2003,6 +2003,751 @@ def test_cap4_stamping():
     return ok
 
 
+# ---------------------------------------------------------------------------
+# CAP-5: container warm — flag anak, warm_requested, keeper, iterasi
+# ---------------------------------------------------------------------------
+_WID = "m-e2e-warm-1200-abcd"
+_TOKEN = "a1b2c3d4e5f6a7b8"
+
+
+def _warm_cli(argv, with_o=True, playwright=True, cfg=None):
+    """main() dgn runner keeper/iterasi/dingin diganti perekam. Return (rc, runner terpanggil)."""
+    called = []
+    saved = (mod.playwright_available, mod.fl.docker_available, mod.browser_available,
+             mod.run_one_version, mod.fl.job_start, mod.keeper_main, mod.run_warm_iteration)
+    with tempfile.TemporaryDirectory() as td:
+        mdir = Path(td) / "m"
+        mdir.mkdir()
+        cfgp = Path(td) / "cfg.json"
+        cfgp.write_text(json.dumps(cfg or {}))
+        full = [str(mdir)] + [a.replace("{cfg}", str(cfgp)) for a in argv]
+        if with_o:
+            full += ["-o", str(Path(td) / "o.json")]
+        try:
+            mod.playwright_available = lambda: playwright
+            mod.fl.docker_available = lambda: True
+            mod.browser_available = lambda e: True
+            mod.fl.job_start = lambda *a, **k: True
+            mod.run_one_version = lambda *a, **k: (called.append("cold"), {
+                "errors": [], "install": {"ok": True}, "cells": {}, "pass": False})[1]
+            mod.keeper_main = lambda *a, **k: (called.append("keeper"), 0)[1]
+            mod.run_warm_iteration = lambda *a, **k: (called.append("iter"), {
+                "errors": [], "install": {"ok": True}, "cells": {}, "pass": False})[1]
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = mod.main(full)
+        finally:
+            (mod.playwright_available, mod.fl.docker_available, mod.browser_available,
+             mod.run_one_version, mod.fl.job_start, mod.keeper_main,
+             mod.run_warm_iteration) = saved
+    return rc, called
+
+
+def test_cap5_input_errors():
+    """Bad input (anak): tiap kombinasi flag warm yang dilarang = exit 2, tak ada runner jalan."""
+    ok = True
+    print("\n[CAP-5: input error flag warm anak]")
+    keep = ["--versions", "9.1", "--keep-warm", "--job-id", _WID, "--warm-owner", _TOKEN,
+            "--warm-ttl", "60"]
+    use = ["--versions", "9.1", "--engines", "chromium", "--use-warm", _WID]
+    rc, called = _warm_cli(keep, playwright=False)
+    ok &= check("kontrol: --keep-warm sah -> keeper jalan (walau Playwright absen: cabang "
+                "keeper sebelum cek Playwright)", rc == 0 and called == ["keeper"])
+    rc, called = _warm_cli(use)
+    ok &= check("kontrol: --use-warm sah -> iterasi jalan", called == ["iter"])
+
+    def drop(argv, flag, n=2):
+        i = argv.index(flag)
+        return argv[:i] + argv[i + n:]
+    keep_cases = (
+        ("--keep-warm 2 versi", ["--versions", "8.1,9.1"] + keep[2:], True),
+        ("--keep-warm tanpa --job-id", drop(keep, "--job-id"), True),
+        ("--keep-warm tanpa --warm-owner", drop(keep, "--warm-owner"), True),
+        ("--keep-warm tanpa -o", keep, False),
+        ("--keep-warm tanpa --warm-ttl", drop(keep, "--warm-ttl"), True),
+        ("--keep-warm --warm-ttl 0", drop(keep, "--warm-ttl") + ["--warm-ttl", "0"], True),
+        ("--keep-warm --warm-ttl x", drop(keep, "--warm-ttl") + ["--warm-ttl", "x"], True),
+        ("--keep-warm --warm-ttl 1.5", drop(keep, "--warm-ttl") + ["--warm-ttl", "1.5"], True),
+        ("--keep-warm --engines", keep + ["--engines", "chromium"], True),
+        ("--keep-warm --scenarios", keep + ["--scenarios", "a"], True),
+        ("--keep-warm --progress-append", keep + ["--progress-append"], True),
+        ("--keep-warm --sequential-browsers", keep + ["--sequential-browsers"], True),
+        ("--keep-warm --use-warm", keep + ["--use-warm", _WID], True),
+        ("--keep-warm --warm-owner huruf besar", drop(keep, "--warm-owner")
+         + ["--warm-owner", "A1B2C3D4E5F6A7B8"], True),
+        ("--keep-warm --warm-owner 15 karakter", drop(keep, "--warm-owner")
+         + ["--warm-owner", _TOKEN[:15]], True),
+    )
+    use_cases = (
+        ("--use-warm 2 versi", ["--versions", "8.1,9.1"] + use[2:]),
+        ("--use-warm 2 engine", drop(use, "--engines") + ["--engines", "chromium,firefox"]),
+        ("--use-warm tanpa --engines (default 2 browser)", drop(use, "--engines")),
+        ("--use-warm --sequential-browsers", use + ["--sequential-browsers"]),
+        ("--use-warm --slot-cost", use + ["--slot-cost", "1"]),
+        ("--use-warm bukan Job ID (huruf besar)", drop(use, "--use-warm") + ["--use-warm", "BAD-ID-X"]),
+        ("--use-warm bukan Job ID (wildcard)", drop(use, "--use-warm") + ["--use-warm", "*"]),
+        ("--warm-owner tanpa --keep-warm", use + ["--warm-owner", _TOKEN]),
+        ("--warm-ttl tanpa --keep-warm", use + ["--warm-ttl", "5"]),
+        ("--warm-owner tanpa --keep-warm (run dingin)", ["--versions", "9.1", "--warm-owner", _TOKEN]),
+        ("--warm-ttl tanpa --keep-warm (run dingin)", ["--versions", "9.1", "--warm-ttl", "5"]),
+    )
+    for label, argv, with_o in keep_cases:
+        rc, called = _warm_cli(argv, with_o=with_o)
+        ok &= check(f"exit 2: {label} (tak ada runner)", rc == 2 and called == [])
+    for label, argv in use_cases:
+        rc, called = _warm_cli(argv)
+        ok &= check(f"exit 2: {label} (tak ada runner)", rc == 2 and called == [])
+    rc, called = _warm_cli(["--versions", "9.1", "--config", "{cfg}"],
+                           cfg={"psm_e2e_warm_ttl": "0"})
+    ok &= check("psm_e2e_warm_ttl di --config anak dingin tak pernah exit 2 (di luar "
+                "CONFIG_KEY_TO_DEST)", rc != 2 and called == ["cold"]
+                and "psm_e2e_warm_ttl" not in mod.fl.CONFIG_KEY_TO_DEST)
+    rc, called = _warm_cli(use + ["--config", "{cfg}"], cfg={"psm_e2e_warm_ttl": "0"})
+    ok &= check("psm_e2e_warm_ttl di --config iterasi tak pernah exit 2", called == ["iter"])
+    return ok
+
+
+def test_cap5_warm_requested():
+    ok = True
+    print("\n[CAP-5: warm_requested]")
+    d = mod.warm_requested(["/m", "--versions", "9.1"])
+    ok &= check("default: nilai DIMINTA (orchestrator auto, ps_domain apa adanya)",
+                d == {"orchestrator": mod.fl.DEFAULT_ORCHESTRATOR,
+                      "ps_domain": mod.fl.DEFAULT_PS_DOMAIN, "db_image": mod.fl.DEFAULT_DB_IMAGE,
+                      "admin_path": mod.DEFAULT_ADMIN_PATH})
+    with tempfile.TemporaryDirectory() as td:
+        cfg = Path(td) / "c.json"
+        cfg.write_text(json.dumps({"psm_flashlight_orchestrator": "manual",
+                                   "psm_flashlight_db_image": "mysql:8",
+                                   "psm_flashlight_ps_domain": "shop.local:9000",
+                                   "psm_e2e_warm_ttl": "0"}))
+        d = mod.warm_requested(["/m", "--versions", "9.1", "--config", str(cfg)])
+        ok &= check("--config mengisi yang tak eksplisit (apply_config_file seperti main)",
+                    d == {"orchestrator": "manual", "ps_domain": "shop.local:9000",
+                          "db_image": "mysql:8", "admin_path": "admin-dev"})
+        d = mod.warm_requested(["/m", "--versions", "9.1", "--config", str(cfg),
+                                "--db-image", "mariadb:11", "--admin-path", "adm"])
+        ok &= check("flag eksplisit menang atas --config",
+                    d["db_image"] == "mariadb:11" and d["admin_path"] == "adm"
+                    and d["orchestrator"] == "manual")
+        codes = []
+        for argv in (["/m", "--config", str(Path(td) / "tak-ada.json")],
+                     ["/m", "--bukan-flag"], ["/m", "--orchestrator", "x"]):
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    mod.warm_requested(argv)
+                codes.append(None)
+            except SystemExit as e:
+                codes.append(e.code)
+        ok &= check("--config tak terbaca / flag asing / pilihan tak sah -> SystemExit(2)",
+                    codes == [2, 2, 2])
+    return ok
+
+
+def test_cap5_shell():
+    """reset_files_sh: RESET_FILES_SH tetap byte-identik; versi warm tanpa salinan module;
+    container_step menerima sentinel= (baseline memakai skrip snapshot-db apa adanya)."""
+    ok = True
+    print("\n[CAP-5: reset-files tanpa salinan module, sentinel baseline]")
+    warm_sh = mod.reset_files_sh(copy_module=False)
+    ok &= check("RESET_FILES_SH == reset_files_sh() (konstanta CAP-7 byte-identik)",
+                mod.RESET_FILES_SH == mod.reset_files_sh()
+                and 'cp -r /ps-module-src "modules/$MOD_NAME"' in mod.RESET_FILES_SH)
+    ok &= check("reset_files_sh(copy_module=False): sama persis minus baris cp, sentinel sama, sh -n",
+                "/ps-module-src" not in warm_sh
+                and warm_sh == mod.RESET_FILES_SH.replace('cp -r /ps-module-src "modules/$MOD_NAME"\n', "")
+                and warm_sh.rstrip().endswith("echo PSM_RESET_FILES_OK")
+                and subprocess.run(["sh", "-n", "-c", warm_sh]).returncode == 0)
+    with tempfile.TemporaryDirectory() as td:
+        root, tmp = Path(td) / "html", Path(td) / "t"
+        for d in (root / "modules" / "m", root / "var" / "cache", tmp):
+            d.mkdir(parents=True)
+        (root / "index.php").write_text("x")
+
+        def local(sc):
+            return sc.replace(mod.PS_DOCROOT, str(root)).replace("/tmp/psm-e2e-", f"{tmp}/psm-e2e-")
+        env = {"MOD_NAME": "m", "PATH": "/usr/bin:/bin"}
+        subprocess.run(["sh", "-c", mod._SH_HEAD + f"cd {root}\n"
+                        + local(mod._list_docroot_sh(mod.SNAPSHOT_FILES))], env=env)
+        (root / "modules" / "m" / "old.php").write_text("lama")
+        (root / "baru.txt").write_text("baru")
+        r = subprocess.run(["sh", "-c", local(warm_sh)], env=env, capture_output=True, text=True)
+        ok &= check("reset-files warm nyata: modules/<mod> dihapus & TAK dibuat ulang, file baru hilang",
+                    r.returncode == 0 and "PSM_RESET_FILES_OK" in r.stdout
+                    and not (root / "modules" / "m").exists() and not (root / "baru.txt").exists()
+                    and (root / "index.php").exists())
+    sess = {"mode": "manual", "ps_container": "x"}
+    saved = mod.fl._exec
+    try:
+        mod.fl._exec = _exec_stub()
+        with _progress_log():
+            okb = mod.baseline(sess, "m", 5)
+            bad = mod.container_step(sess, "baseline", lambda: mod.snapshot_db_sh("PRE\n"), 5, "m")
+            dflt = mod.container_step(sess, "reset-db", lambda: mod.reset_db_sh("PRE\n"), 5, "m")
+    finally:
+        mod.fl._exec = saved
+    ok &= check("baseline: skrip snapshot-db + sentinel PSM_SNAPSHOT_DB_OK -> sukses",
+                okb is None)
+    ok &= check("tanpa sentinel=: diturunkan dari nama fase (PSM_BASELINE_OK tak tercetak -> gagal); "
+                "reset-db default tetap sukses",
+                bad is not None and "PSM_BASELINE_OK" in bad and dflt is None)
+    return ok
+
+
+@contextlib.contextmanager
+def _warm_env(ttl_unit=0.2, poll=0.02, heartbeat=0.05):
+    """WARM_DIR/JOB_REGISTRY/LOCK_DIR dialihkan ke temp (WARM_DIR 0700), konstanta warm
+    dikecilkan; state global fl & handler SIGTERM dipulihkan sesudahnya."""
+    import signal as _sig
+    fl = mod.fl
+    saved = (fl.WARM_DIR, fl.JOB_REGISTRY, fl.LOCK_DIR, mod.WARM_TTL_UNIT, mod.WARM_IDLE_POLL,
+             fl.PROGRESS_HEARTBEAT, dict(fl._PROGRESS), dict(fl._JOB), fl.RUN_ID,
+             _sig.getsignal(_sig.SIGTERM))
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            fl.WARM_DIR = Path(td) / "psm-warm"
+            fl.WARM_DIR.mkdir(mode=0o700)
+            os.chmod(fl.WARM_DIR, 0o700)
+            fl.JOB_REGISTRY = Path(td) / "psm-jobs"
+            fl.LOCK_DIR = Path(td) / "psm-locks"
+            mod.WARM_TTL_UNIT, mod.WARM_IDLE_POLL, fl.PROGRESS_HEARTBEAT = ttl_unit, poll, heartbeat
+            yield Path(td)
+        finally:
+            fl._job_unregister()
+            (fl.WARM_DIR, fl.JOB_REGISTRY, fl.LOCK_DIR, mod.WARM_TTL_UNIT, mod.WARM_IDLE_POLL,
+             fl.PROGRESS_HEARTBEAT) = saved[:6]
+            fl._PROGRESS.clear()
+            fl._PROGRESS.update(saved[6])
+            fl._JOB.clear()
+            fl._JOB.update(saved[7])
+            fl.RUN_ID = saved[8]
+            _sig.signal(_sig.SIGTERM, saved[9])
+
+
+_KSESSION = {"mode": "compose", "project": "psm-fl-p", "compose_file": "/x/dc.yml",
+             "tmpdir": "/x", "ps_container": "cid-ps"}
+
+
+def _keeper_run(td, extra=(), ttl="1", fl_over=None, mod_over=None, on_session=None,
+                make_dir=True, exec_fail=()):
+    """Keeper NYATA lewat run_main_with_progress(main) dgn seam Docker _infra (perekam
+    bring-up/teardown/exec). Watcher thread menyalin session.json & keadaan dir saat muncul,
+    lalu memanggil `on_session(wdir)`. Return dict hasil."""
+    import threading
+    fl = mod.fl
+    mdir = td / "m"
+    mdir.mkdir(exist_ok=True)
+    wdir = fl.WARM_DIR / _WID
+    if make_dir:
+        wdir.mkdir(mode=0o700)
+    out = fl.WARM_DIR / f"{_WID}.result.json"
+    log = td / f"{_WID}.progress.log"
+    calls = {"bring": [], "teardown": [], "exec": [], "browser": []}
+
+    def bring(*a, **k):
+        calls["bring"].append(k.get("slot_cost"))
+        with fl.phase("bring-up"):
+            return dict(_KSESSION), None
+
+    def teardown(sess):
+        calls["teardown"].append(sess)
+        with fl.phase("teardown"):
+            pass
+    fo = {"_bring_up_compose": bring, "_teardown": teardown,
+          "_exec": _exec_stub(exec_fail, calls["exec"]), "docker_available": lambda: True}
+    fo.update(fl_over or {})
+    mo = {"install_module": lambda *a, **k: calls["browser"].append("install"),
+          "drive_engine": lambda *a, **k: calls["browser"].append("drive"),
+          "playwright_available": lambda: (calls["browser"].append("pw"), False)[1]}
+    mo.update(mod_over or {})
+    seen = {}
+    stop = threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            info = fl.read_private_json(wdir / "session.json")
+            if info is not None:
+                seen["session"] = info
+                seen["files"] = sorted(p.name for p in wdir.iterdir())
+                seen["registry"] = [json.loads(p.read_text())
+                                    for p in (fl.JOB_REGISTRY / _WID).glob("*.json")]
+                seen["t"] = time.monotonic()
+                if on_session:
+                    on_session(wdir, seen)
+                return
+            time.sleep(0.002)
+    argv = [str(mdir), "--versions", "9.1", "--keep-warm", "--job-id", _WID,
+            "--run-id", "0123456789ab", "--warm-owner", _TOKEN, "--warm-ttl", ttl,
+            "--progress-file", str(log), "-o", str(out), *extra]
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    err = io.StringIO()
+    with _infra(fl_over=fo, mod_over=mo), contextlib.redirect_stderr(err):
+        t0 = time.monotonic()
+        rc = fl.run_main_with_progress(lambda: mod.main(argv))
+        t_end = time.monotonic()
+    stop.set()
+    th.join(timeout=2)
+    import signal as _sig
+    sig_after = _sig.getsignal(_sig.SIGTERM)
+    return {"rc": rc, "calls": calls, "seen": seen, "wdir": wdir, "out": out, "log": log,
+            "log_text": log.read_text() if log.exists() else "", "t0": t0, "t_end": t_end,
+            "sig_after": sig_after, "mdir": mdir, "stderr": err.getvalue()}
+
+
+def test_cap5_keeper():
+    import signal as _sig
+    import stat as _stat
+    import threading
+    ok = True
+    print("\n[CAP-5: keeper --keep-warm]")
+    fl = mod.fl
+    with _warm_env() as td:
+        r = _keeper_run(td)
+        sj = r["seen"].get("session") or {}
+        st = os.stat(r["mdir"])
+        ok &= check("Start/TTL: boot (bring-up slot_cost 1 bila --slot-cost absen), baseline = "
+                    "skrip snapshot-db, tanpa install/drive/Playwright",
+                    r["calls"]["bring"] == [1] and [c[0] for c in r["calls"]["exec"]] == ["snapshot-db"]
+                    and r["calls"]["browser"] == [])
+        ok &= check("lease dibuat SEBELUM session.json (sudah ada saat session.json muncul)",
+                    r["seen"].get("files") == ["lease", "session.json"])
+        ok &= check("session.json: owner, keeper_pid, module realpath, module_inode [st_dev, st_ino], "
+                    "version, image_tag",
+                    sj.get("owner") == _TOKEN and sj.get("keeper_pid") == os.getpid()
+                    and sj.get("module") == str(r["mdir"].resolve())
+                    and sj.get("module_inode") == [st.st_dev, st.st_ino]
+                    and sj.get("version") == "9.1" and sj.get("image_tag") == _TAG)
+        ok &= check("session.json: requested (sebelum auto/port mengambang) & resolved",
+                    sj.get("requested") == {"orchestrator": "auto", "ps_domain": "localhost:8000",
+                                            "db_image": "mariadb:lts", "admin_path": "admin-dev"}
+                    and sj.get("resolved", {}).get("orchestrator") == "compose"
+                    and sj["resolved"].get("ps_domain") == f"localhost:{sj['resolved'].get('port')}"
+                    and isinstance(sj["resolved"].get("port"), int))
+        ok &= check("session.json: session apa adanya, progress_file, boot_id = RUN_ID keeper, "
+                    "boot_phases boot+baseline, wall_clock",
+                    sj.get("session") == _KSESSION and sj.get("progress_file") == str(r["log"])
+                    and sj.get("boot_id") == "0123456789ab"
+                    and set(sj.get("boot_phases") or {}) == {"bring-up", "wait-healthy", "baseline"}
+                    and isinstance(sj.get("wall_clock"), float) and sj["wall_clock"] >= 0)
+        ok &= check("keeper terdaftar di Job ID warm (run = --run-id) selama idle",
+                    [(e.get("job"), e.get("run"), e.get("layer")) for e in r["seen"].get("registry", [])]
+                    == [(_WID, "0123456789ab", "e2e-warm")])
+        lines = r["log_text"].splitlines()
+        ok &= check("idle: START/ALIVE (sisa TTL)/END ttl, tak pernah SLOW; DONE rc=0",
+                    any(" START idle" in ln for ln in lines)
+                    and any(" ALIVE idle " in ln and "left" in ln for ln in lines)
+                    and any(" END idle ttl" in ln for ln in lines)
+                    and not any(" SLOW idle" in ln for ln in lines)
+                    and lines[-1].endswith("DONE rc=0"))
+        ok &= check("TTL: direktori warm dihapus, teardown sekali, -o TIDAK ditulis, rc 0",
+                    r["rc"] == 0 and not r["wdir"].exists() and len(r["calls"]["teardown"]) == 1
+                    and not r["out"].exists())
+        ok &= check("TTL: idle bertahan ~TTL sejak session.json",
+                    r["t_end"] - r["seen"].get("t", r["t_end"]) >= 0.18)
+        ok &= check("finally: SIGTERM diabaikan sejak jalur bongkar mulai",
+                    r["sig_after"] == _sig.SIG_IGN)
+
+    with _warm_env() as td:
+        r = _keeper_run(td, extra=["--slot-cost", "3"])
+        ok &= check("--slot-cost 3 dicap apa adanya di bring-up keeper", r["calls"]["bring"] == [3])
+
+    # Idle TTL: lease sibuk saat TTL -> keeper terus menunggu; dilepas dgn mtime segar (utime
+    # sebelum unlock, seperti ps-run-layer) -> umur idle dihitung ulang -> tunggu TTL lagi.
+    with _warm_env() as td:
+        probe = {}
+
+        def hold(wdir, seen):
+            fd = os.open(wdir / "lease", os.O_RDWR)
+            import fcntl as _f
+            _f.flock(fd, _f.LOCK_EX)
+
+            def release():
+                probe["alive_while_held"] = (wdir / "session.json").exists()
+                os.utime(fd)
+                _f.flock(fd, _f.LOCK_UN)
+                os.close(fd)
+                probe["released"] = time.monotonic()
+            threading.Timer(0.6, release).start()
+        r = _keeper_run(td, on_session=hold)
+        ok &= check("Idle TTL: lease sibuk -> keeper tetap menunggu (direktori utuh selama dipegang)",
+                    probe.get("alive_while_held") is True)
+        ok &= check("Idle TTL: sesudah lepas ber-mtime segar, keeper menunggu TTL lagi lalu bongkar",
+                    r["rc"] == 0 and "released" in probe
+                    and r["t_end"] - probe["released"] >= 0.15 and not r["wdir"].exists()
+                    and len(r["calls"]["teardown"]) == 1)
+
+    # SIGTERM saat idle (--stop-job): bongkar segera, SIGTERM kedua (saat teardown) diabaikan.
+    with _warm_env() as td:
+        def sigterm(wdir, seen):
+            log = td / f"{_WID}.progress.log"
+            deadline = time.monotonic() + 5
+            while " START idle" not in log.read_text() and time.monotonic() < deadline:
+                time.sleep(0.005)  # SIGTERM saat idle sudah berjalan (bukan sebelum)
+            os.kill(os.getpid(), _sig.SIGTERM)
+
+        def teardown_again(sess):
+            os.kill(os.getpid(), _sig.SIGTERM)
+            time.sleep(0.05)
+            with fl.phase("teardown"):
+                pass
+        holder = {}
+
+        def td_rec(sess):
+            holder.setdefault("n", 0)
+            holder["n"] += 1
+            holder["dir_gone_first"] = not (fl.WARM_DIR / _WID).exists()
+            teardown_again(sess)
+        r = _keeper_run(td, ttl="60", on_session=sigterm, fl_over={"_teardown": td_rec})
+        ok &= check("SIGTERM saat idle: rc 143, direktori dihapus DULU lalu teardown sekali, "
+                    "-o tak ditulis",
+                    r["rc"] == 143 and not r["wdir"].exists() and holder.get("n") == 1
+                    and holder.get("dir_gone_first") is True and not r["out"].exists())
+        ok &= check("SIGTERM kedua di tengah teardown diabaikan (SIG_IGN); END idle stopped",
+                    " END idle stopped" in r["log_text"]
+                    and r["log_text"].splitlines()[-1].endswith("DONE rc=stopped"))
+
+    # Keeper start fails: tak healthy -> bongkar, -o {errors, boot_phases (teardown termasuk)}
+    with _warm_env() as td:
+        def unhealthy(c, t, poll=3.0):
+            with fl.phase("wait-healthy") as ph:
+                ph.status = "unhealthy"
+                return False, "unhealthy"
+        r = _keeper_run(td, fl_over={"wait_healthy": unhealthy})
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        ok &= check("start gagal (unhealthy): rc 1, -o 0600 = {errors, boot_phases} ber-teardown",
+                    r["rc"] == 1 and set(res) == {"errors", "boot_phases"}
+                    and any("healthy" in e for e in res["errors"])
+                    and set(res["boot_phases"]) == {"bring-up", "wait-healthy", "teardown"}
+                    and _stat.S_IMODE(os.stat(r["out"]).st_mode) == 0o600)
+        ok &= check("start gagal: keeper TAK menghapus direktori warm (milik run penelur), "
+                    "tanpa session.json/lease",
+                    r["wdir"].is_dir() and list(r["wdir"].iterdir()) == []
+                    and len(r["calls"]["teardown"]) == 1)
+    with _warm_env() as td:
+        r = _keeper_run(td, exec_fail={"snapshot-db"})
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        ok &= check("baseline gagal: rc 1, errors 'baseline: ...', boot_phases baseline gagal + teardown",
+                    r["rc"] == 1 and res.get("errors", [""])[0].startswith("baseline:")
+                    and (res.get("boot_phases") or {}).get("baseline", {}).get("outcome") == "gagal"
+                    and "teardown" in res["boot_phases"] and r["wdir"].is_dir())
+    with _warm_env() as td:
+        r = _keeper_run(td, fl_over={"image_present": lambda ref: False})
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        ok &= check("image absen tanpa --allow-image-pull: rc 1, errors, tanpa bring-up/teardown",
+                    r["rc"] == 1 and any("pull tak diizinkan" in e for e in res.get("errors", []))
+                    and r["calls"]["bring"] == [] and r["calls"]["teardown"] == []
+                    and res.get("boot_phases") == {})
+    with _warm_env() as td:
+        r = _keeper_run(td, make_dir=False)
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        # Cek direktori warm kini SEBELUM boot (gagal cepat): tanpa bring-up, jadi tanpa bongkar.
+        ok &= check("direktori warm tak ada (bukan dari ps-run-layer): rc 1, tanpa boot/bongkar, "
+                    "errors",
+                    r["rc"] == 1 and any("direktori warm" in e for e in res.get("errors", []))
+                    and r["calls"]["bring"] == [] and r["calls"]["teardown"] == []
+                    and not r["wdir"].exists())
+    # SIGTERM sebelum session.json (mis. saat wait-healthy): bongkar, -o, rc 143, dir tetap.
+    with _warm_env() as td:
+        def term_in_health(c, t, poll=3.0):
+            with fl.phase("wait-healthy"):
+                os.kill(os.getpid(), _sig.SIGTERM)
+                time.sleep(2)
+                return True, "healthy"
+        r = _keeper_run(td, fl_over={"wait_healthy": term_in_health})
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        ok &= check("SIGTERM sebelum session.json: rc 143, bongkar, -o ber-teardown, direktori tetap",
+                    r["rc"] == 143 and len(r["calls"]["teardown"]) == 1
+                    and "teardown" in (res.get("boot_phases") or {}) and r["wdir"].is_dir())
+    return ok
+
+
+def _warm_session(**over):
+    d = {"owner": _TOKEN, "keeper_pid": 1, "module": "/abs/m", "module_inode": [1, 2],
+         "version": "9.1", "image_tag": _TAG,
+         "requested": {"orchestrator": "auto", "ps_domain": "localhost:8000",
+                       "db_image": "mariadb:lts", "admin_path": "admin-x"},
+         "resolved": {"orchestrator": "compose", "ps_domain": "localhost:8123", "port": 8123},
+         "session": dict(_KSESSION), "progress_file": None, "boot_id": "kb0123456789",
+         "boot_phases": {}, "wall_clock": 1.0}
+    d.update(over)
+    return d
+
+
+def _iter_run(td, warm=None, raw=None, fl_over=None, mod_over=None, exec_fail=(), pages=None,
+              on_drive=None, usable=True, extra=()):
+    """Iterasi NYATA lewat main(--use-warm) dgn seam _infra; boot/teardown/pull DILARANG."""
+    fl = mod.fl
+    mdir = td / "m"
+    mdir.mkdir(exist_ok=True)
+    wdir = fl.WARM_DIR / _WID
+    wdir.mkdir(mode=0o700, exist_ok=True)
+    if warm is not None:
+        fl.write_private_json(wdir / "session.json", warm)
+    elif raw is not None:
+        (wdir / "session.json").write_text(raw)
+    out = td / "iter.json"
+    calls = {"exec": [], "forbidden": [], "install": [], "ctx": []}
+
+    def forbid(name):
+        def f(*a, **k):
+            calls["forbidden"].append(name)
+            return (None, "dilarang")
+        return f
+
+    def install(*a, **k):
+        calls["install"].append(a[0])
+        with fl.phase("install"):
+            return {"ok": True, "no_console": False}, None
+    base = _page_drive(pages or {})
+
+    def drive(engine, scenarios, ctx, headed=False):
+        calls["ctx"].append((ctx["fo"], ctx["bo"]))
+        if on_drive:
+            on_drive(wdir)
+        return base(engine, scenarios, ctx, headed)
+    fo = {"_bring_up_compose": forbid("bring-up"), "_bring_up_manual": forbid("bring-up"),
+          "wait_healthy": forbid("wait-healthy"), "_teardown": forbid("teardown"),
+          "pull_image": forbid("pull"), "_exec": _exec_stub(exec_fail, calls["exec"]),
+          "docker_available": lambda: True}
+    fo.update(fl_over or {})
+    mo = {"install_module": install, "drive_engine": drive,
+          "playwright_available": lambda: True, "browser_available": lambda e: usable}
+    mo.update(mod_over or {})
+    saved_js = fl.job_start
+    argv = [str(mdir), "--versions", "9.1", "--engines", "chromium", "--use-warm", _WID,
+            "--run-id", "fedcba987654", "--ps-domain", "localhost:9999", "-o", str(out), *extra]
+    err = io.StringIO()
+    try:
+        fl.job_start = lambda *a, **k: True
+        with _infra(fl_over=fo, mod_over=mo), contextlib.redirect_stderr(err):
+            rc = mod.main(argv)
+    finally:
+        fl.job_start = saved_js
+    data = json.loads(out.read_text()) if out.exists() else {}
+    return rc, (data.get("versions") or {}).get("9.1") or {}, calls, err.getvalue()
+
+
+def _docker_then_down():
+    """docker_available: True di cek awal main (bukan skipped), lalu False (daemon putus)."""
+    n = {"i": 0}
+
+    def f():
+        n["i"] += 1
+        return n["i"] == 1
+    return f
+
+
+def test_cap5_iteration():
+    ok = True
+    print("\n[CAP-5: iterasi --use-warm]")
+    fatal = "<html><body>Fatal error: boom</body></html>"
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session())
+        cell = (v.get("cells") or {}).get("chromium") or {}
+        ok &= check("Reuse: tanpa pull/bring-up/wait-healthy/teardown; reset-db, reset-files, "
+                    "reset-opcache lalu install",
+                    calls["forbidden"] == [] and [c[0] for c in calls["exec"]]
+                    == ["reset-db", "reset-files", "reset-opcache"] and len(calls["install"]) == 1)
+        ok &= check("reset-files iterasi TANPA salinan module (install yang menyalin)",
+                    "/ps-module-src" not in calls["exec"][1][2]
+                    and calls["exec"][1][2] == mod.reset_files_sh(copy_module=False))
+        ok &= check("URL FO/BO dari resolved.ps_domain + requested.admin_path (bukan --ps-domain)",
+                    calls["ctx"] == [("http://localhost:8123", "http://localhost:8123/admin-x")])
+        ok &= check("boot warm, boot_id <keeper>#<RUN_ID iterasi>, run_id = RUN_ID iterasi",
+                    v.get("boot") == "warm" and v.get("boot_id") == "kb0123456789#fedcba987654"
+                    and v.get("run_id") == "fedcba987654")
+        ok &= check("boot_phases = fase iterasi saja (reset-*, install, wait-http, warmup-bo)",
+                    set(v.get("boot_phases") or {}) == {"reset-db", "reset-files", "reset-opcache",
+                                                        "install", "wait-http", "warmup-bo"})
+        ok &= check("sel pass (scenario_set full, browser:chromium); exit 0",
+                    rc == 0 and mod.cell_state(v, "chromium")["state"] == "pass"
+                    and cell.get("scenario_set") == "full"
+                    and set(cell.get("phase_durations") or {}) == {"browser:chromium"})
+
+    for sub in ("reset-db", "reset-files", "reset-opcache"):
+        with _warm_env() as td:
+            rc, v, calls, err = _iter_run(td, warm=_warm_session(), exec_fail={sub})
+            cell = (v.get("cells") or {}).get("chromium") or {}
+            ok &= check(f"Reset fails ({sub}): inconclusive warm-reset, sub-fase di errors sel, "
+                        "berhenti di situ (tanpa install/engine)",
+                        (cell.get("state"), cell.get("reason")) == ("inconclusive", "warm-reset")
+                        and len(cell.get("errors") or []) == 1 and cell["errors"][0].startswith(f"{sub}:")
+                        and calls["install"] == [] and calls["ctx"] == [] and v.get("errors") == [])
+            ok &= check(f"Reset fails ({sub}): findings/inconclusive/parallel_only/scenario_set null, "
+                        "boot/boot_id/timing tetap; cell_state warm-reset; exit 1",
+                        all(cell.get(k, "x") is None for k in mod._WARM_NULL_KEYS)
+                        and v.get("boot") == "warm" and v.get("boot_id") == "kb0123456789#fedcba987654"
+                        and cell.get("phase_durations") == {} and sub in (v.get("boot_phases") or {})
+                        and mod.cell_state(v, "chromium")["reason"] == "warm-reset" and rc == 1)
+
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), exec_fail={"reset-opcache"},
+                                    fl_over={"_health_status": lambda c: "gone"})
+        cell = v["cells"]["chromium"]
+        ok &= check("reset gagal + container gone (Docker terjangkau) -> stopped menimpa warm-reset",
+                    (cell["state"], cell["reason"]) == ("inconclusive", "stopped")
+                    and "errors" not in cell and all(cell[k] is None for k in mod._WARM_NULL_KEYS)
+                    and rc == 1)
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), exec_fail={"reset-opcache"},
+                                    fl_over={"_health_status": lambda c: "gone",
+                                             "docker_available": _docker_then_down()})
+        ok &= check("gone saat daemon tak terjangkau TIDAK dihitung -> tetap warm-reset",
+                    v["cells"]["chromium"]["reason"] == "warm-reset")
+
+    # Keeper stopped mid-iteration: keeper menghapus session.json lalu bongkar saat engine jalan;
+    # temuan (dari container yang lenyap) ditimpa stopped. Tanpa teardown.
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), pages={"chromium": FakePage(raw_body=fatal)},
+                                    on_drive=lambda w: (w / "session.json").unlink())
+        cell = v["cells"]["chromium"]
+        ok &= check("Keeper stopped mid-iteration: sel stopped menimpa temuan, findings null, "
+                    "tanpa teardown, exit 1",
+                    (cell["state"], cell["reason"]) == ("inconclusive", "stopped")
+                    and cell["findings"] is None and cell["scenario_set"] is None
+                    and calls["forbidden"] == [] and rc == 1
+                    and set(cell.get("phase_durations") or {}) == {"browser:chromium"})
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), pages={"chromium": FakePage(raw_body=fatal)})
+        ok &= check("kontrol: container tetap ada -> temuan engine berdiri (fail, exit 3)",
+                    mod.cell_state(v, "chromium")["state"] == "fail" and rc == 3)
+
+    # install / wait-http memakai jalur & aturan dingin (bukan warm-reset)
+    with _warm_env() as td:
+        def bad_install(*a, **k):
+            with mod.fl.phase("install"):
+                return {"ok": False, "no_console": False}, None
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), mod_over={"install_module": bad_install})
+        st = mod.cell_state(v, "chromium")
+        ok &= check("install gagal: aturan dingin (reason install, errors level-versi), bukan "
+                    "warm-reset; engine tak jalan; exit 1",
+                    (st["state"], st["reason"]) == ("inconclusive", "install")
+                    and v.get("errors") and calls["ctx"] == [] and rc == 1
+                    and v["cells"]["chromium"].get("scenario_set") == "full")
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), mod_over={"install_module": bad_install},
+                                    fl_over={"_health_status": lambda c: "gone"})
+        ok &= check("install gagal + container gone -> stopped (cek sesudah langkah gagal)",
+                    v["cells"]["chromium"]["reason"] == "stopped")
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(),
+                                    mod_over={"wait_http": lambda *a, **k: (False, 503, True)})
+        ok &= check("wait-http non-200 yang merespons: lanjut ke engine (jalur dingin)",
+                    calls["ctx"] != [] and "warmup-bo" in (v.get("boot_phases") or {}))
+
+    # session.json lenyap / rusak / tanpa boot_id -> container lenyap: stopped, boot_id null
+    for label, kw in (("tak ada", {}), ("rusak", {"raw": "{bukan json"}),
+                      ("tanpa boot_id", {"warm": {k: val for k, val in _warm_session().items()
+                                                  if k != "boot_id"}}),
+                      ("tanpa session", {"warm": {k: val for k, val in _warm_session().items()
+                                                  if k != "session"}})):
+        with _warm_env() as td:
+            rc, v, calls, _ = _iter_run(td, **kw)
+            cell = (v.get("cells") or {}).get("chromium") or {}
+            ok &= check(f"session.json {label}: sel stopped, boot_id null, tanpa reset/install/engine",
+                        (cell.get("state"), cell.get("reason")) == ("inconclusive", "stopped")
+                        and v.get("boot") == "warm" and v.get("boot_id") is None
+                        and calls["exec"] == [] and calls["install"] == [] and calls["ctx"] == []
+                        and calls["forbidden"] == [] and rc == 1)
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), usable=False)
+        ok &= check("binary engine absen: tanpa reset (cells {}), exit 1",
+                    v.get("cells") == {} and calls["exec"] == [] and rc == 1)
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), mod_over={
+            "playwright_available": lambda: False})
+        ok &= check("Playwright absen: iterasi skipped (exit 0, tanpa versi), tanpa reset",
+                    rc == 0 and v == {} and calls["exec"] == [])
+    ok &= check("CHILD_SET_REASONS memuat warm-reset & stopped",
+                {"warm-reset", "stopped"} <= set(mod.CHILD_SET_REASONS))
+    return ok
+
+
+def test_cap5_review_patches():
+    """Patch review CAP-5 (anak): handler SIGTERM keeper, cek direktori warm sebelum boot,
+    iterasi atas WARM_DIR/direktori keeper tak sah, skipped_browser sel warm."""
+    import signal as _sig
+    ok = True
+    print("\n[CAP-5: patch review]")
+    fl = mod.fl
+    # (9) keeper memasang handler SIGTERM ber-SIG_IGN sebelum JobStopped
+    with _warm_env() as td:
+        seen = {}
+
+        def healthy(c, t, poll=3.0):
+            seen["handler"] = _sig.getsignal(_sig.SIGTERM)
+            with fl.phase("wait-healthy"):
+                return True, "healthy"
+        r = _keeper_run(td, fl_over={"wait_healthy": healthy})
+        ok &= check("keeper: handler SIGTERM = _keeper_on_sigterm selama boot",
+                    r["rc"] == 0 and seen.get("handler") is mod._keeper_on_sigterm)
+    prev = _sig.getsignal(_sig.SIGTERM)
+    raised = False
+    try:
+        try:
+            mod._keeper_on_sigterm(_sig.SIGTERM, None)
+        except fl.JobStopped:
+            raised = True
+        ok &= check("_keeper_on_sigterm: SIGTERM berikutnya diabaikan (SIG_IGN) lalu JobStopped",
+                    raised and _sig.getsignal(_sig.SIGTERM) == _sig.SIG_IGN)
+    finally:
+        _sig.signal(_sig.SIGTERM, prev)
+    # (14) direktori warm diperiksa SEBELUM boot: gagal cepat (rc 1, -o ber-errors, tanpa boot)
+    with _warm_env() as td:
+        r = _keeper_run(td, make_dir=False)
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        ok &= check("keeper: direktori warm tak ada -> gagal SEBELUM bring-up (tanpa bring-up/"
+                    "teardown), -o errors menyebut direktori warm",
+                    r["rc"] == 1 and r["calls"]["bring"] == [] and r["calls"]["teardown"] == []
+                    and any("direktori warm" in e for e in res.get("errors", [])))
+    with _warm_env() as td:
+        os.chmod(fl.WARM_DIR, 0o755)
+        r = _keeper_run(td)
+        res = json.loads(r["out"].read_text()) if r["out"].exists() else {}
+        ok &= check("keeper: WARM_DIR mode longgar -> gagal sebelum bring-up, errors memuat "
+                    "petunjuk `chmod 700 <WARM_DIR>`",
+                    r["rc"] == 1 and r["calls"]["bring"] == []
+                    and any(f"chmod 700 {fl.WARM_DIR}" in e for e in res.get("errors", []))
+                    and "session" not in r["seen"])
+    # (12) iterasi: WARM_DIR tak tepercaya / direktori keeper bukan direktori nyata = container
+    # lenyap (stopped, boot_id null), session.json tak dibaca
+    with _warm_env() as td:
+        os.chmod(fl.WARM_DIR, 0o755)
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session())
+        cell = (v.get("cells") or {}).get("chromium") or {}
+        ok &= check("iterasi: WARM_DIR mode longgar -> sel stopped, boot_id null, tanpa reset",
+                    (cell.get("state"), cell.get("reason")) == ("inconclusive", "stopped")
+                    and v.get("boot_id") is None and calls["exec"] == [] and rc == 1)
+    with _warm_env() as td:
+        real = td / "real-keeper"
+        real.mkdir(mode=0o700)
+        os.symlink(real, fl.WARM_DIR / _WID)
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session())
+        cell = (v.get("cells") or {}).get("chromium") or {}
+        ok &= check("iterasi: <WARM_DIR>/<warm-id> symlink -> sel stopped, boot_id null",
+                    (cell.get("state"), cell.get("reason")) == ("inconclusive", "stopped")
+                    and v.get("boot_id") is None and calls["exec"] == [] and rc == 1)
+    # (16) skipped_browser tak diset bila satu-satunya sel tak terhitung warm-reset / stopped
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td, warm=_warm_session(), exec_fail={"reset-db"})
+        ok &= check("warm-reset: skipped_browser false (engine ada, reset yang gagal)",
+                    v["cells"]["chromium"]["reason"] == "warm-reset"
+                    and v.get("skipped_browser") is False)
+    with _warm_env() as td:
+        rc, v, calls, _ = _iter_run(td)
+        ok &= check("stopped (session.json tak ada): skipped_browser false",
+                    v["cells"]["chromium"]["reason"] == "stopped"
+                    and v.get("skipped_browser") is False)
+    res = {"cells": {"chromium": {"state": "inconclusive", "reason": "crash",
+                                  "scenarios_run": None}}}
+    mod._rollup(res)
+    res2 = {"cells": {}}
+    mod._rollup(res2)
+    ok &= check("kontrol: sel crash / tanpa sel -> skipped_browser true (tak berubah)",
+                res["skipped_browser"] is True and res2["skipped_browser"] is True)
+    return ok
+
+
 def main():
     ok = True
 
@@ -2835,6 +3580,12 @@ def main():
     ok &= test_cap4_select()
     ok &= test_cap4_main()
     ok &= test_cap4_stamping()
+    ok &= test_cap5_input_errors()
+    ok &= test_cap5_warm_requested()
+    ok &= test_cap5_shell()
+    ok &= test_cap5_keeper()
+    ok &= test_cap5_iteration()
+    ok &= test_cap5_review_patches()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1

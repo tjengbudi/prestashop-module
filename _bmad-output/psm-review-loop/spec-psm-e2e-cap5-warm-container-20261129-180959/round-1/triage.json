@@ -1,0 +1,75 @@
+{
+ "round": 1,
+ "critical_high": 29,
+ "fixed": 29,
+ "escalated": 0,
+ "dropped": 1,
+ "code_defects": 0,
+ "questions_for_budi": [],
+ "medium_low": [
+  {
+   "location": "Pre-iteration check (adv-12, edge-case-29)",
+   "issue": "Module dir replaced at same path keeps the old bind-mount inode; st_dev/st_ino check would be a new pre-check rule (contract change, scope)."
+  },
+  {
+   "location": "Intent / Plan step 7 (adv-15)",
+   "issue": "Warm iterations ending inconclusive for non-warm-reset reasons keep e2e_warm true; an escape hatch is a contract change (Ask First)."
+  },
+  {
+   "location": "keeper-wait (edge-case-9)",
+   "issue": "No own timeout for hangs before or between keeper phases; contract bounds it only by keeper phase timeouts."
+  },
+  {
+   "location": "Iteration skipped / Playwright absent (edge-case-12, implementer-31)",
+   "issue": "Keeper started but iteration skipped leaves it holding a slot until TTL or orchestrator stop; probing or stopping is an optimisation."
+  },
+  {
+   "location": "Idle clock (edge-case-15)",
+   "issue": "Wall-clock steps (NTP/WSL drift) can shorten or lengthen the TTL; monotonic tracking suggested."
+  },
+  {
+   "location": "Keeper idle loop (edge-case-16)",
+   "issue": "Session dir deleted manually while idle is unhandled; no script path deletes it under a live keeper."
+  },
+  {
+   "location": "Stop mid-iteration (edge-case-24)",
+   "issue": "SIGTERM to ps-run-layer during attach/iteration; general stopped producer is deferred by decision."
+  },
+  {
+   "location": "Teardown / Mismatch stop_job result (edge-case-26)",
+   "issue": "stop_job partial/not-found handling and a keeper-stop phase are not specified."
+  },
+  {
+   "location": "Shared state WARM_DIR (edge-case-33)",
+   "issue": "No 1777 permissions like LOCK_DIR for multi-user /tmp."
+  },
+  {
+   "location": "Tasks > parameterize CAP-7 builders (implementer-11)",
+   "issue": "Builder names and keeper-only baseline paths are left to the implementer."
+  },
+  {
+   "location": "Iteration boot wall_clock (implementer-25b)",
+   "issue": "Iteration boot_wall_clock span not defined."
+  },
+  {
+   "location": "Docs > e2e-quickstart.md (implementer-29d)",
+   "issue": "'TDD loop mentions warm' gives no exact content."
+  },
+  {
+   "location": "Tasks (implementer-30c)",
+   "issue": "No task to close the CAP-5 deferred-work entry."
+  },
+  {
+   "location": "AC live mechanics (implementer-23 part)",
+   "issue": "How iteration N writes the artefacts (docker exec vs scenario) and the HTTP probe file are left to the implementer."
+  },
+  {
+   "location": "Idle TTL tests (implementer-21c)",
+   "issue": "No named time seam (TTL unit constant / clock) for unit tests."
+  },
+  {
+   "location": "Keeper idle state (edge-case-20 part)",
+   "issue": "Exited-but-not-removed container is not 'gone'; edge mapping beyond the spec's 'only gone counts'."
+  }
+ ]
+}

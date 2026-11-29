@@ -96,3 +96,15 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
   summary: `ps-run-layer.py` argparse keeps `allow_abbrev`, so a `--scenarios …` typed before `--` silently enables `--scenarios-from-failed`.
   evidence: Party-mode review 2026-11-29 (medium/low item 3) — the orchestrator passes exact flags, so impact is low; disabling abbreviations changes CLI behaviour for every layer, out of the CAP-4 slice.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
+  summary: CAP-5 review leftovers not promoted into the spec — reset-opcache reload not verified (post-reset 5xx family), JobStopped-in-Popen orphan keeper window (TTL-bounded), keeper -9 after >60 s teardown recorded as keeper-start, warm block not cross-browser, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift); full list in `_bmad-output/psm-review-loop/spec-psm-e2e-cap5-warm-container-20261129-180959/medium-low.json`.
+  evidence: Party-mode code review (2026-11-29) judged them non-blocking: warm evidence is never gate-grade, each worst case costs a warm iteration or falls back to cold.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
+  summary: `fl.WARM_DIR` is one fixed path (`<tmp>/psm-warm`) trusted only when the current uid owns it, so on a multi-user host every other uid (or anyone who pre-creates it) always falls back to cold (`warm-dir-untrusted`); consider a per-uid path (`psm-warm-<euid>`), which needs a cell-contract.md change.
+  evidence: Step-04 code review (Blind Hunter) of CAP-5; the contract fixes the path and the spec chose cold fallback, so warm mode silently never engages for a second uid.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
+  summary: `/tmp/psm-jobs` holds ~1120 dead registry entries (modules mymod/moda/modb, 2026-11-26) leaked by older unit tests, and `--list-jobs` makes two docker calls per entry (~25 min on this host); find the leaking tests, prune dead entries (or make `--list-jobs` skip dead ones cheaply), because SKILL.md On Activation now lists foreign keepers through `--list-jobs`.
+  evidence: Found while running `test-cap5-live.py` (it redirects TMPDIR to avoid it); Blind Hunter flagged the activation stall.

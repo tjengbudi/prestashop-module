@@ -1,0 +1,23 @@
+{"round": 2, "critical_high": 25, "fixed": 24, "escalated": 1, "dropped": 1, "code_defects": 0,
+ "questions_for_budi": [
+  {"id": "20261129-180959.r2-q1",
+   "finding": "Keeper keluar 143/-15 saat keeper-wait karena dihentikan pihak lain (operator --stop-job <warm-id>, atau Teardown run lain milik owner yang sama) sementara ps-run-layer sendiri tetap jalan. cell-contract memetakan setiap exit keeper sebelum session.json ke keeper-start (memblok e2e_warm sesi itu); konvensi STOPPED_CODES = tanpa rekaman; stopped di luar dua kasus = Ask First. (edge-case-5, implementer-2)",
+   "options": ["keeper-start (literal kontrak)", "fallback cold, log keeper-stopped, tanpa rekaman keeper-start", "tanpa rekaman untuk sel itu"],
+   "recommended": "fallback cold, log keeper-stopped, tanpa rekaman keeper-start",
+   "oscillation": false}
+ ],
+ "medium_low": [
+  {"location": "adversarial-2 (stop grace)", "issue": "In-process stop_job waits up to JOB_STOP_GRACE, same grace the outer --stop-job gives ps-run-layer before SIGKILL; record is appended first and the keeper tears itself down, so only the exit code is at risk."},
+  {"location": "adversarial-11 Keeper -o", "issue": "Adding boot_log/boot_wall_clock to the keeper -o and keeper-start record; contract lists only errors and boot_phases (scope)."},
+  {"location": "adversarial-12 Code Map", "issue": "Code Map could name records_for_child run_id, base_cmds/claim_of rebuild on cold fallback, plan_children uv run contrast, merge-only given list; behaviour is already stated in the spec."},
+  {"location": "edge-case-8 Lookup", "issue": "Corrupt session.json/starting dirs are ignored (name no one) and never deleted; may accumulate."},
+  {"location": "edge-case-11 Runner chain", "issue": "starting write failing with OSError after Popen is unhandled (rare disk/permission error)."},
+  {"location": "edge-case-12 / implementer-20 Mismatch", "issue": "_health_status 'unknown' (inspect timeout) counts as not healthy and stops the keeper per contract; treating it as a non-stopping fallback is a contract change."},
+  {"location": "edge-case-14 Iteration", "issue": "Iteration whose single engine fails the binary probe: skip reset/install before resetting (optimisation; cold path's browser gate already returns early)."},
+  {"location": "implementer-9 (a,b) --list-jobs", "issue": "A starting keeper with no registry entry and no container yet is not listed, and job-level active ignores starting liveness (transient window)."},
+  {"location": "implementer-11 WAIT_PHASES", "issue": "Adding idle to WAIT_PHASES is redundant since fl.wait_phase never emits SLOW; defensive only."},
+  {"location": "implementer-13 Tests", "issue": "No explicit test that --cleanup-orphans keeps a live keeper's container and reaps it after the keeper dies (relies on existing behaviour)."},
+  {"location": "implementer-16 Tests", "issue": "Fake-keeper test helper (writes starting/lease/session.json) not named; liveness helper is now named as the stub point."},
+  {"location": "implementer-21 deferred-work", "issue": "No deferred-work entry for measuring keeper teardown (interim deviation)."},
+  {"location": "implementer-22 (a) live test", "issue": "Purpose of the leading cold run in test-cap5-live.py is not stated."}
+ ]}

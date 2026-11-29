@@ -1,0 +1,140 @@
+[
+  {
+    "location": "Always > Teardown; I/O matrix 'Stopped in keeper-wait'; Design Notes > Lookup and liveness",
+    "issue": "Teardown stops keepers 'live or still starting' and the keeper-wait stop calls fl.stop_job(warm-id). But fl.stop_job (ps-flashlight-run.py l.807) signals only registry entries under JOB_REGISTRY/<warm-id>/. A keeper that is still 'starting', meaning it has been Popen'd but has not reached job_start/job_register in ps-e2e-run main, has no entry yet. In that case stop_job returns status 'not-found' and sends no signal. The liveness rule names this exact state (live via starting.keeper_pid with no entry), but no stop path covers it.",
+    "implementation_impact": "In this window a non-warm run's Teardown, or a run SIGTERM'd during keeper-wait, leaves the keeper running. It goes on to boot a container and hold a slot until TTL. The spec would have that run write a 'stopped' record and exit 143 while the keeper survives. I would have to invent a fallback: os.kill(starting.keeper_pid), a retry loop until the entry appears, or making job_register the keeper's first action.",
+    "suggestion": "Define the stop for a keeper that has no registry entry. For example: SIGTERM starting.keeper_pid after the same cmdline check, wait for it to exit, then run stop_job(warm-id) to remove labelled artifacts. Or have stop_job poll until an entry appears. Add a matrix row and a test for it."
+  },
+  {
+    "location": "Design Notes > Records (keeper-start); I/O matrix 'Keeper start fails'",
+    "issue": "The spec does not cover a keeper that exits with 143/-15 during keeper-wait because some other process stopped it. Two examples: the operator runs --stop-job <warm-id>, or a concurrent run of the same owner hits Teardown. ps-run-layer's convention is STOPPED_CODES = (143, -15), meaning a SIGTERM'd child gets no record. The Records rule, however, maps every exit before session.json to 'keeper-start', and keeper-start is in plan WARM_BLOCK_REASONS. Only exit 2 is carved out.",
+    "implementation_impact": "If I apply the literal rule, an operator stop turns e2e_warm off for the whole session, and the record counts as an infra cause toward blocked-infra. If I apply the STOPPED_CODES convention, no record is written. A third option is 'stopped', but that would be a third stopped producer, which Ask First forbids. Each choice changes plan behaviour.",
+    "suggestion": "State the reason for a keeper rc in STOPPED_CODES during keeper-wait: no record, 'stopped', or 'keeper-start'. Add it as a matrix row."
+  },
+  {
+    "location": "I/O matrix 'Starting keeper found'; Design Notes > Runner chain (attach) and Records (keeper-start)",
+    "issue": "A run that finds another run's live 'starting' keeper waits in keeper-wait without owning the Popen. The spec does not say what happens if that keeper exits before writing session.json. The keeper-start rule assumes the spawning run: it reports 'rc=<rc>' (unknowable without the Popen), reads and deletes the -o file and the warm directory, and keeps keeper_boot only for the spawner. Two runs, the spawner and the waiter, would race to read and delete the same <warm-id>.result.json.",
+    "implementation_impact": "For the waiting run, I have to guess whether its cell gets keeper-start (with what errors and boot_phases, and what rc text) or a cold fallback, and which run deletes the -o file and the directory.",
+    "suggestion": "Specify the waiter's outcome. For example: a waiter whose keeper dies falls back cold and logs 'keeper-gone', and only the spawner writes keeper-start and cleans up. Add that case to the matrix."
+  },
+  {
+    "location": "Always > Child ps-e2e-run.py input errors (--keep-warm)",
+    "issue": "The --keep-warm input-error list does not require --slot-cost. Today, without --slot-cost, main computes slot_cost from `usable` browsers after browser_available(). That probe needs Playwright, and the keeper branch runs before the playwright_available() check. So the psm.slots label value of a keeper run without --slot-cost is undefined. The list also says nothing about --keep-warm combined with --engines, --scenarios, --progress-append or --sequential-browsers. The Runner chain says the keeper never receives these flags, but they are not listed as errors.",
+    "implementation_impact": "A direct or buggy keeper invocation could stamp an arbitrary or missing slot label, which breaks the daemon-wide cap. I would have to guess whether those flag combinations are exit 2 or silently ignored.",
+    "suggestion": "Either require --slot-cost with --keep-warm, or define the default as 1. Explicitly list --keep-warm plus --engines, --scenarios, --progress-append or --sequential-browsers as exit 2, or as ignored."
+  },
+  {
+    "location": "Design Notes > Runner chain ('ps-run-layer computes it once in _e2e_input ... turns a SystemExit into its input error')",
+    "issue": "The spec does not say whether warm_requested runs for every --layer e2e run or only for --warm runs. If it runs for every run, any passthrough that ps-e2e-run's build_parser rejects becomes a pre-spawn exit 2 with no output line. Today the same input is a child exit 2: it is spawned, gets an output line 'ran', not-run records for queued cells, and exit 2.",
+    "implementation_impact": "Running it on every run changes existing non-warm behaviour and may break existing test-ps-run-layer assertions, which conflicts with 'all pass unchanged'. Running it only for --warm runs is safe, but I would be guessing.",
+    "suggestion": "Say 'only when --warm is given'. Or, if it should run on every run, acknowledge the behaviour change for non-warm runs and confirm that existing tests still pass."
+  },
+  {
+    "location": "Always > ps-run-layer.py --warm ('writes both its own Job ID and the warm Job ID through log (stderr and run log)')",
+    "issue": "'run log' is undefined. ps-run-layer's log() writes to stderr only. The candidates are: the version progress log, which _SlotRun truncates and to which it writes only START/ALIVE/END/DONE tokens through progress_to; a new file; or the keeper's <warm-id>.progress.log. The contract says 'prints and logs it'.",
+    "implementation_impact": "I cannot tell which file must contain the warm Job ID. The orchestrator and the live test rely on it to find the keeper for --stop-job.",
+    "suggestion": "Name the target exactly. For example: a log() line on stderr plus a progress line in the version progress log (state the token and phase), or the keeper-wait START detail."
+  },
+  {
+    "location": "Always > ps-run-layer.py --warm; Design Notes > Runner chain (keeper-wait) vs cell-contract.md > Phase timings",
+    "issue": "The contract says the wait phases, keeper-wait included, emit ALIVE lines that name what they wait for; for keeper-wait that is 'the keeper's log'. The spec never states the keeper-wait ALIVE detail. It also does not say which progress log keeper-wait is written to (the version log through fl.wait_phase, as wait-slots is, is implied but not stated).",
+    "implementation_impact": "This load-bearing operator-monitoring claim is dropped, and an implementer could emit a bare ALIVE. The operator watching the version log during a keeper boot of up to about 180 s or more would then have no pointer to <reports>/<warm-id>.progress.log.",
+    "suggestion": "Add: keeper-wait is a fl.wait_phase on the version progress log, and its detail names <reports>/<warm-id>.progress.log (and for example the keeper PID)."
+  },
+  {
+    "location": "Design Notes > Runner chain (cold fallback: 'the second wait is wait-slots#2')",
+    "issue": "The spec does not say which phase entries the record of a cold fallback carries. build_record merges only one `wait` result as 'wait-slots'. The fallback has an initial wait-slots (closed 'ok' at once for attach, or a real one for the keeper kind), possibly keeper-wait, and then wait-slots#2. It is also unstated whether the record's `admitted` time, which becomes started_at for engine-less cells, is the first or second admission.",
+    "implementation_impact": "phase_durations shape and started_at are guesswork. The aggregate surfaces phase_durations, and tests would encode my guess.",
+    "suggestion": "State the fallback record's phase_durations keys (for example wait-slots, keeper-wait if any, wait-slots#2) and which admission time is used."
+  },
+  {
+    "location": "Always > --list-jobs; Design Notes > Lookup and liveness ('Lookup, Teardown and --list-jobs share this rule')",
+    "issue": "The liveness rule includes 'Otherwise it is dead: whoever finds it deletes the directory', and --list-jobs is said to share it. That implies a read-only listing deletes warm directories. Other gaps: (a) list_jobs (l.787) enumerates only registry entries and labelled containers, so a 'starting' keeper with no entry and no container yet is never listed; (b) job-level `active` is derived only from the registry, so it does not reflect starting-keeper liveness; (c) the new job-level `module` (realpath) sits next to the existing process-level `module` (module name); (d) Tasks for ps-flashlight-run do not include a shared lookup/liveness helper, although three callers in two scripts must share it.",
+    "implementation_impact": "I must decide whether --list-jobs mutates state, where the shared liveness function lives, and how the orchestrator reads 'live' and filters by module for On Activation and session-end stops.",
+    "suggestion": "Say whether --list-jobs only reports or also deletes dead directories. Add a liveness/lookup helper in ps-flashlight-run (next to WARM_DIR) to Tasks. Define how warm jobs without registry entries are listed, and name the realpath field so it does not shadow the process-level `module`."
+  },
+  {
+    "location": "Always > Iteration ('reads session.json (missing: every cell inconclusive, reason stopped)') vs Always > stopped records ('only for its two cases') and Ask First",
+    "issue": "A missing session.json at iteration start is a stopped producer that is not literally one of the 'two CAP-5 cases': stopped during keeper-wait, and the vanished-container iteration. Producing stopped beyond those two is Ask First. The spec also does not define what these cells carry for boot and boot_id when there is no keeper boot_id to build '<keeper boot_id>#<RUN_ID>' from.",
+    "implementation_impact": "I am unsure whether this path is in scope and what boot/boot_id to emit (null, 'warm', '#<RUN_ID>').",
+    "suggestion": "Fold the missing-session.json case explicitly into the vanished-container case and give its boot/boot_id values, for example boot 'warm' and boot_id null."
+  },
+  {
+    "location": "Code Map > ps-flashlight-run WAIT_PHASES (l.300) gains `idle`; Always > Keeper ('idle through fl.wait_phase')",
+    "issue": "WAIT_PHASES and is_wait_phase only affect SLOW suppression in fl.phase._beat. fl.wait_phase (l.386) never emits SLOW anyway, and it records nothing into the timing sink. Adding `idle` to WAIT_PHASES therefore does nothing if idle uses wait_phase as stated. This suggests either an unstated intent to use fl.phase for idle, which would record idle into a sink, or redundant work.",
+    "implementation_impact": "There is a small risk I pick fl.phase for consistency with WAIT_PHASES. With an active sink, idle would then appear in boot_phases or be timed.",
+    "suggestion": "State that idle uses fl.wait_phase (no sink) and either drop the WAIT_PHASES change or say it is only defensive."
+  },
+  {
+    "location": "Always > Iteration ('A failed install, wait-http or warmup-bo follows the cold state rules')",
+    "issue": "In the cold path, warmup-bo is best-effort: _warmup_bo returns nothing and 'gagal tak memvonis' (a failure does not count against the verdict). A failed warmup-bo has no defined meaning, and 'after any failed step ... checks fl._health_status' can never trigger for it.",
+    "implementation_impact": "I am unsure whether to invent a warmup-bo failure signal, for example a timeout or 5xx, for the health check trigger, or to treat it as never failing.",
+    "suggestion": "Say that warmup-bo stays best-effort and never counts as a failed step. Or define its failure condition."
+  },
+  {
+    "location": "SPEC.md CAP-5 success ('--cleanup-orphans removes it only after the keeper is dead') vs Tasks > Tests ('cover every matrix row')",
+    "issue": "No matrix row or acceptance criterion exercises the claim that --cleanup-orphans leaves a live keeper's container alone and reaps it after the keeper dies, including the automatic cleanup in wait-slots and wait-slots#2. The spec relies on existing behaviour ('Never: making --cleanup-orphans aware of keepers'), but this is a SPEC success condition.",
+    "implementation_impact": "The success criterion has no test, and a regression in owner labels on the keeper path (for example the keeper not being the bring-up process) would go unnoticed.",
+    "suggestion": "Add a matrix row or test: keeper container labels carry the keeper PID; cleanup_decision keeps it while the PID is alive and reaps it once dead ('Keeper dead' then wait-slots#2 cleanup)."
+  },
+  {
+    "location": "Tasks > Docs (SKILL.md) vs cell-contract.md > Docs to update / Warm container > Teardown",
+    "issue": "The contract assigns keeper stops at hosting-loop end and session end, including after the E2E loop ended, to SKILL.md's Fase 1/2 paragraphs as well as run-phases.md. The spec's SKILL.md task covers only the stop-convergence action. SKILL.md 'Pantau run Docker' also omits two things the contract lists: the new phases, and that wait phases (keeper-wait, idle) never SLOW.",
+    "implementation_impact": "The orchestrator follows SKILL.md. Without the instruction there, keepers can outlive the hosting loop or session until TTL and hold a slot.",
+    "suggestion": "Add to the SKILL.md task: in Fase 1/2, stop this session's keepers (found with --list-jobs filtered by owner token and module) when the hosting loop ends and at session end. In Pantau run Docker, list the new phases and the never-SLOW wait phases."
+  },
+  {
+    "location": "Always > Teardown (hook in run_e2e between the Docker check and job_register, l.1495-1516)",
+    "issue": "Teardown runs before job_register and before _SlotRun.loop truncates the version logs. Each fl.stop_job can take up to JOB_STOP_GRACE = 60 s plus artifact removal, and keepers are stopped one after another. During this time: the version progress log still shows the previous run, possibly ending in DONE; no wait phase is logged; and the run is not yet registered, so --stop-job <run-job> cannot reach it.",
+    "implementation_impact": "An orchestrator watching the progress logs can misread this as finished or stalled. A stop request during Teardown does nothing.",
+    "suggestion": "Either accept this explicitly, or move the keeper stop inside the wait-slots phase before the first count (after the logs are truncated and the job is registered) with an ALIVE detail."
+  },
+  {
+    "location": "Tasks > Tests (runner tests 'patch keeper Popen, fl.stop_job, and the WARM_DIR/JOB_REGISTRY/LOCK_DIR redirection')",
+    "issue": "Liveness is decided through registry entry_state, or through starting.keeper_pid being alive with a cmdline naming ps-e2e-run.py. A patched Popen yields a fake PID that satisfies neither. The spec names no seam for liveness: stubbing entry_state, _pid_alive or _proc_cmdline, seeding a registry entry, or a fake keeper that writes session.json and the lease.",
+    "implementation_impact": "Every runner matrix row (Start, Reuse, Starting keeper found, Keeper dead, Teardown) needs a liveness stub, and I would invent the seam ad hoc.",
+    "suggestion": "Name the seam. For example, a single liveness function (keeper_live) that tests stub, plus a fake-keeper helper that writes starting, lease and session.json into the redirected WARM_DIR."
+  },
+  {
+    "location": "Always > Iteration (--use-warm) vs cell-contract.md > Warm container ('another owner ... never attached, reset')",
+    "issue": "The child's --use-warm takes only a warm-id: no owner, module or version check against session.json. Only ps-run-layer's pre-check enforces ownership and identity. A direct `ps-e2e-run.py --use-warm <id>`, or a runner bug, resets another owner's keeper.",
+    "implementation_impact": "The contract's 'never reset' guarantee depends only on the caller. I am unsure whether the child should refuse a session.json whose version or module differ from its args.",
+    "suggestion": "Decide whether the iteration checks session.json module realpath and version against its own args (exit 2 or 'stopped' on mismatch), or state that ps-run-layer is the sole guard."
+  },
+  {
+    "location": "Always > Keeper ('tears down on SIGTERM or TTL expiry ... and deletes <tmp>/psm-warm/<warm-id>/') vs Design Notes > Lease and idle clock",
+    "issue": "For TTL, the order is explicit: delete the session directory, then tear down while holding the lease. For SIGTERM, the order of teardown and directory deletion is not given. The SIGTERM path does not take the lease.",
+    "implementation_impact": "If teardown runs first, a concurrent lookup can classify the keeper as live, attach under the lease, and start an iteration on a container that is being removed, which ends as 'stopped'.",
+    "suggestion": "State the SIGTERM order: delete the session directory first, then tear down, matching TTL."
+  },
+  {
+    "location": "Design Notes > Lookup and liveness",
+    "issue": "The spec does not say what a lookup does when more than one <WARM_DIR>/<warm-id>/ matches (owner, module, V). Examples: a dead directory plus a live one, or two live keepers if initial attach-or-keeper classification races outside slots.lock between two same-owner invocations.",
+    "implementation_impact": "There is a non-deterministic pick, or I invent an ordering rule. Two live keepers would each hold a slot.",
+    "suggestion": "Define a tie-break (for example, delete dead ones and pick the newest live one by session.json mtime). State whether extra live keepers of the same owner are stopped."
+  },
+  {
+    "location": "I/O matrix 'Mismatch' ('or container not healthy')",
+    "issue": "fl._health_status returns 'unknown' when docker inspect times out (a stalled daemon). Under 'not healthy → fl.stop_job', a transient daemon stall destroys a healthy keeper.",
+    "implementation_impact": "Keepers are lost unnecessarily on a busy shared WSL daemon. The spec's own premise is that saturation shows up as stalls.",
+    "suggestion": "State whether 'unknown' (and 'starting') counts as a mismatch, or leads to a cold fallback without stopping the keeper."
+  },
+  {
+    "location": "Design Notes > session.json ('wall_clock up to that point (interim: the keeper's teardown is never measured)')",
+    "issue": "The start point of the keeper's wall_clock is undefined: keeper process start, the first phase (pull or bring-up), or job_register. The contract's keeper_boot wall_clock is 'the boot's own wall_clock', which includes teardown. The interim deviation has no deferred-work task.",
+    "implementation_impact": "keeper_boot.wall_clock in the aggregate's e2e_phase_durations depends on my choice, and the deviation from the contract is not tracked.",
+    "suggestion": "Define the span (for example, the monotonic time from entering the keeper branch to the session.json write). Add a deferred-work entry for measuring keeper teardown."
+  },
+  {
+    "location": "Acceptance Criteria > Live (test-cap5-live.py)",
+    "issue": "Three things are unclear: (a) why the run starts with a cold run, since ps-run-layer --warm needs no prior record; (b) which engine iterations N and N+1 drive, while 'skips exactly as CAP-7' still requires both browsers; (c) how the test learns the warm Job ID it must stop in `finally` (this depends on the undefined 'run log').",
+    "implementation_impact": "The live test design is guesswork, and the keeper may not be found for stopping, which leaks a keeper on a test failure.",
+    "suggestion": "State the purpose of the cold run (or drop it), the engine used for N and N+1, and the exact source of the warm-id, for example a specific stderr line format or --list-jobs filtered by owner."
+  },
+  {
+    "location": "Design Notes > Records ('A keeper that exits 2 is a child exit 2 ... no record')",
+    "issue": "An argparse exit 2 in the keeper writes no -o. The spec does not say whether ps-run-layer then deletes `starting`, the warm directory and <warm-id>.stderr.log, or leaves them to the next lookup's dead-keeper cleanup.",
+    "implementation_impact": "Leftovers stay in WARM_DIR and may show up in --list-jobs as 'starting' until someone runs a lookup.",
+    "suggestion": "State that on a keeper exit 2, ps-run-layer deletes the warm directory and any -o file before exiting 2."
+  }
+]

@@ -57,6 +57,9 @@ PSM_DEFAULTS = {
     # terkonfigurasi pertama bila chromium tak dikonfigurasi). Dinormalisasi satu pemilik:
     # ps-flashlight-run.normalize_canary (salah bentuk = exit 2, apa pun psm_e2e_enabled).
     "psm_e2e_canary": "",
+    # Menit idle sebelum keeper container warm (CAP-5, fix-loop interaktif) membongkar dirinya.
+    # Bilangan bulat >= 1; dipetakan ps-run-layer ke --warm-ttl keeper (selaras DEFAULT_E2E_WARM_TTL).
+    "psm_e2e_warm_ttl": "60",
     "psm_modules_dir": "{project-root}/modules",
     "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",
 }
