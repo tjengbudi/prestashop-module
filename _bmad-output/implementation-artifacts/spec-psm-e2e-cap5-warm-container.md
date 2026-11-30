@@ -102,6 +102,8 @@ The plan (`e2e_warm`, `WARM_BLOCK_REASONS`, `warm-only`, `diverges`) and the agg
 
 ## Code Map
 
+> Line numbers (`l.NNN`) are as of when this spec was written, before implementation, and drift with later changes; locate code by the function or constant name.
+
 - `.claude/skills/psm-validate/scripts/ps-e2e-run.py`:
   - `main`: factor the parser into `build_parser()`, add the warm flags, add the keeper and iteration branches.
   - `run_one_version` / `_run_one_version_inner` (l.2047/2085): `boot` and `boot_id` are hardcoded at l.2112–2119. Split `_run_one_version_inner` after `wait-healthy` into a boot half (orchestrator `auto`, image gate with `--allow-image-pull`, port pick and retry, `wait-healthy`, `boot_log`) and a post-boot half (`install` through the drive and rollup). Cold calls both inside its existing `try`/`finally: _teardown` (byte-identical); the keeper reuses the boot half; the iteration runs its resets and the post-boot half under one timing sink like `run_one_version`'s, with no teardown.

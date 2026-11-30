@@ -1287,6 +1287,76 @@ def delete_warm(fl, warm_id):
         pass
 
 
+WARM_STALE_AGE = 24 * 3600     # folder warm tanpa file terbaca / -o yatim: dihapus sesudah ini
+KEEPER_LOG_RETENTION = 7 * 86400  # log keeper <reports>/<warm-id>.{progress,stderr}.log
+
+
+def sweep_dead_warm(fl, now=None, skip_owner=None):
+    """Sapu `<WARM_DIR>` (milik euid ini) dari sisa keeper SESI MANA PUN yang mati
+    (cell-contract.md > Warm container > Garbage): folder ber-session.json/starting terbaca
+    yang keeper_liveness-nya `dead`; folder tanpa file terbaca yang tak `live`/`foreign` dan
+    berumur > WARM_STALE_AGE (menjaga jendela mkdir -> `starting`); `<warm-id>.result.json`
+    tanpa folder berumur > WARM_STALE_AGE (spawner yang masih hidup membacanya lebih dulu).
+    `live`/`foreign` tak pernah disentuh; folder ber-owner `skip_owner` (sesi pemanggil, sudah
+    dinilai pindaiannya sendiri) dilewati. Pemanggil memegang slots.lock & sudah mengecek
+    kepercayaan WARM_DIR. Return daftar warm-id yang dihapus."""
+    now = time.time() if now is None else now
+    removed = []
+    try:
+        names = sorted(os.listdir(fl.WARM_DIR))
+    except OSError:
+        return removed
+
+    def old(path):
+        try:
+            return now - os.lstat(path).st_mtime > WARM_STALE_AGE
+        except OSError:
+            return False
+    for name in names:
+        if name.endswith(".result.json"):
+            wid = name[:-len(".result.json")]
+            path = fl.WARM_DIR / name
+            if (fl.valid_job_id(wid) and not os.path.lexists(fl.WARM_DIR / wid)
+                    and old(path)):
+                try:
+                    path.unlink()
+                    removed.append(wid)
+                except OSError:
+                    pass
+            continue
+        d = fl.warm_entry_dir(name)
+        if d is None:
+            continue
+        sess = fl.read_private_json(d / fl.WARM_SESSION)
+        info = sess if sess is not None else fl.read_private_json(d / fl.WARM_STARTING)
+        if info and skip_owner is not None and info.get("owner") == skip_owner:
+            continue
+        if not info and not old(d):
+            continue
+        if keeper_liveness(fl, name, info) == "dead":
+            delete_warm(fl, name)
+            removed.append(name)
+    return removed
+
+
+def prune_keeper_logs(reports_dir, module_name, now=None):
+    """Hapus log keeper module ini (`<reports>/<module>-e2e-warm-*.progress.log` / `.stderr.log`)
+    yang mtime-nya > KEEPER_LOG_RETENTION. Keeper hidup menulis ALIVE tiap heartbeat, jadi lognya
+    tak pernah setua itu. Return jumlah berkas yang dihapus."""
+    now = time.time() if now is None else now
+    n = 0
+    for suffix in (".progress.log", ".stderr.log"):
+        for f in Path(reports_dir).glob(f"{module_name}-e2e-warm-*{suffix}"):
+            try:
+                if f.is_file() and not f.is_symlink() \
+                        and now - f.stat().st_mtime > KEEPER_LOG_RETENTION:
+                    f.unlink()
+                    n += 1
+            except OSError:
+                pass
+    return n
+
+
 @contextlib.contextmanager
 def sigterm_deferred():
     """Tunda SIGTERM selama blok (thread utama): sinyal yang datang dicatat, handler lama
@@ -1898,7 +1968,9 @@ class _SlotRun:
     def _teardown_keepers(self):
         """Teardown: keeper HIDUP owner ini (`--session`) untuk module ini — semua versi, atau
         versi selain V pada run `--warm` — dihentikan satu per satu (Keeper stop). Pindai di
-        bawah slots.lock (dilepas selama menghentikan); yang mati dihapus direktorinya."""
+        bawah slots.lock (dilepas selama menghentikan); yang mati dihapus direktorinya, lalu
+        sisa keeper mati sesi mana pun disapu (`sweep_dead_warm`) dan log keeper module ini
+        yang > 7 hari dipangkas (`prune_keeper_logs`)."""
         fl = self.fl
         version_ok = (lambda v: v != self.warm_ver) if self.warm else (lambda v: True)
         stops = []
@@ -1911,6 +1983,14 @@ class _SlotRun:
                         stops.append((wid, info))
                     elif state == "dead":
                         delete_warm(fl, wid)
+                swept = sweep_dead_warm(fl, skip_owner=self.args.session)
+                if swept:
+                    self.log(f"teardown: {len(swept)} sisa keeper mati (sesi mana pun) dihapus "
+                             f"dari {fl.WARM_DIR}: {', '.join(swept)}")
+        pruned = prune_keeper_logs(self.args.reports_dir, self.module_name)
+        if pruned:
+            self.log(f"teardown: {pruned} log keeper > {KEEPER_LOG_RETENTION // 86400} hari "
+                     "dihapus dari folder laporan")
         for wid, info in stops:
             self.log(f"teardown: keeper {wid} (versi {info.get('version')}) milik sesi ini "
                      "dihentikan sebelum hitungan slot")

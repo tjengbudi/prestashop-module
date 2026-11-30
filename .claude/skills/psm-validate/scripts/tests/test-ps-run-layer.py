@@ -4702,6 +4702,118 @@ def test_cap5_starting_write_oserror():
     return ok
 
 
+def test_cap5_warm_garbage():
+    """Sisa CAP-5 kosmetik: sweep_dead_warm (folder keeper mati sesi mana pun; tanpa file /
+    -o yatim hanya bila > 24 jam) dan prune_keeper_logs (> 7 hari)."""
+    ok = True
+    print("\n[CAP-5: sapu folder warm mati & pangkas log keeper]")
+    W = FL.WARM_DIR
+    W.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = time.time()
+    day = 86400
+
+    def mk(wid, files, age=0):
+        d = W / wid
+        d.mkdir(mode=0o700)
+        for name, data in files.items():
+            FL.write_private_json(d / name, data)
+        os.utime(d, (now - age, now - age))
+        return d
+    ids = {k: f"other-e2e-warm-0101-{k}" for k in
+           ("deadsess", "deadstart", "live", "foreign", "emptyold", "emptynew", "badold")}
+    info = {"owner": "zzzzzzzzzzzzzzzz", "module": "/m", "version": "9.1", "keeper_pid": 1}
+    mk(ids["deadsess"], {"session.json": info})
+    mk(ids["deadstart"], {"starting": info})
+    mk(ids["live"], {"session.json": info})
+    mk(ids["foreign"], {"session.json": info})
+    mk(ids["emptyold"], {}, age=2 * day)
+    mk(ids["emptynew"], {})
+    bad = mk(ids["badold"], {}, age=2 * day)
+    (bad / "session.json").write_text("{rusak")
+    os.utime(bad, (now - 2 * day, now - 2 * day))
+    orphan_old = W / "other-e2e-warm-0101-oold.result.json"
+    orphan_new = W / "other-e2e-warm-0101-onew.result.json"
+    with_dir = W / f"{ids['live']}.result.json"
+    for f in (orphan_old, orphan_new, with_dir):
+        f.write_text("{}")
+    os.utime(orphan_old, (now - 2 * day, now - 2 * day))
+    os.utime(with_dir, (now - 2 * day, now - 2 * day))
+    states = {ids["live"]: "live", ids["foreign"]: "foreign"}
+    orig = mod.keeper_liveness
+    mod.keeper_liveness = lambda fl, wid, inf: states.get(wid, "dead")
+    try:
+        removed = set(mod.sweep_dead_warm(FL, now=now))
+    finally:
+        mod.keeper_liveness = orig
+    left = {x.name for x in W.iterdir()}
+    ok &= check("sweep: keeper mati (session.json / starting) sesi lain dihapus",
+                ids["deadsess"] not in left and ids["deadstart"] not in left
+                and {ids["deadsess"], ids["deadstart"]} <= removed)
+    ok &= check("sweep: live & foreign tak disentuh",
+                ids["live"] in left and ids["foreign"] in left)
+    ok &= check("sweep: folder tanpa file terbaca dihapus hanya bila > 24 jam",
+                ids["emptyold"] not in left and ids["badold"] not in left
+                and ids["emptynew"] in left)
+    ok &= check("sweep: -o yatim > 24 jam dihapus; yang baru / yang foldernya ada tetap",
+                orphan_old.name not in left and orphan_new.name in left and with_dir.name in left)
+    # folder sesi pemanggil dilewati (sudah dinilai pindaiannya sendiri), liveness tak dipanggil
+    own = mk("other-e2e-warm-0101-own", {"session.json": {**info, "owner": SESSION}})
+    seen = []
+    mod.keeper_liveness = lambda fl, wid, inf: seen.append(wid) or "dead"
+    try:
+        mod.sweep_dead_warm(FL, now=now, skip_owner=SESSION)
+    finally:
+        mod.keeper_liveness = orig
+    ok &= check("sweep: folder ber-owner sesi pemanggil dilewati (tak dinilai, tak dihapus)",
+                own.exists() and own.name not in seen)
+    for x in list(W.iterdir()):
+        _shutil.rmtree(x, ignore_errors=True) if x.is_dir() else x.unlink()
+
+    with tempfile.TemporaryDirectory() as rep:
+        r = Path(rep)
+        files = {n: r / n for n in ("mymod-e2e-warm-0101-aaaa.progress.log",
+                                    "mymod-e2e-warm-0101-aaaa.stderr.log",
+                                    "mymod-e2e-warm-0102-bbbb.progress.log",
+                                    "lain-e2e-warm-0101-cccc.progress.log",
+                                    "mymod-e2e-9.1.progress.log")}
+        for f in files.values():
+            f.write_text("x")
+        for n in ("mymod-e2e-warm-0101-aaaa.progress.log", "mymod-e2e-warm-0101-aaaa.stderr.log",
+                  "lain-e2e-warm-0101-cccc.progress.log", "mymod-e2e-9.1.progress.log"):
+            os.utime(files[n], (now - 8 * day, now - 8 * day))
+        n = mod.prune_keeper_logs(r, "mymod", now=now)
+        left = {x.name for x in r.iterdir()}
+        ok &= check("prune: log keeper module ini > 7 hari dihapus (progress & stderr), "
+                    "yang baru, module lain dan log run biasa tetap",
+                    n == 2 and left == {"mymod-e2e-warm-0102-bbbb.progress.log",
+                                        "lain-e2e-warm-0101-cccc.progress.log",
+                                        "mymod-e2e-9.1.progress.log"})
+    # Terpasang di Teardown run e2e biasa: keeper mati sesi lain disapu, log lama dipangkas
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        dead = "mymod-e2e-warm-0101-dddd"
+        old_log = Path(rep) / f"{dead}.progress.log"
+        old_log.write_text("x")
+        os.utime(old_log, (now - 8 * day, now - 8 * day))
+
+        def seed(warm_dir):
+            _trusted_dir(warm_dir)
+            d = warm_dir / dead
+            d.mkdir(mode=0o700)
+            FL.write_private_json(d / "session.json", {**info, "owner": "zzzzzzzzzzzzzzzz"})
+        got = {}
+        rc, err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium"), E2EChild(),
+                                  liveness=lambda fl, w, inf: "dead", warm_seed=seed,
+                                  after=lambda wd: got.setdefault("left", sorted(
+                                      x.name for x in wd.iterdir())))
+        ok &= check("Teardown run e2e: folder keeper mati sesi lain disapu & log keeper > 7 hari "
+                    "dipangkas, keduanya dilog",
+                    rc == 0 and got.get("left") == [] and not old_log.exists()
+                    and "sisa keeper mati" in err and "log keeper > 7 hari" in err)
+    return ok
+
+
 def test_group_e_stopped_records():
     """Grup E: rekaman `stopped` (Evidence record > Storage) untuk sel diadmisi yang anaknya masih
     jalan saat run ini dihentikan; reap = bagian kritis (SIGTERM tak memotong append)."""
@@ -4811,6 +4923,7 @@ def main():
                      ("test_group_a_children", test_group_a_children),
                      ("test_group_d_keeper_spawn_sigterm", test_group_d_keeper_spawn_sigterm),
                      ("test_cap5_starting_write_oserror", test_cap5_starting_write_oserror),
+                     ("test_cap5_warm_garbage", test_cap5_warm_garbage),
                      ("test_group_e_stopped_records", test_group_e_stopped_records),
                      ("test_group_e_uv_exit2", test_group_e_uv_exit2),
                      ("test_cli_gates", test_cli_gates),
