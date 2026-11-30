@@ -2609,6 +2609,11 @@ def test_cap5_keeper():
     ok = True
     print("\n[CAP-5: keeper --keep-warm]")
     fl = mod.fl
+    ok &= check("idle_detail: sisa TTL selama > 0; sesudah TTL 'ttl elapsed, waiting for lease' "
+                "(tak pernah 0/negatif)",
+                mod.idle_detail(59.7) == "ttl 59s left"
+                and mod.idle_detail(0) == "ttl elapsed, waiting for lease"
+                and mod.idle_detail(-30) == "ttl elapsed, waiting for lease")
     with _warm_env() as td:
         r = _keeper_run(td)
         sj = r["seen"].get("session") or {}

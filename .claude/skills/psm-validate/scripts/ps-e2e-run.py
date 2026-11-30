@@ -2560,6 +2560,14 @@ def _try_lease(lease_path):
     return fd
 
 
+def idle_detail(remaining_s):
+    """Detail ALIVE fase `idle` keeper: sisa TTL selama > 0; sesudah TTL lewat keeper masih
+    menunggu lease dilepas (iterasi berjalan) — jangan tampilkan hitung mundur 0/negatif."""
+    if remaining_s > 0:
+        return f"ttl {int(remaining_s)}s left"
+    return "ttl elapsed, waiting for lease"
+
+
 def _idle_hold(warm_dir, ttl_s, written_at, progress_path, version):
     """Fase tunggu `idle` keeper (fl.wait_phase, tak pernah SLOW, ALIVE = sisa TTL).
 
@@ -2578,8 +2586,7 @@ def _idle_hold(warm_dir, ttl_s, written_at, progress_path, version):
         l_m = _mtime(lease_p)
         return ttl_s - (time.time() - max(s_m, s_m if l_m is None else l_m))
 
-    wp = fl.wait_phase(progress_path, version, "idle",
-                       detail=lambda: f"ttl {max(0, int(remaining()))}s left")
+    wp = fl.wait_phase(progress_path, version, "idle", detail=lambda: idle_detail(remaining()))
     wp.start()
     outcome = "stopped"
     try:

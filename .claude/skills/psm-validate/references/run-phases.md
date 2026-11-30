@@ -85,8 +85,11 @@ proses, `snapshot-db` lalu reset yang sama sebelum tiap engine berikutnya, tanpa
 **Keeper warm** (Lapis 4, run `--warm`, Container warm di bawah): keeper menulis log sendiri
 `<psm_reports_dir>/<warm-id>.progress.log` (`job=<warm-id>`, dicetak di baris stderr `warm: job
 <job> + warm job <warm-id>`): `pull`, `bring-up`, `wait-healthy`, `baseline` (snapshot DB +
-daftar docroot), lalu `idle` — denyut `ALIVE idle` menyebut sisa TTL, tak pernah `SLOW`, berakhir
-`ttl` atau `stopped`. Selama keeper menyala, log versi menunggu di `keeper-wait` (`ALIVE`
+daftar docroot), lalu `idle` — denyut `ALIVE idle` menyebut sisa TTL (atau `ttl elapsed, waiting
+for lease` bila TTL lewat selagi iterasi memegang lease), tak pernah `SLOW`, berakhir `ttl` atau
+`stopped`. Log keeper (`.progress.log`, `.stderr.log`) module ini yang > 7 hari dihapus Teardown
+run e2e berikutnya; folder warm keeper mati sesi mana pun di `<tmp>/psm-warm-<euid>/` juga disapu
+di sana (tanpa file terbaca / `-o` yatim hanya bila > 24 jam). Selama keeper menyala, log versi menunggu di `keeper-wait` (`ALIVE`
 menyebut log keeper; tak pernah `SLOW`); iterasi warm lalu menulis ke log versi `reset-db`,
 `reset-files`, `reset-opcache`, `install`, `wait-http`, `warmup-bo`, `browser:<engine>` — tanpa
 `pull`/`bring-up`/`wait-healthy`/`teardown`. Keeper yang `idle` bukan job macet.
