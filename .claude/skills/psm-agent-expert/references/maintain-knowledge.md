@@ -6,7 +6,7 @@ Knowledge base bersama module psm hidup di `{project-root}/_bmad/psm/memory/` da
 _bmad/psm/memory/
   tech/        # breaking-changes-8.md, breaking-changes-9.md, cross-version-patterns.md,
                # hooks.md, services-di.md, persistence.md, composer-structure.md,
-               # validator-rules.md, flashlight.md
+               # validator-rules.md, flashlight.md, ui-standards.md
   ecommerce/   # function-catalog.md, elicitation-lenses.md, adversarial-checks.md
   projects/    # <module>.md — profil per module: konvensi, keputusan,
                # fakta terkonsiliasi, jurnal. Diproduksi & direkonsiliasi
@@ -19,7 +19,7 @@ _bmad/psm/memory/
 
 Bila folder belum ada, buat strukturnya lalu seed dari sumber yang sudah ada (jangan menulis dari nol):
 
-- **tech/** — riset devdocs mendalam sudah terkumpul di `{project-root}/skills/reports/prestashop-module-builder-plan.md` (bagian "Riset mendalam"). Pindahkan ke file tech/ yang sesuai. Pola cross-version teknis ada lengkap di `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` (`<skills-dir>` = direktori install skill ini, tempat sibling psm-* berada) → ringkas/rujuk ke `tech/cross-version-patterns.md`. Aturan validator ada di `<skills-dir>/psm-validate/assets/ps-rules.json` → rangkum ke `tech/validator-rules.md`.
+- **tech/** — riset devdocs mendalam sudah terkumpul di `{project-root}/skills/reports/prestashop-module-builder-plan.md` (bagian "Riset mendalam"). Pindahkan ke file tech/ yang sesuai. Pola cross-version teknis ada lengkap di `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` (`<skills-dir>` = direktori install skill ini, tempat sibling psm-* berada) → ringkas/rujuk ke `tech/cross-version-patterns.md`. Aturan validator ada di `<skills-dir>/psm-validate/assets/ps-rules.json` → rangkum ke `tech/validator-rules.md`. Standar UI default (HTML5, ikut theme aktif di FO, UI admin di BO) → salin apa adanya `<skills-dir>/psm-agent-expert/assets/ui-standards.md` ke `tech/ui-standards.md` — ini keputusan Budi, bukan hasil riset, jadi jangan diringkas atau ditulis ulang.
 - **ecommerce/** — katalog fungsi ada di `<skills-dir>/psm-develop/references/ecommerce-function-catalog.md` → seed `ecommerce/function-catalog.md`.
 
 **Bila sebuah sumber seed tak ada** (mis. agent dipasang tanpa skill psm saudaranya): lewati sumber itu dan seed file tersebut dari riset devdocs (WebReader) sebagai gantinya, lalu tandai di file mana entri yang berasal dari riset (bukan katalog). Jangan biarkan first run buntu atau menghasilkan knowledge base setengah kosong yang nanti dipercaya sebagai kebenaran — first run harus tetap produktif.
