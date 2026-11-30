@@ -21,6 +21,17 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Jaring pengaman: tes di sini men-stub `_teardown`, jadi direktori compose `psm-fl-*` hasil
+# mkdtemp tak pernah dihapus (dulu bocor ke /tmp asli tiap run suite). tempfile.tempdir dipasang
+# SEBELUM modul dimuat, TMPDIR diwarisi proses anak; semuanya dihapus saat suite keluar.
+import atexit as _atexit  # noqa: E402
+import os as _os  # noqa: E402
+import shutil as _shutil  # noqa: E402
+_TEST_TMP = tempfile.mkdtemp(prefix="psm-unit-")
+_os.environ["TMPDIR"] = _TEST_TMP
+tempfile.tempdir = _TEST_TMP
+_atexit.register(_shutil.rmtree, _TEST_TMP, True)
+
 MOD_PATH = Path(__file__).resolve().parent.parent / "ps-scenario-run.py"
 spec = importlib.util.spec_from_file_location("ps_scenario_run", MOD_PATH)
 assert spec and spec.loader

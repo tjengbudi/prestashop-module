@@ -112,3 +112,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
   summary: RESOLVED 2026-11-30 — the `/tmp/psm-jobs` stale-registry entry above: `--list-jobs` now makes two docker calls in total (`_labelled_artifacts`), `--cleanup-orphans` (and so every `wait-slots`) prunes `dead` registry entries (`registry_pruned`), and the run-layer/e2e/flashlight suites redirect TMPDIR before loading the scripts so they never touch the real `<tmp>/psm-jobs|psm-locks|psm-warm`. The CAP-5 leftovers entry's "keeper -9 … recorded as keeper-start" item was already fixed by step-04 review patch #3.
   evidence: 1120 dead entries (all pid-gone, test-ps-run-layer.py of 2026-11-26) were pruned; `--list-jobs` on this host 3.8 s; a dead canary entry in the real registry survived all eight unit suites and was then pruned by the real `--cleanup-orphans`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
+  summary: RESOLVED 2026-11-30 — `_teardown()`'s manual path now removes containers with `-v` (through `_rm_command`, the same command `--cleanup-orphans` uses), so manual runs no longer leak anonymous DB volumes. Volumes already leaked stay: they carry no owner label, so they cannot be proven psm's and `prune` is forbidden — 191 dangling volumes (~36 GB reclaimable) on this host left for Budi to review by hand.
+  evidence: test "teardown manual: container dibongkar dgn -v" pins the exact command sequence; the earlier freeze of `_teardown()` semantics belonged to the docker-cleanup spec only.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
+  summary: PARTLY RESOLVED 2026-11-30 — the `/tmp/psm-fl-*` entry: most of the 336 leftover dirs came from `test-ps-scenario-run.py` (it stubs `_teardown`), which now redirects TMPDIR like the other suites; the dirs were deleted. Force-killed real compose runs can still leave one dir each (open: name the dir with the owner PID so `--cleanup-orphans` can reclaim it).
+  evidence: before the guard one suite run added one dir; after it all eight suites add zero `psm-fl-*` and leave no `psm-unit-*`.
