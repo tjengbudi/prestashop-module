@@ -61,7 +61,7 @@ di Chromium **dan** Firefox.
 mkdir -p <module>/tests/e2e
 cat > <module>/tests/e2e/configure.json <<'JSON'
 {"name":"configure-save","steps":[
-  {"action":"goto","area":"bo","path":"/index.php?controller=AdminModules"},
+  {"action":"goto","area":"bo","path":"/index.php/improve/modules/manage"},
   {"action":"expect_no_fatal"},
   {"action":"goto","area":"fo","path":"/"},
   {"action":"expect_visible","selector":"#mymodule-block"}
@@ -171,6 +171,21 @@ Verified vs flashlight `1.7.8.11`/`8.1.6-nginx`/`9.1.4-nginx`: `goto` ke configu
 {"action":"expect_no_fatal"},
 {"action":"click_optional","selector":"a.btn-continue"},
 {"action":"expect_no_fatal"}
+```
+
+Module manager (daftar module) is different: the legacy list URL `index.php?controller=AdminModules`
+no longer exists on 9.1 ("The controller AdminModules is missing or invalid" — a 200 page without a
+fatal, so a scenario stopping there passes without ever loading the module manager). Use the Symfony
+route `index.php/improve/modules/manage` (present on 1.7.8, 8.1 and 9.1). Without a token it shows an
+"Invalid token" interstitial on every version (legacy `a.btn-continue`; Symfony "I understand the
+risk"), so continue past it and assert something the page must contain (verified 2026-11-30):
+
+```json
+{"action":"goto","area":"bo","path":"/index.php/improve/modules/manage"},
+{"action":"expect_no_fatal"},
+{"action":"click_optional","selector":"a.btn-continue, :is(a,button):has-text(\"I understand the risk\")"},
+{"action":"expect_no_fatal"},
+{"action":"expect_text","text":"<display name of your module>"}
 ```
 
 Setelah di halaman configure (token sah dari interstitial atau route Symfony), link/tombol
