@@ -1710,7 +1710,9 @@ def slot_cost_value(raw):
 
 
 def daemon_slot_usage():
-    """Jumlah `psm.slots` atas SEMUA container yang JALAN di daemon (satu `docker ps`).
+    """Jumlah `psm.slots` atas SEMUA container berstatus running, restarting atau created di
+    daemon (satu `docker ps`) — created ikut, supaya boot compose yang `ps`-nya masih menunggu
+    DB sehat (tanpa klaim, mis. ps-e2e-run.py langsung) sudah terhitung (grup B, B6).
 
     Return (used, counted, error): `counted` = [{job, host, run, cost}] per container
     berlabel (`cost` None bila label bukan int >= 1 — dihitung 1); `used` = jumlahnya.
@@ -1721,7 +1723,9 @@ def daemon_slot_usage():
     fmt = "\t".join(f'{{{{.Label "{k}"}}}}' for k in (LABEL_SLOTS, LABEL_JOB, LABEL_OWNER_HOST,
                                                      LABEL_RUN))
     try:
-        r = subprocess.run(["docker", "ps", "--filter", f"label={LABEL_SLOTS}", "--format", fmt],
+        r = subprocess.run(["docker", "ps", "--filter", f"label={LABEL_SLOTS}",
+                            "--filter", "status=running", "--filter", "status=restarting",
+                            "--filter", "status=created", "--format", fmt],
                            capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
     except (subprocess.SubprocessError, OSError) as e:
         return None, [], str(e) or type(e).__name__

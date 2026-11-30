@@ -60,12 +60,15 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
   - SLOT (CAP-3/CAP-7): admisi per slot SEDAEMON — N = `--slots` (override manual), else
     `psm_e2e_slots` dari `--config` (divalidasi walau --slots diberikan; kosong = default),
     else 6; bukan bilangan bulat >= 1 = exit 2. Terpakai = jumlah label `psm.slots` semua
-    container yang JALAN di daemon (satu `docker ps`; gagal/timeout = penuh) + klaim
-    `slot_claims` entri registry hidup lain (dan klaim sendiri) yang container-nya belum jalan,
-    dihitung di bawah `<tmp>/psm-locks/slots.lock`. Tiap versi antre = fase `wait-slots` di log
-    kemajuannya (dibuka begitu run mulai; ALIVE menyebut isi cap; tak pernah SLOW); di dalamnya
-    `--cleanup-orphans` jalan SEKALI sebelum hitungan pertama (hanya yang pemiliknya terbukti
-    mati). Kepala antrean (urutan tertulis) diadmisi selama muat (cell-contract.md > Parallel
+    container running/restarting/created di daemon (satu `docker ps`, SEBELUM slots.lock;
+    gagal/timeout = penuh) + klaim `slot_claims` entri registry hidup lain, atau entri mati yang
+    Job ID-nya masih punya entri hidup (anaknya masih boot), dan klaim sendiri yang
+    container-nya belum jalan, dibaca di bawah `<tmp>/psm-locks/slots.lock`; ditambah 1 slot
+    cadangan per run hidup lain yang menunggu lebih lama (`slot_wait_since`, FIFO antar-run).
+    Tiap versi antre = fase `wait-slots` di log kemajuannya (dibuka begitu run mulai; ALIVE
+    menyebut isi cap; tak pernah SLOW); di dalamnya `--cleanup-orphans` jalan sebelum hitungan
+    pertama lalu paling sering tiap CLEANUP_REPEAT dtk selagi masih antre (hanya yang
+    pemiliknya terbukti mati). Kepala antrean (urutan tertulis) diadmisi selama muat (cell-contract.md > Parallel
     browsers > Slots): versi yang men-drive n engine berbiaya n (browser paralel dalam satu
     boot, anak TANPA `--sequential-browsers`) bila n slot bebas; selain itu, bila 1 slot bebas,
     biaya 1 dengan `--sequential-browsers` bila n > 1 (n = 1: biaya 1, tanpa flag); tak satu
@@ -221,6 +224,7 @@ DEFAULT_JOBS = 3  # Lapis 2/5: tiap job mem-boot container PS + DB
 # --jobs. Default dikunci ke PSM_DEFAULTS resolver lewat test drift.
 DEFAULT_E2E_SLOTS = 6
 SLOT_POLL = 5  # detik antar-pass admisi bila tak ada anak yang selesai
+CLEANUP_REPEAT = 300  # cleanup-orphans diulang paling sering tiap ini selagi versi antre (B1)
 # Keeper warm (CAP-5, cell-contract.md > Config keys > psm_e2e_warm_ttl): menit idle sebelum
 # keeper membongkar dirinya. Default dikunci ke PSM_DEFAULTS resolver lewat test drift.
 DEFAULT_E2E_WARM_TTL = 60
@@ -1048,7 +1052,9 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
     if pl.parse_utc(rec["finished_at"]) is None:
         rec["finished_at"] = utc_now()
     t0, t1 = pl.parse_utc(rec["started_at"]), pl.parse_utc(rec["finished_at"])
-    rec["wall_clock"] = round((t1 - t0).total_seconds(), 3)
+    # Sel `not-run` tak pernah menjalankan engine: wall_clock 0 (timestamp tetap = kapan
+    # diadmisi & kapan diputuskan), bukan selebar run versinya (grup B, B4).
+    rec["wall_clock"] = 0.0 if rec["state"] == "not-run" else round((t1 - t0).total_seconds(), 3)
     return rec
 
 
@@ -1474,6 +1480,10 @@ class _SlotRun:
         self.note = None             # detail ALIVE sebelum hitungan pertama
         self.tokens = []
         self.budget, self.accum, self.last_tick, self.last_pass = 0.0, False, None, None
+        # B3 (FIFO antar-run): sejak kapan run ini menunggu slot (epoch, dipublikasikan sebagai
+        # `slot_wait_since` di entri registry selama ada versi antre) dan nilai terpublikasi.
+        self.wait_since, self.published_wait = None, None
+        self.last_cleanup = None
         self.ex = None
         # --- container warm (CAP-5): satu sel; rantai lookup -> start/keeper-wait -> attach ---
         self.warm = bool(getattr(args, "warm", False))
@@ -1602,7 +1612,9 @@ class _SlotRun:
                      "melihat klaim ini begitu container-nya jalan")
 
     def _foreign_claims(self):
-        """[(job, run, cost)] klaim entri registry HIDUP selain milik proses ini."""
+        """[(job, run, cost)] klaim entri registry selain milik proses ini: entri HIDUP, atau
+        entri ps-run-layer MATI yang Job ID-nya masih punya entri hidup lain (anaknya masih
+        boot, belum ada container yang membawa klaim itu; grup B, B2)."""
         out = []
         try:
             registry = self.fl._registry_entries()
@@ -1612,20 +1624,54 @@ class _SlotRun:
                 self.log(f"peringatan: registry job tak terbaca ({e}) — klaim run lain tak dihitung")
             return out
         for job, entries in registry.items():
-            for e in entries:
+            states = [self._entry_alive(e) for e in entries]
+            for i, e in enumerate(entries):
                 claims = e.get("slot_claims")
                 if e.get("pid") == self.fl.OWNER_PID or not isinstance(claims, list) or not claims:
                     continue
-                try:
-                    alive = self.fl.entry_state(e)[0] == "alive"
-                except Exception:  # noqa: BLE001 — entri asing rusak tak boleh mematikan admisi
-                    alive = False
-                if not alive:
+                if not states[i] and not any(st for j, st in enumerate(states) if j != i):
                     continue
                 for c in claims:
                     if isinstance(c, dict) and c.get("run"):
                         out.append((e.get("job") or job, str(c["run"]), c.get("cost")))
         return out
+
+    def _entry_alive(self, e):
+        try:
+            return self.fl.entry_state(e)[0] == "alive"
+        except Exception:  # noqa: BLE001 — entri asing rusak tak boleh mematikan admisi
+            return False
+
+    def _older_waiters(self):
+        """[job] run ps-run-layer HIDUP lain yang menunggu slot lebih lama dari run ini
+        (`slot_wait_since` lebih kecil; seri diputus PID) — tiap satu mendapat 1 slot cadangan
+        (grup B, B3: FIFO antar-run, penunggu tertua pasti dapat slot berikutnya)."""
+        if self.wait_since is None:
+            return []
+        try:
+            registry = self.fl._registry_entries()
+        except OSError:
+            return []
+        mine = (self.wait_since, self.fl.OWNER_PID)
+        out = []
+        for job, entries in registry.items():
+            for e in entries:
+                since = e.get("slot_wait_since")
+                if e.get("pid") == self.fl.OWNER_PID or isinstance(since, bool) \
+                        or not isinstance(since, (int, float)):
+                    continue
+                pid = e.get("pid") if isinstance(e.get("pid"), int) else 0
+                if (since, pid) < mine and self._entry_alive(e):
+                    out.append(e.get("job") or job)
+        return out
+
+    def _publish_wait(self):
+        """`slot_wait_since` di entri registry = sejak kapan run ini menunggu, selama ada versi
+        antre & admisi berjalan; None begitu antrean kosong (B3)."""
+        want = self.wait_since if (self.queue and self._admitting()) else None
+        if want != self.published_wait:
+            if self.fl.job_update(slot_wait_since=want) or want is None:
+                self.published_wait = want
 
     # --- rekaman ------------------------------------------------------------------------
     def _append(self, rec, force=False):
@@ -1824,10 +1870,14 @@ class _SlotRun:
         return self.trigger is None and self.append_error is None
 
     def _pass(self, ex):
-        """Satu pass admisi di bawah slots.lock: klaim + SATU hitungan, admisi kepala antrean."""
+        """Satu pass admisi: SATU hitungan docker SEBELUM slots.lock (daemon lambat tak membuat
+        sesi lain antre di lock), lalu di bawah lock: klaim dibaca ulang, admisi kepala antrean.
+        Hitungan basi hanya keliru ke arah aman: container yang mulai sesudah hitungan punya
+        klaim yang dibaca di bawah lock (terhitung lewat klaim), container yang berhenti tetap
+        terhitung (grup B, B5)."""
+        used, counted, err = self.fl.daemon_slot_usage()
         with self._slots_lock():
             claims = self._foreign_claims()
-            used, counted, err = self.fl.daemon_slot_usage()
             self.last_pass = time.monotonic()
             self.note = None
             if err is not None:
@@ -1845,9 +1895,13 @@ class _SlotRun:
                 val = self.fl.slot_cost_value(cost)
                 total += val or 1
                 tokens.append(f"claim:{job}/{run}={val or '?'}")
+            older = self._older_waiters()
+            if older:
+                tokens.extend(f"reserve:{job}=1" for job in older)
+            reserve = len(older)
             while self.queue:
                 ver = self.queue[0]
-                adm = self._admit_cost(ver, self.slots - total)
+                adm = self._admit_cost(ver, self.slots - total - reserve)
                 if adm is None:
                     break
                 cost, seq = adm
@@ -1880,8 +1934,10 @@ class _SlotRun:
         return cost
 
     def _cleanup(self):
-        """`--cleanup-orphans` SEKALI per run, di dalam wait-slots, sebelum hitungan pertama.
-        Hanya menghapus yang pemiliknya terbukti mati; galatnya tak pernah menggagalkan run."""
+        """`--cleanup-orphans` di dalam wait-slots: sebelum hitungan pertama, lalu diulang paling
+        sering tiap CLEANUP_REPEAT dtk selagi versi masih antre (B1). Hanya menghapus yang
+        pemiliknya terbukti mati; galatnya tak pernah menggagalkan run."""
+        self.last_cleanup = time.monotonic()
         try:
             res = self.fl.cleanup_orphans()
             self.log(f"cleanup-orphans otomatis: {res.get('status')} — dihapus "
@@ -1909,6 +1965,7 @@ class _SlotRun:
             self.waits[ver] = self.fl.wait_phase(self.logs[ver], ver, "wait-slots",
                                                  self._wait_detail).start()
         self._cleanup()
+        self.wait_since = time.time()
         self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.versions)))
         # Teardown (CAP-5): keeper owner ini untuk module ini — run tanpa --warm: semua versi;
         # run --warm: versi lain — dihentikan DI DALAM wait-slots pertama, sebelum hitungan
@@ -1939,10 +1996,19 @@ class _SlotRun:
                 with sigterm_deferred():
                     self._reap(fut)
             if self.queue and self._admitting():
+                self._publish_wait()
                 self._pass(self.ex)
+                if self.queue and self._admitting() \
+                        and time.monotonic() - self.last_cleanup >= CLEANUP_REPEAT:
+                    # B1: container yang bocor di tengah run (pemilik mati) tak menahan slot
+                    # sampai run berikutnya — cleanup diulang selagi masih ada yang antre.
+                    self.note = "cleanup-orphans running"
+                    self._cleanup()
+                    self.note = None
             if self.queue and self._admitting() and not self.running \
                     and self.budget >= self.limit:
                 self._no_slots()
+            self._publish_wait()
             self.accum = bool(self.queue) and not self.running and self._admitting()
 
     # --- container warm (CAP-5, cell-contract.md > Warm container) ------------------------
