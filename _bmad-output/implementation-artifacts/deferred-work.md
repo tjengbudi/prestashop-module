@@ -170,5 +170,9 @@
   evidence: report sections Ringkasan, Kriteria struktural, Catatan bacaan; per-boot and per-cell phase seconds from START/END (before) and `boot_phases`/`keeper_boot`/`phase_durations` (after).
 
 - source_spec: `_bmad-output/specs/spec-psm-e2e-tiered-gate/SPEC.md`
-  summary: Set the numeric wall-clock target from the timing report (SPEC > Success signal) and decide whether the release gate's serial cold canary run + second canary-version boot is acceptable (after ~720 s vs before ~420 s without the outlier); a clean re-measure of the before release gate would firm up the comparison.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Set the numeric wall-clock target from the timing report (SPEC > Success signal) and decide whether the release gate's serial cold canary run + second canary-version boot is acceptable (after ~720 s vs before ~420 s without the outlier); a clean re-measure of the before release gate would firm up the comparison.
   evidence: `bankwire-e2e-timing.md` > Catatan bacaan; SPEC leaves the target open until the report exists.
+
+- source_spec: `_bmad-output/specs/spec-psm-e2e-tiered-gate/SPEC.md`
+  summary: RESOLVED 2026-11-30 — numeric wall-clock target set by Budi from the timing report (SPEC > Success signal), design accepted as is (serial cold canary run before the gate, second canary-version boot). Clean re-measure of the before release gate (8beb808, `--jobs 3`): 449.9 s, all six cells pass, 0 inconclusive — the earlier 812.6 s was the 1.7.8 firefox outlier. After release gate 721.1 s is +60% vs that; its `gate` run alone (435.4 s) matches the whole before gate, the difference being the cold canary run (285.7 s). Targets (bankwire, same host, images pulled, fault reverted): warm fix-loop iteration <= 230 s (measured 212.7), full release gate (cold-canary + tier-1 runs) <= 760 s (measured 721.1) — measured + ~5% as a regression bound. Break-even per validation: after wins from 3 fix-loop iterations (271.2 / 124.9 ≈ 2.2).
+  evidence: `bankwire-e2e-timing.md` > Ukur ulang release gate before, Target; `bankwire-e2e-timing/remeasure.json`, `before-gate-r2-*.progress.log`.
