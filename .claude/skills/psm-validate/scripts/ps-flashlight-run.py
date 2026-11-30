@@ -1356,6 +1356,26 @@ def _project_name(full_ver):
     return f"{CONTAINER_PREFIX}-{_name_infix()}{v}-{uuid.uuid4().hex[:8]}"
 
 
+# Tanda docker gagal bind port host — sesi/versi lain menyambar port di jendela race (TOCTOU)
+# antara probe socket ditutup dan docker mem-bind. Pemanggil (ps-e2e-run) mundur ke port
+# ephemeral dan mengulang sekali; END fase dicap `port-bentrok`, bukan `gagal`, supaya log
+# kemajuan tak membaca retry rutin sebagai error.
+PORT_CONFLICT_SIGNS = ("already allocated", "address already in use",
+                       "ports are not available", "failed to bind host port",
+                       "bind: address already in use")
+
+
+def is_port_conflict(err):
+    """True bila pesan error bring-up menandakan tabrakan port host (bukan kegagalan lain)."""
+    low = (err or "").lower()
+    return any(sign in low for sign in PORT_CONFLICT_SIGNS)
+
+
+def _bring_up_status(err):
+    """Status END fase bring-up yang gagal: `port-bentrok` (retry rutin) atau `gagal`."""
+    return "port-bentrok" if is_port_conflict(err) else "gagal"
+
+
 def _bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout, publish=None,
                       *, slot_cost=None):
     with phase("bring-up", op_timeout, "compose") as ph:
@@ -1363,7 +1383,7 @@ def _bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_t
                                                ps_domain, op_timeout, publish,
                                                slot_cost=slot_cost)
         if err:
-            ph.status = "gagal"
+            ph.status = _bring_up_status(err)
         return session, err
 
 
@@ -1411,7 +1431,7 @@ def _bring_up_manual(module_dir, image_ref, db_image, ps_domain, startup_timeout
             session = _MANUAL_PARTIAL.pop("session", None)
             err = f"timeout perintah docker ({' '.join(map(str, e.cmd[:3]))}) — daemon Docker tersendat?"
         if err:
-            ph.status = "gagal"
+            ph.status = _bring_up_status(err)
         return session, err
 
 
