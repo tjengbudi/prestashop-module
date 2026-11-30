@@ -225,9 +225,11 @@ melihat gambar. Di psm-validate cacat visual yang kamu yakini masuk dulu ke
 `source_fingerprint`), lalu wrap-up menggabungkannya ke file adversarial sesudah Lapis 3, SEBELUM
 agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
 
-- **Tambahkan** ke `findings` yang sudah ada — jangan timpa (SKILL.md menuntut read-merge
-  dari kedua arah, jadi Lapis 3 pun tak boleh menimpa temuanmu): di file itu ada temuan
-  keempat lensa Lapis 3, dan menimpanya membuang temuan itu diam-diam.
+- **Tambahkan** ke `findings` yang sudah ada — jangan timpa: di file itu ada temuan keempat
+  lensa Lapis 3, dan menimpanya membuang temuan itu diam-diam. Saat digabung ke file
+  adversarial, tiap entri dicap `origin: "visual"` (plus `session` & `source_fingerprint`-nya):
+  gabungan Lapis 3 berikutnya mempertahankannya selama `source_fingerprint`-nya sama dengan plan
+  terakhir, dan membuangnya begitu source berubah (sel ditinjau ulang).
 - `severity: "error"` supaya memblok (`warning` tak pernah memblok).
 - Pastikan `versions` top-level **memuat versi yang kamu lihat sendiri**. Agregat menandai
   versi di luar cakupan itu tak konklusif dan membuang temuannya — termasuk temuanmu.
@@ -236,7 +238,8 @@ agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
 ## 4. Gotchas
 
 - **Port host dinamis.** `ps-e2e-run.py` memakai **host** dari `psm_flashlight_ps_domain` tapi
-  memilih **port bebas per versi, sebelum boot** (port di config hanya preferensi; jatuh ke
+  memilih **port bebas per versi, sebelum boot** (port di config + offset versi `major*10+minor` —
+  mis. 8017 untuk 1.7.8, 8081 untuk 8.1, 8091 untuk 9.1 — hanya preferensi; jatuh ke
   port ephemeral OS bila terpakai), lalu memakai `host:port` itu untuk `PS_DOMAIN` **dan**
   publish — jadi dua run paralel (atau dua versi serentak lewat `ps-run-layer.py`) tak rebutan
   bind. Host dipertahankan karena PrestaShop membangun URL absolut dari `PS_DOMAIN`; hanya port

@@ -3176,6 +3176,25 @@ def main():
                 mod._is_port_conflict("Bind for 0.0.0.0:8000 failed: port is already allocated"))
     ok &= check("_is_port_conflict tolak error lain",
                 not mod._is_port_conflict("no such image"))
+    # status END bring-up: tabrakan port = retry rutin (port-bentrok), lainnya gagal
+    ok &= check("bring-up tabrakan port -> END port-bentrok",
+                mod.fl._bring_up_status("Bind for 0.0.0.0:8000 failed: port is already allocated")
+                == "port-bentrok")
+    ok &= check("bring-up error lain -> END gagal",
+                mod.fl._bring_up_status("docker compose up gagal: no such image") == "gagal")
+    # port pilihan per versi: versi serentak satu run tak memperebutkan port dasar yang sama
+    ok &= check("offset versi major*10+minor (1.7.8.11 -> 17, 8.1.6 -> 81, 9.1.4 -> 91, 10.0 -> 100)",
+                [mod.version_port_offset(v) for v in ("1.7.8.11", "8.1.6", "9.1.4", "10.0.0")]
+                == [17, 81, 91, 100])
+    ok &= check("versi tak terbaca -> offset 0",
+                mod.version_port_offset("nightly") == 0 and mod.version_port_offset(None) == 0)
+    prefs = [mod.preferred_host_port("localhost:8000", v) for v in ("1.7.8.11", "8.1.6", "9.1.4")]
+    ok &= check("preferred_host_port: 8017/8081/8091, semuanya berbeda",
+                prefs == [8017, 8081, 8091] and len(set(prefs)) == 3)
+    ok &= check("preferred_host_port memakai port config sebagai dasar (9100 + 91)",
+                mod.preferred_host_port("shop.local:9100", "9.1.4") == 9191)
+    ok &= check("preferred_host_port tak melewati 65535 (jatuh ke port dasar)",
+                mod.preferred_host_port("localhost:65500", "9.1.4") == 65500)
 
     # --- base_urls ---
     fo, bo = mod.base_urls("localhost:8000", "admin-dev")

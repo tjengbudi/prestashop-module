@@ -369,17 +369,31 @@ def pick_free_host_port(preferred=0):
         s.close()
 
 
-# Tanda docker gagal bind port host — sesi lain menyambar port di jendela race (TOCTOU)
-# antara kita menutup socket probe dan docker mem-bind. Pemanggil mundur ke port ephemeral.
-_PORT_CONFLICT_SIGNS = ("already allocated", "address already in use",
-                        "ports are not available", "failed to bind host port",
-                        "bind: address already in use")
+# Deteksi tabrakan port tinggal di ps-flashlight-run (fase bring-up mencap END-nya
+# `port-bentrok`); alias di sini untuk pemanggil & test lama.
+_PORT_CONFLICT_SIGNS = fl.PORT_CONFLICT_SIGNS
+_is_port_conflict = fl.is_port_conflict
 
 
-def _is_port_conflict(err):
-    """True bila pesan error bring-up menandakan tabrakan port host (bukan kegagalan lain)."""
-    low = (err or "").lower()
-    return any(sign in low for sign in _PORT_CONFLICT_SIGNS)
+def version_port_offset(full_ver):
+    """Offset port host per versi: major*10 + minor (1.7.x→17, 8.1→81, 9.1→91, 10.0→100).
+
+    Versi-versi satu run E2E boot serentak (ps-run-layer, satu proses per versi) dan dulu
+    semuanya mem-probe port dasar yang SAMA (8000): probe lolos untuk semua karena belum ada
+    yang mem-bind, lalu docker menolak semua kecuali satu → bring-up gagal ±40 dtk + retry
+    per versi. Port dasar + offset deterministik memisahkan mereka sejak percobaan pertama
+    (dan mudah dibaca: 8091 = 9.1). Versi tak terbaca → 0 (port dasar apa adanya)."""
+    nums = re.findall(r"\d+", str(full_ver or ""))
+    if len(nums) < 2:
+        return 0
+    return int(nums[0]) * 10 + int(nums[1])
+
+
+def preferred_host_port(ps_domain, full_ver):
+    """Port pilihan pertama satu versi: port dari PS_DOMAIN + offset versinya (≤ 65535)."""
+    base = host_port_from_domain(ps_domain)
+    port = base + version_port_offset(full_ver)
+    return port if port <= 65535 else base
 
 
 def base_urls(ps_domain, admin_path):
@@ -2414,10 +2428,11 @@ def _boot_container(res, module_dir, full_ver, image_ref, *, keep, orchestrator,
 
     # Port host dipilih dinamis SEBELUM boot: PS_DOMAIN & publish memakai port yang SAMA
     # (PrestaShop membangun URL absolut dari PS_DOMAIN; Playwright mengikuti link nyata).
-    # Basis dari ps_domain config, jatuh ke port ephemeral bila terpakai → dua sesi paralel
-    # tak rebutan bind. Satu retry menutup jendela race (TOCTOU): bila docker gagal bind
-    # karena tabrakan port, pilih port ephemeral baru lalu ulang sekali.
-    preferred_port = host_port_from_domain(ps_domain)
+    # Basis = port ps_domain config + offset versi (preferred_host_port: versi serentak satu
+    # run tak memperebutkan port yang sama), jatuh ke port ephemeral bila terpakai → dua sesi
+    # paralel tak rebutan bind. Satu retry menutup jendela race (TOCTOU): bila docker gagal
+    # bind karena tabrakan port, pilih port ephemeral baru lalu ulang sekali.
+    preferred_port = preferred_host_port(ps_domain, full_ver)
     host = host_from_domain(ps_domain)  # host dipertahankan; hanya port yang mengambang
     session, err, ps_domain_eff = None, None, None
     for attempt in range(2):
@@ -2920,7 +2935,8 @@ def build_parser():
     ap.add_argument("--db-image", default=fl.DEFAULT_DB_IMAGE, help=f"Image server DB (default: {fl.DEFAULT_DB_IMAGE})")
     ap.add_argument("--ps-domain", default=fl.DEFAULT_PS_DOMAIN,
                     help=f"PS_DOMAIN flashlight — HOST yang di-drive Playwright; PORT-nya dipilih "
-                         f"dinamis per sesi (bebas-bind) sehingga port di sini hanya preferensi "
+                         f"dinamis per sesi (bebas-bind) dari port di sini + offset versi "
+                         f"(major*10+minor, mis. 9.1 → +91), jadi port di sini hanya preferensi "
                          f"(default: {fl.DEFAULT_PS_DOMAIN})")
     ap.add_argument("--admin-path", default=DEFAULT_ADMIN_PATH, help=f"Folder BO flashlight (default: {DEFAULT_ADMIN_PATH})")
     ap.add_argument("--admin-email", default=DEFAULT_ADMIN_EMAIL, help="Email admin BO (best-effort login)")

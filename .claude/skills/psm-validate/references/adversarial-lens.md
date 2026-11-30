@@ -78,12 +78,26 @@ kembalian digabung.
 lensa lain. Satu kalimat "Lapis 1 hijau" saja sudah mencemari konteks yang dibayar mahal.
 
 **Gabung (orkestrator, sekali, di wrap-up).** Setelah keempatnya kembali: validasi tiap kembalian
-terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` bila ada;
-tambahkan `findings` keempat lensa (cacat visual Lapis 4 yang ditahan di-read-merge **sesudah**
-gabungan ini, SKILL.md > Lapis 4); `versions` top-level =
-**union** cakupan yang ada + cakupan keempat peninjau; tulis balik sebagai JSON utuh. Jangan
-menilai ulang, menurunkan `severity`, atau membuang temuan peninjau — kamu penggabung, bukan
-peninjau kelima.
+terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` bila ada, lalu:
+
+1. **Lapis 3 baru menggantikan Lapis 3 lama.** Buang dari `findings` yang ada tiap temuan yang
+   **bukan** `origin: "visual"` dan tak bercap `session` = `<t>` **dan** `source_fingerprint` =
+   plan terakhir — temuan Lapis 3 run sebelumnya, juga temuan lama tanpa `origin`. Keempat lensa
+   baru saja meninjau ulang seluruh source terkini: temuan yang masih nyata muncul lagi dari
+   mereka, yang tak diangkat lagi tak berlaku. (Cap sesi + fingerprint menjaga fallback inline:
+   lensa yang ditulis lebih dulu di run yang sama tak terhapus oleh lensa berikutnya.)
+2. Buang juga temuan `origin: "visual"` yang `source_fingerprint`-nya ≠ plan terakhir — source
+   berubah sejak cacat itu dilihat, dan sel-selnya dijalankan & ditinjau ulang di run ini.
+   Temuan visual ber-fingerprint sama dipertahankan.
+3. Tambahkan `findings` keempat lensa, tiap temuan dicap `origin: "adversarial"`,
+   `session: <t>`, `source_fingerprint: <plan terakhir>` (cacat visual Lapis 4 sesi ini di-read-merge
+   **sesudah** gabungan ini, SKILL.md > Lapis 4).
+4. `versions` top-level = **union** cakupan keempat peninjau + cakupan lama **hanya bila** ada
+   temuan visual yang dipertahankan; tulis balik sebagai JSON utuh.
+
+Plan kanonik me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan.
+Jangan menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu
+penggabung, bukan peninjau kelima.
 
 **Kembalian gagal.** Subagent error, atau JSON-nya tak lolos bentuk? Ulangi lensa itu sekali.
 Masih gagal → kerjakan lensa itu lewat "Fallback inline" dan sebut di ringkasan. Jangan

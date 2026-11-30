@@ -41,7 +41,7 @@ File dikosongkan tiap run baru.
 
 | Token | Arti | Tindakan |
 | --- | --- | --- |
-| `START` / `END` | fase mulai / selesai (`ok`, `timeout`, `gagal`, …) | lanjut memantau |
+| `START` / `END` | fase mulai / selesai (`ok`, `timeout`, `gagal`, `port-bentrok` = tabrakan port host saat `bring-up`, diulang otomatis sekali dengan port lain — bukan error, …) | lanjut memantau |
 | `ALIVE` | fase masih jalan (denyut tiap 15 dtk, `durasi/batas`) | normal |
 | `SLOW` | fase melewati ambang (180 dtk; `pull` 900 dtk; `--slow-after`) — tak pernah untuk fase tunggu `wait-slots`, `keeper-wait`, `idle`, `lock-wait:<engine>`, `barrier-wait:<engine>` | **diduga macet** — laporkan |
 | `DONE` | proses selesai: `rc=<kode>`, `rc=crash`, `rc=stopped`, `rc=not-run <reason>` (sel versi itu tak satu pun dimulai — fail-fast), `rc=no-slots` (cap slot penuh sampai batas) | baca file lapis / output run |
@@ -421,10 +421,12 @@ job <job> + warm job <warm-id> (… --stop-job <warm-id>)`) — catat.
 Sesudah loop tier 1 keluar (atau stop konvergensi), sekali, **tanpa** gerbang `all_reuse`, urut
 (keeper sesi ini yang masih menyala dihentikan dulu — Container warm > Menghentikan keeper):
 
-1. Read-merge Lapis 3 (bila di-spawn; hanya hasil yang di-spawn di bawah `source_fingerprint`
-   plan terakhir).
+1. Gabung Lapis 3 (bila di-spawn; hanya hasil yang di-spawn di bawah `source_fingerprint`
+   plan terakhir) — Lapis 3 baru **menggantikan** temuan Lapis 3 lama dan temuan visual
+   ber-fingerprint lain (`references/adversarial-lens.md` > Gabung).
 2. `<module>-visual-pending.json` (bila ada): read-merge `findings`-nya ke file adversarial,
-   kecuali entri sesi lain atau ber-`source_fingerprint` ≠ plan terakhir, lalu hapus file itu.
+   kecuali entri sesi lain atau ber-`source_fingerprint` ≠ plan terakhir — tiap entri dicap
+   `origin: "visual"` dan mempertahankan `session` & `source_fingerprint`-nya — lalu hapus file itu.
 3. `--merge-only` Lapis 2 dan 5 (Lapis 5 bila module punya skenario) atas **versi dalam cakupan
    run saja** — file per-versi versi lain tak pernah di-plan ulang sesi ini, jadi bisa basi dan
    agregat tak bisa melihatnya. Versi yang dihilangkan jadi tak konklusif dan `ready` jatuh:
@@ -450,6 +452,8 @@ Sesudah loop tier 1 keluar (atau stop konvergensi), sekali, **tanpa** gerbang `a
 **Read-merge wajib pada file adversarial.** `<psm_reports_dir>/<module>-adversarial.json`
 ditulis dari dua arah — gabungan keempat lensa Lapis 3 (atau satu tulisan per lensa di
 fallback inline), plus cacat visual Lapis 4 dari `visual-pending.json` (yang juga ditulis lewat
-read-merge) — jadi **tiap** tulisan wajib membaca `findings` yang ada, menambahkan miliknya, lalu
-menulis balik dengan `versions` top-level di-union. Menimpanya membuang temuan pemblokir yang sudah dikonfirmasi, diam-diam, dan
-`ready` tetap true di atasnya.
+read-merge) — jadi **tiap** tulisan wajib membaca `findings` yang ada dan menulis balik JSON utuh.
+Yang boleh dibuang hanya yang aturan Gabung buang (Lapis 3 dari run lain, visual ber-fingerprint
+lain); temuan visual sesi ini dan lensa yang sudah ditulis di run ini dipertahankan. Menimpa
+file begitu saja membuang temuan pemblokir yang sudah dikonfirmasi, diam-diam, dan `ready` tetap
+true di atasnya.
