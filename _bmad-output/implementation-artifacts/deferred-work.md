@@ -1,24 +1,24 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
-  summary: Force-killed compose runs leave `/tmp/psm-fl-*` mkdtemp directories that no cleanup path reclaims.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Force-killed compose runs leave `/tmp/psm-fl-*` mkdtemp directories that no cleanup path reclaims.
   evidence: `ps-flashlight-run.py` creates the dir at bring-up and removes it only on the normal teardown path; `--cleanup-orphans` covers containers and networks only. Pre-existing leak, not introduced by this change; small files under OS tmp reaping. Naming the dir with the owner PID would make it reclaimable by the same ownership rule.
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
-  summary: `_teardown()`'s manual (non-compose) path removes containers without `-v`, leaking anonymous DB volumes.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — `_teardown()`'s manual (non-compose) path removes containers without `-v`, leaking anonymous DB volumes.
   evidence: The compose path uses `down -v` and the new orphan cleaner now uses `rm -f -v`, but `_teardown()`'s manual branch still uses plain `docker rm -f`. Left alone deliberately — this spec froze `_teardown()` semantics as unchanged. Each force-killed manual run strands a multi-hundred-MB anonymous volume.
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
   summary: ps-run-layer cannot tell `uv run`'s own exit 2 (resolve/cache/permission failure) from ps-e2e-run's input-error exit 2, so an infra hiccup can end the E2E loop for the session.
   evidence: children start as `uv run ps-e2e-run.py` (PEP 723 dep playwright); uv exits 2 on its own failures; the runner treats any rc 2 as child-originated input error (spec Runner interim). Fix needs a child sentinel (e.g. a marker in its -o file) or a distinct exit code — a contract change.
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
-  summary: On `--stop-job`, ps-run-layer's worker threads still block in `subprocess.run`; a child still in uv env sync is not yet registered and can survive as an orphan.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — On `--stop-job`, ps-run-layer's worker threads still block in `subprocess.run`; a child still in uv env sync is not yet registered and can survive as an orphan.
   evidence: pre-existing ThreadPoolExecutor + subprocess.run pattern (kept in history mode); stop relies on the job registry, which a child joins only after uv finishes resolving. Popen handles + process-group SIGTERM would close it.
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
   summary: Per-cell E2E histories are append-only and never compacted, so plan/aggregate parse cost grows across sessions.
   evidence: `read_history` reads every line under LOCK_SH on each plan and aggregate call; the contract forbids rewriting lines, so compaction needs a contract-level rotation rule.
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
-  summary: Plan, ps-run-layer and ps-aggregate silently fall back to the script-default configured cells when `--config` is omitted, which can narrow the required set without an error.
+  summary: RESOLVED before 2026-11-30, commit `11766c1` (see the resolution entry at the end) — Plan, ps-run-layer and ps-aggregate silently fall back to the script-default configured cells when `--config` is omitted, which can narrow the required set without an error.
   evidence: `configured_cells(None)` returns DEFAULT_TARGET_VERSIONS × DEFAULT_E2E_BROWSERS; a project with extra target versions that forgets `--config` on the aggregate gets `ready` over fewer versions. Contract sanctions the defaults; a warning or exit 2 when `<reports>/psm-config.json` exists would guard it.
 
 - source_spec: none
-  summary: Implement CAP-1 of SPEC-psm-e2e-tiered-gate (tiered E2E plan — canary tier 0, release gate tier 1, loop-back steps, focus cell, phase1_reuse/clean, run scope, psm_e2e_canary, runner --tier, aggregate reached, headless stop-at-first-unclean-step, orchestration docs).
+  summary: RESOLVED `00603de` (see the resolution entry at the end) — Implement CAP-1 of SPEC-psm-e2e-tiered-gate (tiered E2E plan — canary tier 0, release gate tier 1, loop-back steps, focus cell, phase1_reuse/clean, run scope, psm_e2e_canary, runner --tier, aggregate reached, headless stop-at-first-unclean-step, orchestration docs).
   evidence: Split from the combined CAP-1 + CAP-3 request on 2026-11-26 (multi-goal check); Budi chose CAP-3 first so CAP-1's orchestration docs can use --slots directly.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap3-failfast-slots.md`
@@ -46,7 +46,7 @@
   evidence: Code review 2026-11-26 (Blind Hunter); contract wording is "every running container", so counting created/restarting states needs a contract amendment.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap3-failfast-slots.md`
-  summary: When ps-run-layer itself raises while children run, `shutdown(wait=False)` leaves the children running unsupervised and the temp dir holding their `-o` outputs is removed.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — When ps-run-layer itself raises while children run, `shutdown(wait=False)` leaves the children running unsupervised and the temp dir holding their `-o` outputs is removed.
   evidence: Code review 2026-11-26 (Edge Case Hunter); same pattern as the pre-CAP-3 runner (run_children + rmtree in finally), not introduced by this change.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap1-tiered-gate.md`
@@ -74,19 +74,19 @@
   evidence: CAP-7 step-04 review — launch failures caused by two browsers starting at once (RAM) are never retried sequentially and `_unconfirmed_versions` reacts only to `parallel-unconfirmed`, so such a cell can stay inconclusive run after run.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Make `reset-files` restore the module directory as it was at snapshot time (e.g. tar it in `snapshot-db`) instead of copying fresh source from `/ps-module-src`.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Make `reset-files` restore the module directory as it was at snapshot time (e.g. tar it in `snapshot-db`) instead of copying fresh source from `/ps-module-src`.
   evidence: CAP-7 step-04 review — files a module's install() writes inside its own directory are lost by the reset while the DB still says installed, so confirmation and sequential-fallback passes can see a state no cold boot produces (bankwire is unaffected).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Make the shared reset routine fail on a post-reset 5xx that the first boot did not have, and retry the single health check briefly, so a reset-broken shop maps to `parallel-unconfirmed`/`sequential-reset` instead of confirmed findings.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Make the shared reset routine fail on a post-reset 5xx that the first boot did not have, and retry the single health check briefly, so a reset-broken shop maps to `parallel-unconfirmed`/`sequential-reset` instead of confirmed findings.
   evidence: CAP-7 step-04 review — the contract keeps 5xx best-effort and health checked once; a reset that breaks the shop would turn into a blocking `fail` blamed on the module, and a transient `unknown` health forces an unneeded sequential next run.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Harden lockstep setup/teardown against filesystem errors — `mkdtemp`/mkdir OSError in `run_parallel_workers` and swallowed marker writes on a full /tmp that leave `barrier_wait` (no deadline) waiting forever.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Harden lockstep setup/teardown against filesystem errors — `mkdtemp`/mkdir OSError in `run_parallel_workers` and swallowed marker writes on a full /tmp that leave `barrier_wait` (no deadline) waiting forever.
   evidence: CAP-7 step-04 review — both paths are unhandled; unlikely on a healthy host but they crash the version or hang until `--stop-job`.
 
 - source_spec: none
-  summary: Implement CAP-5 of SPEC-psm-e2e-tiered-gate (warm fix-loop keeper container — keeper process under a warm Job ID, lease/attach, pre-iteration check, per-iteration reset-db/reset-files/reset-opcache, idle TTL, keeper_boot timings, teardown, --list-jobs owner, docs).
+  summary: RESOLVED `1cd6014` (see the resolution entry at the end) — Implement CAP-5 of SPEC-psm-e2e-tiered-gate (warm fix-loop keeper container — keeper process under a warm Job ID, lease/attach, pre-iteration check, per-iteration reset-db/reset-files/reset-opcache, idle TTL, keeper_boot timings, teardown, --list-jobs owner, docs).
   evidence: Split from the combined CAP-4 + CAP-5 request on 2026-11-28 (multi-goal check); Budi chose CAP-4 first — the plan already emits e2e_warm and e2e_scenarios independently.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
@@ -94,11 +94,11 @@
   evidence: Party-mode review 2026-11-29 (medium/low item 26) — a full `inconclusive` record (boot failure stamped `full`) after a conclusive `fail` empties the failed set, so plan and runner fall back to a full run: safe but slower. Plan and runner share the rule; CAP-4 pins today's behaviour with a test.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
-  summary: `ps-run-layer.py` argparse keeps `allow_abbrev`, so a `--scenarios …` typed before `--` silently enables `--scenarios-from-failed`.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — `ps-run-layer.py` argparse keeps `allow_abbrev`, so a `--scenarios …` typed before `--` silently enables `--scenarios-from-failed`.
   evidence: Party-mode review 2026-11-29 (medium/low item 3) — the orchestrator passes exact flags, so impact is low; disabling abbreviations changes CLI behaviour for every layer, out of the CAP-4 slice.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
-  summary: CAP-5 review leftovers not promoted into the spec — reset-opcache reload not verified (post-reset 5xx family), JobStopped-in-Popen orphan keeper window (TTL-bounded), keeper -9 after >60 s teardown recorded as keeper-start, warm block not cross-browser, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift); full list in `_bmad-output/psm-review-loop/spec-psm-e2e-cap5-warm-container-20261129-180959/medium-low.json`.
+  summary: PARTLY RESOLVED 2026-11-30 (reset-opcache verification and the JobStopped-in-Popen window; see the end) — CAP-5 review leftovers not promoted into the spec — reset-opcache reload not verified (post-reset 5xx family), JobStopped-in-Popen orphan keeper window (TTL-bounded), warm block not cross-browser, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift); full list in `_bmad-output/psm-review-loop/spec-psm-e2e-cap5-warm-container-20261129-180959/medium-low.json`. (The "keeper -9 recorded as keeper-start" item was fixed by step-04 review patch #3.)
   evidence: Party-mode code review (2026-11-29) judged them non-blocking: warm evidence is never gate-grade, each worst case costs a warm iteration or falls back to cold.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
@@ -106,7 +106,7 @@
   evidence: Step-04 code review (Blind Hunter) of CAP-5; the contract fixes the path and the spec chose cold fallback, so warm mode silently never engages for a second uid.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
-  summary: `/tmp/psm-jobs` holds ~1120 dead registry entries (modules mymod/moda/modb, 2026-11-26) leaked by older unit tests, and `--list-jobs` makes two docker calls per entry (~25 min on this host); find the leaking tests, prune dead entries (or make `--list-jobs` skip dead ones cheaply), because SKILL.md On Activation now lists foreign keepers through `--list-jobs`.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — `/tmp/psm-jobs` holds ~1120 dead registry entries (modules mymod/moda/modb, 2026-11-26) leaked by older unit tests, and `--list-jobs` makes two docker calls per entry (~25 min on this host); find the leaking tests, prune dead entries (or make `--list-jobs` skip dead ones cheaply), because SKILL.md On Activation now lists foreign keepers through `--list-jobs`.
   evidence: Found while running `test-cap5-live.py` (it redirects TMPDIR to avoid it); Blind Hunter flagged the activation stall.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
@@ -118,7 +118,7 @@
   evidence: test "teardown manual: container dibongkar dgn -v" pins the exact command sequence; the earlier freeze of `_teardown()` semantics belonged to the docker-cleanup spec only.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
-  summary: PARTLY RESOLVED 2026-11-30 — the `/tmp/psm-fl-*` entry: most of the 336 leftover dirs came from `test-ps-scenario-run.py` (it stubs `_teardown`), which now redirects TMPDIR like the other suites; the dirs were deleted. Force-killed real compose runs can still leave one dir each (open: name the dir with the owner PID so `--cleanup-orphans` can reclaim it).
+  summary: RESOLVED 2026-11-30 (part 1 of 2; part 2 in the next entry) — the `/tmp/psm-fl-*` entry: most of the 336 leftover dirs came from `test-ps-scenario-run.py` (it stubs `_teardown`), which now redirects TMPDIR like the other suites; the dirs were deleted. Force-killed real compose runs can still leave one dir each (open: name the dir with the owner PID so `--cleanup-orphans` can reclaim it).
   evidence: before the guard one suite run added one dir; after it all eight suites add zero `psm-fl-*` and leave no `psm-unit-*`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
@@ -144,3 +144,15 @@
 - source_spec: none
   summary: RESOLVED — the "Implement CAP-1" and "Implement CAP-5" entries: CAP-1 merged in `00603de`, CAP-5 merged in `1cd6014`.
   evidence: git log on main.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
+  summary: RESOLVED 2026-11-30 (contract amended with Budi's approval) — `reset-files` restores the module directory as it was at snapshot time: CAP-7 `snapshot-db` also tars `modules/<mod>` (`/tmp/psm-e2e-snapshot-module.tar`; fails when the directory is missing) and the CAP-7 `reset-files` extracts it instead of copying `/ps-module-src`; a missing archive fails the phase. The CAP-5 keeper `baseline` (before install) does not archive and the warm `reset-files` does not restore (install follows). cell-contract.md > Parallel-only failures updated.
+  evidence: `test_cap7_shell` runs the real snapshot/reset-files scripts against a fake docroot (install-written file kept, post-snapshot edit reverted, missing archive/dir fail); GNU tar is present in the 1.7.8.11 / 8.1.6-nginx / 9.1.4-nginx images.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
+  summary: RESOLVED 2026-11-30 (contract amended with Budi's approval) — the shared reset routine re-checks health `starting`/`unhealthy`/unknown every 3 s for up to 15 s (`gone`/`nohealth` fail at once), and fails the reset when the post-reset `wait-http` ends on 5xx while the first boot's `wait-http` got below 500 (`wait-http: <status> after reset (first boot < 500)`, so `parallel-unconfirmed` / `sequential-reset`); a 5xx the first boot already had stays module evidence. cell-contract.md > Parallel-only failures updated.
+  evidence: `test_group_d_reset_routine` (retry to healthy, gone once, unhealthy until window, new 5xx -> parallel-unconfirmed with wait-http#2 gagal, old 5xx -> rerun still runs).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
+  summary: PARTLY RESOLVED 2026-11-30 — from the CAP-5 review leftovers: (1) `reset-opcache` now verifies the reload — after USR2 it waits up to 10 s until every worker the php-fpm master had before the signal is gone and exactly one php-fpm master is alive (PID may change — flashlight runs `php-fpm -D`, so USR2 re-exec forks a new master; found by the live run), else the phase fails (warm-reset / parallel-unconfirmed / sequential-reset); cell-contract.md > Warm container > Reset per iteration names the wait. (2) the JobStopped-in-Popen orphan keeper window: `_spawn_keeper` defers SIGTERM (`sigterm_deferred`) from mkdir until the Popen handle and `starting` are stored, so the stop path stops that keeper. Still open: warm block not cross-browser, `starting` write OSError after Popen, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift).
+  evidence: `test_cap7_shell` runs the real reset-opcache script over a fake /proc (reload completes / master re-forks under a new PID / workers stay / php-fpm gone); `test_group_d_keeper_spawn_sigterm` fails without the deferral.

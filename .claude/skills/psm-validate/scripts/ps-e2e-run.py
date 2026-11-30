@@ -1707,6 +1707,7 @@ export LC_ALL=C
 '''
 SNAPSHOT_SQL = "/tmp/psm-e2e-snapshot.sql"      # di luar docroot; terpisah dari baseline Lapis 5
 SNAPSHOT_FILES = "/tmp/psm-e2e-snapshot.files"
+SNAPSHOT_MODULE = "/tmp/psm-e2e-snapshot-module.tar"  # modules/<mod> saat snapshot-db (CAP-7)
 CURRENT_FILES = "/tmp/psm-e2e-current.files"
 NEW_FILES = "/tmp/psm-e2e-new.files"
 # Daftar docroot (file & folder; nama ber-newline tak didukung), dijalankan DI docroot.
@@ -1720,12 +1721,21 @@ def _list_docroot_sh(out):
     return _LIST_DOCROOT_SH.replace("@OUT@", out)
 
 
-def snapshot_db_sh(prelude):
-    """`snapshot-db`: dump DB (--databases: dump-nya membuat ulang DB) + daftar docroot."""
+def snapshot_db_sh(prelude, archive_module=False):
+    """`snapshot-db`: dump DB (--databases: dump-nya membuat ulang DB) + daftar docroot.
+
+    `archive_module` True (snapshot-db CAP-7, sesudah install): `modules/<mod>` diarsip ke
+    SNAPSHOT_MODULE — reset-files memulihkannya apa adanya, termasuk file yang ditulis install()
+    di folder module sendiri. Folder module absen = gagal (install sukses mustahil tanpanya).
+    False (`baseline` keeper CAP-5, SEBELUM install): tanpa arsip — iterasi meng-install ulang."""
+    archive = ""
+    if archive_module:
+        archive = (f'rm -f {SNAPSHOT_MODULE}\n[ -d "modules/$MOD_NAME" ]\n'
+                   f'tar -C modules -cf {SNAPSHOT_MODULE} "$MOD_NAME"\n')
     return (_SH_HEAD + prelude + f"cd {PS_DOCROOT}\n"
             + f"$MYSQLDUMP_BIN {_DB_CREDS} --single-transaction --routines --databases $DBN"
               f" > {SNAPSHOT_SQL}\n"
-            + _list_docroot_sh(SNAPSHOT_FILES) + "echo PSM_SNAPSHOT_DB_OK\n")
+            + _list_docroot_sh(SNAPSHOT_FILES) + archive + "echo PSM_SNAPSHOT_DB_OK\n")
 
 
 def reset_db_sh(prelude):
@@ -1736,19 +1746,25 @@ def reset_db_sh(prelude):
 
 
 # `reset-files`: buang modules/<mod>, hapus apa pun yang lahir sesudah snapshot, kosongkan
-# var/cache (foldernya tetap), lalu salin module segar TANPA install — DB yang dipulihkan sudah
-# memuat state ter-install. File docroot yang ADA saat snapshot lalu diubah tak dipulihkan.
-def reset_files_sh(copy_module=True):
-    """Skrip `reset-files`. `copy_module` False (iterasi warm, CAP-5): tanpa salinan module di
-    akhir — `install` sesudahnya yang menyalin (kalau tidak, `cp -r` menumpuk
-    `modules/<mod>/ps-module-src`). Sentinel sama."""
+# var/cache (foldernya tetap), lalu pulihkan modules/<mod> dari arsip snapshot-db TANPA install —
+# DB yang dipulihkan sudah memuat state ter-install, dan arsip memuat file yang install() tulis
+# di folder module (salinan segar dari sumber akan kehilangannya). File docroot yang ADA saat
+# snapshot lalu diubah tak dipulihkan.
+_RESTORE_MODULE_SH = (f"[ -s {SNAPSHOT_MODULE} ]\n"
+                      f"tar -C modules -xf {SNAPSHOT_MODULE}\n")
+
+
+def reset_files_sh(restore_module=True):
+    """Skrip `reset-files`. `restore_module` False (iterasi warm, CAP-5): tanpa pemulihan module
+    di akhir — `install` sesudahnya yang menyalin (baseline keeper tak mengarsip module).
+    Arsip absen/kosong saat `restore_module` = gagal. Sentinel sama."""
     return (_SH_HEAD + f"cd {PS_DOCROOT}\n" + 'rm -rf "modules/$MOD_NAME"\n'
             + _list_docroot_sh(CURRENT_FILES)
             + f"comm -13 {SNAPSHOT_FILES} {CURRENT_FILES} > {NEW_FILES}\n"
             + f'while IFS= read -r p; do rm -rf -- "$p"; done < {NEW_FILES}\n'
             + "if [ -d var/cache ]; then find var/cache -mindepth 1 -maxdepth 1"
               " -exec rm -rf -- {} +; fi\n"
-            + ('cp -r /ps-module-src "modules/$MOD_NAME"\n' if copy_module else "")
+            + (_RESTORE_MODULE_SH if restore_module else "")
             + "echo PSM_RESET_FILES_OK\n")
 
 
@@ -1757,23 +1773,54 @@ RESET_FILES_SH = reset_files_sh()  # konstanta CAP-7 (pass sekuensial / fallback
 # `reset-opcache`: USR2 ke master php-fpm — SATU proses ber-comm php-fpm* yang induknya (PPid
 # dari /proc/<pid>/status; 0 / tak terbaca = bukan php-fpm) bukan php-fpm. Kandidat yang
 # comm/status-nya lenyap dilewati. php-fpm jalan tapi master tak tunggal = gagal; tanpa
-# php-fpm: `apachectl -k graceful`; selain itu gagal.
+# php-fpm: `apachectl -k graceful`; selain itu gagal. USR2 asinkron: sesudahnya skrip menunggu
+# (<= 10 dtk) sampai tiap worker lama lenyap dan tepat satu master php-fpm hidup — tanpa itu
+# worker lama (opcache basi) bisa melayani langkah pertama, atau 502 saat reload terbaca temuan
+# module. PID master BOLEH berganti: flashlight menjalankan `php-fpm -D`, jadi re-exec USR2
+# mem-fork daemon baru dan master lama keluar (terbukti live di 1.7.8/8.1).
 RESET_OPCACHE_SH = _SH_HEAD + r'''any=0; n=0; master=""
-for d in /proc/[0-9]*; do
-  p=${d#/proc/}
-  c=$(cat "/proc/$p/comm" 2>/dev/null) || continue
-  case "$c" in php-fpm*) ;; *) continue ;; esac
-  any=1
-  pp=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null) || continue
-  [ -n "$pp" ] || continue
-  pc=""
-  if [ "$pp" != "0" ]; then pc=$(cat "/proc/$pp/comm" 2>/dev/null) || pc=""; fi
-  case "$pc" in php-fpm*) continue ;; esac
-  master=$p; n=$((n + 1))
-done
+scan_master() {
+  any=0; n=0; master=""
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    c=$(cat "/proc/$p/comm" 2>/dev/null) || continue
+    case "$c" in php-fpm*) ;; *) continue ;; esac
+    any=1
+    pp=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null) || continue
+    [ -n "$pp" ] || continue
+    pc=""
+    if [ "$pp" != "0" ]; then pc=$(cat "/proc/$pp/comm" 2>/dev/null) || pc=""; fi
+    case "$pc" in php-fpm*) continue ;; esac
+    master=$p; n=$((n + 1))
+  done
+}
+scan_master
 if [ "$any" = "1" ]; then
   if [ "$n" != "1" ]; then echo "master php-fpm tak tunggal ($n)" >&2; exit 1; fi
-  kill -USR2 "$master"
+  old_master=$master
+  old=""
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    pp=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null) || continue
+    if [ "$pp" = "$old_master" ]; then old="$old $p"; fi
+  done
+  kill -USR2 "$old_master"
+  i=0
+  while :; do
+    left=""
+    for p in $old; do
+      c=$(cat "/proc/$p/comm" 2>/dev/null) || continue
+      case "$c" in php-fpm*) left="$left $p" ;; esac
+    done
+    scan_master
+    if [ -z "$left" ] && [ "$n" = "1" ]; then break; fi
+    i=$((i + 1))
+    if [ "$i" -gt 20 ]; then
+      echo "reload php-fpm tak selesai dalam 10 dtk (worker lama:${left:- -}; master $old_master -> ${master:--} n=$n)" >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
 elif command -v apachectl >/dev/null 2>&1; then
   apachectl -k graceful
 else
@@ -1833,16 +1880,18 @@ def container_step(session, name, script_fn, timeout, mod_name, sentinel=None):
 
 def snapshot_db(session, mod_name, timeout):
     """Fase `snapshot-db` sesudah `warmup-bo` (hanya boot yang men-drive > 1 engine)."""
-    return container_step(session, "snapshot-db", lambda: snapshot_db_sh(_db_prelude()),
+    return container_step(session, "snapshot-db",
+                          lambda: snapshot_db_sh(_db_prelude(), archive_module=True),
                           timeout, mod_name)
 
 
-def _wait_http_phase(fo, startup_timeout, fail_status=None):
+def _wait_http_phase(fo, startup_timeout, fail_status=None, fail_5xx=False):
     """Fase `wait-http` boot pertama, dipakai ulang rutin reset (yang memberi `fail_status`
-    `gagal` saat tak ada respons sama sekali). Return (ok, status, responded)."""
+    `gagal` saat tak ada respons sama sekali, dan — bila `fail_5xx` — saat 5xx bertahan).
+    Return (ok, status, responded)."""
     with fl.phase("wait-http", startup_timeout, fo) as ph:
         reach_ok, rstatus, responded = wait_http(fo + "/", startup_timeout)
-        if not responded and fail_status:
+        if fail_status and (not responded or (fail_5xx and not reach_ok)):
             ph.status = fail_status
     return reach_ok, rstatus, responded
 
@@ -1855,15 +1904,37 @@ def _warmup_bo(bo, scenarios, startup_timeout):
             wait_http(f"{bo}/index.php?controller=AdminLogin", startup_timeout)
 
 
+HEALTH_RETRY_WINDOW = 15.0   # detik: health sementara (starting/unhealthy/unknown) dicoba ulang
+HEALTH_RETRY_POLL = 3.0
+HEALTH_RETRY_STATES = ("starting", "unhealthy", "unknown")
+
+
+def reset_health(container):
+    """Health container PS sebelum reset: `healthy` langsung; `starting`/`unhealthy`/`unknown`
+    dicoba ulang tiap HEALTH_RETRY_POLL selama <= HEALTH_RETRY_WINDOW (daemon tersendat / probe
+    yang sedang berganti status bukan reset yang gagal); `gone`/`nohealth` langsung gagal.
+    Return status terakhir."""
+    deadline = time.monotonic() + HEALTH_RETRY_WINDOW
+    while True:
+        status = fl._health_status(container)
+        if status not in HEALTH_RETRY_STATES or time.monotonic() >= deadline:
+            return status
+        time.sleep(min(HEALTH_RETRY_POLL, max(0.0, deadline - time.monotonic())))
+
+
+
 def reset_routine(session, mod_name, fo, bo, scenarios, *, op_timeout, startup_timeout,
-                  full_ver=""):
-    """Rutin reset BERSAMA ke snapshot: health (`healthy`), `reset-db`, `reset-files`,
-    `reset-opcache`, `wait-http` (tanpa respons = gagal), `warmup-bo` (best-effort; 5xx juga
-    tetap best-effort seperti boot pertama). Berhenti di kegagalan pertama. Return None bila
-    sukses, else entri errors (`health: <status>`, `wait-http: no response`, `<sub>: <alasan>`)
-    yang juga dicetak ke stderr. Tak pernah menyentuh `errors` level-versi.
+                  full_ver="", first_http_ok=False):
+    """Rutin reset BERSAMA ke snapshot: health (`healthy`, dicoba ulang singkat lewat
+    reset_health), `reset-db`, `reset-files`, `reset-opcache`, `wait-http`, `warmup-bo`
+    (best-effort). `wait-http` gagal bila tanpa respons, atau bila 5xx bertahan padahal boot
+    pertama sudah < 500 (`first_http_ok`): toko rusak OLEH reset, bukan temuan module. 5xx yang
+    sudah ada sejak boot pertama tetap best-effort (bukti module, divonis browser). Berhenti di
+    kegagalan pertama. Return None bila sukses, else entri errors (`health: <status>`,
+    `wait-http: no response`, `wait-http: <status> after reset (first boot < 500)`,
+    `<sub>: <alasan>`) yang juga dicetak ke stderr. Tak pernah menyentuh `errors` level-versi.
     """
-    status = fl._health_status(session["ps_container"])
+    status = reset_health(session["ps_container"])
     err = None if status == "healthy" else _step_error("health", status)
     steps = (("reset-db", lambda: reset_db_sh(_db_prelude())),
              ("reset-files", lambda: RESET_FILES_SH),
@@ -1873,11 +1944,14 @@ def reset_routine(session, mod_name, fo, bo, scenarios, *, op_timeout, startup_t
             break
         err = container_step(session, name, fn, op_timeout, mod_name)
     if err is None:
-        _ok, _st, responded = _wait_http_phase(fo, startup_timeout, fail_status="gagal")
-        if responded:
-            _warmup_bo(bo, scenarios, startup_timeout)
-        else:
+        ok, st, responded = _wait_http_phase(fo, startup_timeout, fail_status="gagal",
+                                             fail_5xx=first_http_ok)
+        if not responded:
             err = "wait-http: no response"
+        elif not ok and first_http_ok:
+            err = f"wait-http: {st} after reset (first boot < 500)"
+        else:
+            _warmup_bo(bo, scenarios, startup_timeout)
     if err is not None:
         print(f"versi {full_ver}: reset ke snapshot gagal — {err}", file=sys.stderr)
     return err
@@ -2377,7 +2451,8 @@ def _post_boot(res, session, mod_name, full_ver, browsers, scenarios, *, ps_doma
 
     def reset():
         return reset_routine(session, mod_name, fo, bo, scenarios, op_timeout=op_timeout,
-                             startup_timeout=startup_timeout, full_ver=full_ver)
+                             startup_timeout=startup_timeout, full_ver=full_ver,
+                             first_http_ok=reach_ok)
     if parallel:
         _drive_parallel(res, full_ver, browsers, scenarios, ctx, headed=headed,
                         ver_shot_dir=ver_shot_dir, reset=reset, snapshot_err=snapshot_err)
@@ -2397,8 +2472,9 @@ _WARM_NULL_KEYS = ("findings", "inconclusive", "parallel_only", "scenario_set")
 
 
 def baseline(session, mod_name, timeout):
-    """Fase `baseline` keeper: skrip `snapshot-db` CAP-7 apa adanya (dump `--databases` lewat
-    DB_PRELUDE + daftar docroot), sentinel `PSM_SNAPSHOT_DB_OK`, batas `--timeout`."""
+    """Fase `baseline` keeper: skrip `snapshot-db` CAP-7 TANPA arsip module (dump `--databases`
+    lewat DB_PRELUDE + daftar docroot; baseline jalan sebelum install), sentinel
+    `PSM_SNAPSHOT_DB_OK`, batas `--timeout`."""
     return container_step(session, "baseline", lambda: snapshot_db_sh(_db_prelude()), timeout,
                           mod_name, sentinel="PSM_SNAPSHOT_DB_OK")
 
@@ -2667,7 +2743,7 @@ def _warm_iteration_inner(mod_name, full_ver, tag, browsers, scenarios, *, warm_
     session = warm["session"]
     err = None
     for name, fn in (("reset-db", lambda: reset_db_sh(_db_prelude())),
-                     ("reset-files", lambda: reset_files_sh(copy_module=False)),
+                     ("reset-files", lambda: reset_files_sh(restore_module=False)),
                      ("reset-opcache", lambda: RESET_OPCACHE_SH)):
         err = container_step(session, name, fn, op_timeout, mod_name)
         if err is not None:

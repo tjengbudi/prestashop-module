@@ -275,7 +275,8 @@ def _infra(fl_over=None, mod_over=None):
     mod_new = {"install_module": _ph("install", ({"ok": True, "no_console": False}, None)),
                "wait_http": lambda *a, **k: (True, 200, True),
                "drive_engine": _page_drive({}),
-               "run_parallel_workers": _emulated_workers()}
+               "run_parallel_workers": _emulated_workers(),
+               "HEALTH_RETRY_WINDOW": 0.2, "HEALTH_RETRY_POLL": 0.01}
     fl_new.update(fl_over or {})
     mod_new.update(mod_over or {})
     saved_fl = {n: getattr(mod.fl, n) for n in fl_new}
@@ -1243,7 +1244,8 @@ def test_cap7_shell():
     ok = True
     print("\n[CAP-7: skrip snapshot/reset]")
     prelude = mod._db_prelude()
-    scripts = {"snapshot-db": mod.snapshot_db_sh(prelude), "reset-db": mod.reset_db_sh(prelude),
+    scripts = {"snapshot-db": mod.snapshot_db_sh(prelude, archive_module=True),
+               "reset-db": mod.reset_db_sh(prelude),
                "reset-files": mod.RESET_FILES_SH, "reset-opcache": mod.RESET_OPCACHE_SH}
     for name, sc in scripts.items():
         sentinel = "PSM_" + name.upper().replace("-", "_") + "_OK"
@@ -1259,6 +1261,60 @@ def test_cap7_shell():
     ok &= check("reset-opcache: USR2 ke master php-fpm (PPid dari status), else apachectl graceful",
                 "kill -USR2" in op and "PPid:" in op and "apachectl -k graceful" in op
                 and '|| continue' in op)
+    ok &= check("baseline keeper tanpa arsip module; snapshot-db CAP-7 dgn arsip",
+                mod.SNAPSHOT_MODULE not in mod.snapshot_db_sh(prelude)
+                and f"tar -C modules -cf {mod.SNAPSHOT_MODULE}" in scripts["snapshot-db"])
+
+    # reset-opcache NYATA atas /proc tiruan: `kill`/`sleep` di-override fungsi shell. Mode
+    # reload: same (worker lama diganti, master tetap), daemonize (`php-fpm -D`: master lama
+    # keluar, master baru PID lain — perilaku flashlight nyata), stuck (worker lama bertahan),
+    # dead (php-fpm lenyap total).
+    def opcache_run(mode):
+        with tempfile.TemporaryDirectory() as td:
+            proc = Path(td) / "proc"
+
+            def mk(pid, comm, ppid):
+                (proc / pid).mkdir(parents=True)
+                (proc / pid / "comm").write_text(comm + "\n")
+                (proc / pid / "status").write_text(f"Name:\t{comm}\nPPid:\t{ppid}\n")
+            for pid, comm, ppid in (("1", "init", "0"), ("100", "php-fpm", "1"),
+                                    ("101", "php-fpm", "100"), ("102", "php-fpm", "100"),
+                                    ("200", "nginx", "1")):
+                mk(pid, comm, ppid)
+            log = Path(td) / "kill.log"
+            on_usr2 = {
+                "same": f"rm -rf {proc}/101 {proc}/102; {mkf(proc, '103', '100')}",
+                "daemonize": (f"rm -rf {proc}/100 {proc}/101 {proc}/102; "
+                              f"{mkf(proc, '300', '1')}; {mkf(proc, '301', '300')}"),
+                "stuck": ":",
+                "dead": f"rm -rf {proc}/100 {proc}/101 {proc}/102",
+            }[mode]
+            fake = (f'kill() {{ echo "$*" >> {log}; '
+                    f'if [ "$1" = "-USR2" ]; then {on_usr2}; fi; return 0; }}\n'
+                    "sleep() { :; }\n")
+            sc = op.replace("/proc", str(proc)).replace("set -e\n", "set -e\n" + fake, 1)
+            r = subprocess.run(["sh", "-c", sc], env={"MOD_NAME": "m", "PATH": "/usr/bin:/bin"},
+                               capture_output=True, text=True)
+            return r, log.read_text() if log.exists() else ""
+
+    def mkf(proc, pid, ppid):
+        return (f"mkdir -p {proc}/{pid}; echo php-fpm > {proc}/{pid}/comm; "
+                f"printf 'Name:\\tphp-fpm\\nPPid:\\t{ppid}\\n' > {proc}/{pid}/status")
+    r, klog = opcache_run("same")
+    ok &= check("reset-opcache nyata: USR2 ke master 100, tunggu worker lama lenyap -> sentinel",
+                r.returncode == 0 and "PSM_RESET_OPCACHE_OK" in r.stdout
+                and klog.splitlines()[0] == "-USR2 100")
+    r, _ = opcache_run("daemonize")
+    ok &= check("reset-opcache: master berganti PID (php-fpm -D) -> tetap lolos",
+                r.returncode == 0 and "PSM_RESET_OPCACHE_OK" in r.stdout)
+    r, _ = opcache_run("stuck")
+    ok &= check("reset-opcache: worker lama tak lenyap -> gagal 'reload php-fpm tak selesai' "
+                "(menyebut worker lama), tanpa sentinel",
+                r.returncode != 0 and "reload php-fpm tak selesai" in r.stderr
+                and "101" in r.stderr and "PSM_RESET_OPCACHE_OK" not in r.stdout)
+    r, _ = opcache_run("dead")
+    ok &= check("reset-opcache: php-fpm lenyap sesudah USR2 -> gagal (n=0)",
+                r.returncode != 0 and "n=0" in r.stderr)
 
     with tempfile.TemporaryDirectory() as td:
         root, src, tmp = Path(td) / "html", Path(td) / "src", Path(td) / "t"
@@ -1266,14 +1322,18 @@ def test_cap7_shell():
             d.mkdir(parents=True)
         (root / "index.php").write_text("x")
         (root / "modules" / "m" / "old.php").write_text("lama")
+        (root / "modules" / "m" / "install-cache.php").write_text("ditulis install()")
         (src / "m.php").write_text("segar")
 
         def local(sc):
             return (sc.replace(mod.PS_DOCROOT, str(root)).replace("/ps-module-src", str(src))
                     .replace("/tmp/psm-e2e-", f"{tmp}/psm-e2e-"))
         env = {"MOD_NAME": "m", "PATH": "/usr/bin:/bin"}
-        snap = mod._SH_HEAD + f"cd {root}\n" + local(mod._list_docroot_sh(mod.SNAPSHOT_FILES))
+        snap = (mod._SH_HEAD + f"cd {root}\n" + local(mod._list_docroot_sh(mod.SNAPSHOT_FILES))
+                + local(mod.snapshot_db_sh("", archive_module=True).split(mod.SNAPSHOT_FILES + "\n", 1)[1]
+                        .replace("echo PSM_SNAPSHOT_DB_OK\n", "")))
         r1 = subprocess.run(["sh", "-c", snap], env=env, capture_output=True, text=True)
+        (root / "modules" / "m" / "old.php").write_text("diubah sesudah snapshot")
         (root / "img" / "baru.jpg").write_text("baru")
         (root / "baru-dir" / "sub").mkdir(parents=True)
         (root / "var" / "cache" / "prod" / "c.php").write_text("c")
@@ -1284,14 +1344,96 @@ def test_cap7_shell():
                     r1.returncode == 0 and r2.returncode == 0 and "PSM_RESET_FILES_OK" in r2.stdout
                     and not (root / "img" / "baru.jpg").exists()
                     and not (root / "baru-dir").exists() and (root / "index.php").exists())
-        ok &= check("reset-files nyata: var/cache dikosongkan (foldernya tetap), module disalin "
-                    "segar dari sumber",
+        ok &= check("reset-files nyata: var/cache dikosongkan (foldernya tetap), modules/<mod> "
+                    "dipulihkan dari arsip snapshot (file tulisan install() tetap, file baru hilang, "
+                    "isi kembali ke saat snapshot; bukan salinan segar sumber)",
                     (root / "var" / "cache").is_dir() and not any((root / "var" / "cache").iterdir())
-                    and sorted(p.name for p in (root / "modules" / "m").iterdir()) == ["m.php"])
+                    and sorted(p.name for p in (root / "modules" / "m").iterdir())
+                    == ["install-cache.php", "old.php"]
+                    and (root / "modules" / "m" / "old.php").read_text() == "lama")
+        (tmp / "psm-e2e-snapshot-module.tar").unlink()
+        r4 = subprocess.run(["sh", "-c", local(mod.RESET_FILES_SH)], env=env,
+                            capture_output=True, text=True)
+        ok &= check("reset-files: arsip module absen -> gagal, tanpa sentinel",
+                    r4.returncode != 0 and "PSM_RESET_FILES_OK" not in r4.stdout)
+        _shutil.rmtree(root / "modules" / "m", ignore_errors=True)
+        r5 = subprocess.run(["sh", "-c", snap], env=env, capture_output=True, text=True)
+        ok &= check("snapshot-db: folder module absen -> gagal (install sukses mustahil tanpanya)",
+                    r5.returncode != 0)
+        (root / "modules" / "m").mkdir()
+        (root / "modules" / "m" / "m.php").write_text("x")
         r3 = subprocess.run(["sh", "-c", local(mod.RESET_FILES_SH)], env={"PATH": "/usr/bin:/bin"},
                             capture_output=True, text=True)
         ok &= check("tanpa MOD_NAME: skrip gagal sebelum menyentuh apa pun (: ${MOD_NAME:?})",
                     r3.returncode != 0 and (root / "modules" / "m" / "m.php").exists())
+    return ok
+
+
+def test_group_d_reset_routine():
+    """Grup D: health sebelum reset dicoba ulang singkat (starting/unhealthy/unknown; gone langsung
+    gagal); wait-http sesudah reset yang berakhir 5xx padahal boot pertama < 500 = reset gagal
+    (parallel-unconfirmed), 5xx yang sudah ada sejak boot pertama tetap bukti module."""
+    ok = True
+    print("\n[Grup D: rutin reset — retry health, 5xx baru sesudah reset]")
+    script = {("chromium", "first"): {"fail": {("x", 1)}}}
+
+    def run(health_seq=("healthy",), root_http=None):
+        calls = {"health": 0, "root": 0}
+        seq = list(health_seq)
+
+        def health(c):
+            calls["health"] += 1
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+
+        def http(url, timeout, poll=2.0):
+            if url.endswith("/") and root_http is not None:
+                calls["root"] += 1
+                return root_http(calls["root"])
+            return True, 200, True
+        err = io.StringIO()
+        with _infra(fl_over={"_exec": _exec_stub(), "_health_status": health},
+                    mod_over={"drive_engine": _scripted_drive(script),
+                              "run_parallel_workers": _emulated_workers(), "wait_http": http}), \
+                contextlib.redirect_stderr(err):
+            r = _rov(["chromium", "firefox"], [mod.universal_smoke(), _FO_X, _BO_CFG])
+        return r, calls, err.getvalue()
+
+    r, calls, _ = run(("starting", "unknown", "healthy"))
+    ch = r["cells"]["chromium"]
+    ok &= check("health starting/unknown lalu healthy: dicoba ulang, reset jalan, rerun-seq "
+                "terjadi, sel tak parallel-unconfirmed",
+                calls["health"] >= 3 and ch.get("reason") != "parallel-unconfirmed"
+                and "errors" not in ch and "rerun-seq:chromium" in _phase_set(ch))
+
+    r, calls, _ = run(("gone",))
+    ch = r["cells"]["chromium"]
+    ok &= check("health gone: langsung gagal (sekali cek), parallel-unconfirmed 'health: gone'",
+                calls["health"] == 1 and ch.get("reason") == "parallel-unconfirmed"
+                and ch.get("errors") == ["health: gone"])
+
+    t0 = time.monotonic()
+    r, calls, _ = run(("unhealthy",))
+    ch = r["cells"]["chromium"]
+    ok &= check("health unhealthy bertahan: dicoba ulang sampai jendela habis lalu gagal",
+                calls["health"] > 1 and ch.get("errors") == ["health: unhealthy"]
+                and time.monotonic() - t0 >= 0.2)
+
+    r, calls, err = run(root_http=lambda n: (True, 200, True) if n == 1
+                        else (False, "HTTP 500", True))
+    ch, bp = r["cells"]["chromium"], r["boot_phases"]
+    entry = "wait-http: HTTP 500 after reset (first boot < 500)"
+    ok &= check("5xx BARU sesudah reset (boot pertama 200): reset gagal -> parallel-unconfirmed, "
+                "temuan ke parallel_only, wait-http#2 gagal, entri di stderr",
+                ch.get("reason") == "parallel-unconfirmed" and ch.get("errors") == [entry]
+                and ch.get("findings") == [] and ch.get("parallel_only")
+                and (bp.get("wait-http#2") or {}).get("outcome") == "gagal" and entry in err)
+
+    r, calls, _ = run(root_http=lambda n: (False, "HTTP 500", True))
+    ch = r["cells"]["chromium"]
+    ok &= check("5xx sejak boot pertama: bukan kegagalan reset (rerun-seq tetap jalan, tanpa "
+                "errors sel) — tetap bukti module untuk browser",
+                ch.get("reason") != "parallel-unconfirmed" and "errors" not in ch
+                and "rerun-seq:chromium" in _phase_set(ch) and calls["root"] >= 2)
     return ok
 
 
@@ -2269,13 +2411,15 @@ def test_cap5_shell():
     container_step menerima sentinel= (baseline memakai skrip snapshot-db apa adanya)."""
     ok = True
     print("\n[CAP-5: reset-files tanpa salinan module, sentinel baseline]")
-    warm_sh = mod.reset_files_sh(copy_module=False)
-    ok &= check("RESET_FILES_SH == reset_files_sh() (konstanta CAP-7 byte-identik)",
+    warm_sh = mod.reset_files_sh(restore_module=False)
+    ok &= check("RESET_FILES_SH == reset_files_sh() (konstanta CAP-7: pulihkan arsip module)",
                 mod.RESET_FILES_SH == mod.reset_files_sh()
-                and 'cp -r /ps-module-src "modules/$MOD_NAME"' in mod.RESET_FILES_SH)
-    ok &= check("reset_files_sh(copy_module=False): sama persis minus baris cp, sentinel sama, sh -n",
-                "/ps-module-src" not in warm_sh
-                and warm_sh == mod.RESET_FILES_SH.replace('cp -r /ps-module-src "modules/$MOD_NAME"\n', "")
+                and mod._RESTORE_MODULE_SH in mod.RESET_FILES_SH
+                and "/ps-module-src" not in mod.RESET_FILES_SH)
+    ok &= check("reset_files_sh(restore_module=False): sama persis minus pemulihan arsip, "
+                "sentinel sama, sh -n",
+                mod.SNAPSHOT_MODULE not in warm_sh
+                and warm_sh == mod.RESET_FILES_SH.replace(mod._RESTORE_MODULE_SH, "")
                 and warm_sh.rstrip().endswith("echo PSM_RESET_FILES_OK")
                 and subprocess.run(["sh", "-n", "-c", warm_sh]).returncode == 0)
     with tempfile.TemporaryDirectory() as td:
@@ -2671,7 +2815,7 @@ def test_cap5_iteration():
                     == ["reset-db", "reset-files", "reset-opcache"] and len(calls["install"]) == 1)
         ok &= check("reset-files iterasi TANPA salinan module (install yang menyalin)",
                     "/ps-module-src" not in calls["exec"][1][2]
-                    and calls["exec"][1][2] == mod.reset_files_sh(copy_module=False))
+                    and calls["exec"][1][2] == mod.reset_files_sh(restore_module=False))
         ok &= check("URL FO/BO dari resolved.ps_domain + requested.admin_path (bukan --ps-domain)",
                     calls["ctx"] == [("http://localhost:8123", "http://localhost:8123/admin-x")])
         ok &= check("boot warm, boot_id <keeper>#<RUN_ID iterasi>, run_id = RUN_ID iterasi",
@@ -3694,6 +3838,7 @@ def main():
     ok &= test_cap7_sequential_rows()
     ok &= test_cap7_shell()
     ok &= test_cap7_lock_barrier()
+    ok &= test_group_d_reset_routine()
     ok &= test_lockstep_fs_errors()
     ok &= test_cap7_worker_dispatch()
     ok &= test_cap7_worker_main_inprocess()
