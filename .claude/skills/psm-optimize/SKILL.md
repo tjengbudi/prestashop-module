@@ -22,6 +22,7 @@ Bertindak sebagai insinyur performa PrestaShop yang berbasis bukti: operator (Bu
 2. Tentukan module yang dioptimasi (path folder) dari permintaan Budi. Bila ambigu, tanya satu pertanyaan.
 3. Resume: bila `<module-path>/.psm-optimize-plan.md` ada, baca untuk melanjutkan dari keadaan terakhir. **Rekonsiliasi dulu, jangan percaya status buta:** jalankan ulang `ps-hotspot-scan.py`, bandingkan jumlah kandidat dengan blok baseline, dan cek item ber-status "diterapkan" terhadap kode (Budi bisa saja git-revert); koreksi status plan sebelum lanjut (headless: catat koreksi ke memlog). Baca juga `verify_attempts` (lihat Verifikasi).
 4. **Konteks module.** Bila `{project-root}/_bmad/psm/memory/projects/<module>.md` ada, baca seksi konvensi (`psm:konvensi`), keputusan (`psm:keputusan`), dan ekor jurnal (`psm:jurnal`) — seksi dikenali dari penanda ID di baris judulnya, judulnya sendiri mengikuti bahasa dokumen sebelum merancang — itu lapis yang tak bisa diturunkan dari inventaris. Bila belum ada, lanjut; **psm-module-context** yang membuatnya.
+5. **Standar UI.** Bila `{project-root}/_bmad/psm/memory/tech/ui-standards.md` ada, baca sebelum optimasi yang menyentuh tampilan FO atau BO (template, cache render, CSS/JS, aset): hasil optimasi tetap HTML5 semantik dan mengikuti theme aktif (FO) / UI admin PrestaShop (BO) — mis. jangan menggabung atau meng-inline CSS/JS yang mematikan override theme; keputusan khusus module di `psm:keputusan` menang atasnya.
 
 ## Profil: ukur titik lambat
 

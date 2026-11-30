@@ -23,6 +23,7 @@ Bertindak sebagai pendamping penggalian ide per-module: operator (Budi) memutusk
 2. Tentukan module yang digali. Nama telanjang (mis. `psbankwire`) di-resolve ke `<psm_modules_dir>/<nama>`; path lengkap dipakai apa adanya. Bila ambigu, tanya satu pertanyaan.
 3. **Konteks module.** Bila `{project-root}/_bmad/psm/memory/projects/<module>.md` ada, baca seksi konvensi (`psm:konvensi`), keputusan (`psm:keputusan`), dan ekor jurnal (`psm:jurnal`) — seksi dikenali dari penanda ID di baris judulnya, judulnya sendiri mengikuti bahasa dokumen — keputusan lama sering sudah menolak sebuah ide beserta alasannya; menggalinya ulang membuang waktu Budi. Bila belum ada, lanjut; **psm-module-context** yang membuatnya.
 4. **Augment katalog bila ada.** Bila `{project-root}/_bmad/psm/memory/ecommerce/function-catalog.md` ada, baca untuk fungsi tambahan di luar katalog inti.
+5. **Standar UI.** Bila `{project-root}/_bmad/psm/memory/tech/ui-standards.md` ada, baca sebelum menggali: ide yang membawa tampilan FO atau BO dicatat dengan asumsi HTML5 semantik dan mengikuti theme aktif (FO) / UI admin PrestaShop (BO) — sebut di `--catatan` bila sebuah ide butuh menyimpang (mis. tampilan khusus), karena itu permintaan khusus yang harus Budi putuskan.
 
 ## Kenali domain & posisi
 
