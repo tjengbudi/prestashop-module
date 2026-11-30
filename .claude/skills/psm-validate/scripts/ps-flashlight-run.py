@@ -22,7 +22,8 @@ membangun DB + flashlight berpasangan:
 Tiap container/network dicap label kepemilikan (`psm.run`/`psm.owner-pid`/`psm.owner-host`).
 Run normal membongkar miliknya sendiri; run yang di-kill paksa meninggalkan artefak yatim —
 `--cleanup-orphans` menghapus HANYA yang proses pemiliknya sudah mati, jadi run sesi lain
-yang sedang jalan dilewati (dilaporkan beserta alasannya), bukan dibunuh.
+yang sedang jalan dilewati (dilaporkan beserta alasannya), bukan dibunuh. Folder compose
+`<tmp>/psm-fl-*` membawa label yang sama di `psm-owner.json` dan direklaim dgn aturan sama.
 
 Env runtime flashlight yang dibaca: MYSQL_HOST/PORT/USER/PASSWORD/DATABASE + PS_DOMAIN
 (bukan DB_SERVER/DB_NAME — itu milik image produksi prestashop/prestashop, diabaikan).
@@ -638,6 +639,15 @@ def _name_infix():
 
 
 def _on_sigterm(signum, frame):
+    """SIGTERM pertama: abaikan SIGTERM berikutnya (SIG_IGN), lalu JobStopped. SIGTERM kedua
+    itu nyata — `--stop-job` menyinyal anak terdaftar langsung DAN ps-run-layer meneruskan
+    SIGTERM lewat `uv run` saat ia sendiri dihentikan — dan tanpa SIG_IGN ia melempar
+    JobStopped lagi DI TENGAH finally/_teardown, memutus pembongkaran container. Tenggat
+    SIGKILL `--stop-job` tetap menjamin proses berakhir."""
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    except (ValueError, OSError):
+        pass
     raise JobStopped()
 
 
@@ -836,6 +846,71 @@ def prune_dead_registry():
         except OSError:
             pass
     return pruned
+
+
+COMPOSE_DIR_PREFIX = "psm-fl-"          # mkdtemp jalur compose: <tmp>/psm-fl-XXXX
+COMPOSE_OWNER_FILE = "psm-owner.json"   # owner_labels() run pembuatnya, ditulis sesudah mkdtemp
+_OWNER_FILE_MAX = 4096
+
+
+def _read_owner_file(path):
+    """Label pemilik dari `psm-owner.json` (dict str->str), else None. lstat + O_NOFOLLOW:
+    symlink / bukan file biasa / terlalu besar / bukan JSON = tak menamai siapa pun."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _OWNER_FILE_MAX:
+            return None
+        data = json.loads(os.read(fd, _OWNER_FILE_MAX).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                             for k, v in data.items()):
+        return None
+    return data
+
+
+def prune_dead_compose_dirs():
+    """Hapus `<tmp>/psm-fl-*` (folder compose run Lapis 2/4/5) yang pemiliknya terbukti mati.
+    Return jumlah folder yang terhapus.
+
+    Run compose yang di-kill paksa tak sempat `_teardown` → folder mkdtemp-nya tertinggal.
+    Vonisnya SAMA dgn container: label `psm-owner.json` dinilai `cleanup_decision` — hanya
+    `owner-dead`/`owner-boot-gone` yang menghapus. Folder tanpa file itu (run lama, atau run
+    hidup yang belum sempat menulisnya), symlink, bukan folder, atau milik uid lain dilewati.
+    """
+    removed = 0
+    root = Path(tempfile.gettempdir())
+    try:
+        cands = sorted(root.glob(COMPOSE_DIR_PREFIX + "*"))
+    except OSError:
+        return 0
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+    for d in cands:
+        try:
+            st = os.lstat(d)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or (euid is not None and st.st_uid != euid):
+            continue
+        labels = _read_owner_file(d / COMPOSE_OWNER_FILE)
+        if labels is None:
+            continue
+        try:
+            remove = cleanup_decision(labels)[0]
+        except Exception:  # noqa: BLE001 — label dari disk, apa pun bisa masuk
+            continue
+        if not remove:
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        if not os.path.lexists(d):
+            removed += 1
+    return removed
 
 
 # --- Direktori warm (CAP-5): kepercayaan & baca/tulis privat ------------------------
@@ -1293,7 +1368,10 @@ def _bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_t
 def _bring_up_compose_inner(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout,
                             publish=None, *, slot_cost=None):
     proj = _project_name(full_ver)
-    tmpdir = tempfile.mkdtemp(prefix="psm-fl-")
+    tmpdir = tempfile.mkdtemp(prefix=COMPOSE_DIR_PREFIX)
+    # Label pemilik DULU (sebelum file compose): run yang di-kill paksa sesudah titik ini
+    # meninggalkan folder yang bisa direklaim --cleanup-orphans (prune_dead_compose_dirs).
+    (Path(tmpdir) / COMPOSE_OWNER_FILE).write_text(json.dumps(owner_labels()), encoding="utf-8")
     compose_path = Path(tmpdir) / "docker-compose.yml"
     compose_path.write_text(_compose_file_text(db_image, image_ref, ps_domain, module_dir, publish,
                                                slot_cost=slot_cost),
@@ -1562,6 +1640,12 @@ def cleanup_orphans():
     except OSError as e:
         result["registry_pruned"] = 0
         result["errors"].append({"kind": "registry", "error": str(e)[-200:]})
+    # Folder compose `<tmp>/psm-fl-*` run mati (aturan kepemilikan sama, lewat psm-owner.json).
+    try:
+        result["tmpdirs_pruned"] = prune_dead_compose_dirs()
+    except OSError as e:
+        result["tmpdirs_pruned"] = 0
+        result["errors"].append({"kind": "tmpdir", "error": str(e)[-200:]})
     if not docker_available():
         result["status"] = "skipped"
         result["reason"] = "Docker tidak tersedia — tak ada yang bisa dibersihkan."
@@ -2022,8 +2106,9 @@ def main():
                          "HANYA menghapus yang proses pemiliknya sudah mati di host ini "
                          f"(label {LABEL_OWNER_PID}); run sesi lain yang masih jalan dilewati, "
                          "bukan dibunuh. Entri registry proses yang terbukti mati (<tmp>/psm-jobs) ikut "
-                         "dibuang (registry_pruned), juga tanpa Docker. "
-                         "Eksklusif: tanpa module_path, tanpa -o (laporan ke stdout).")
+                         "dibuang (registry_pruned), juga tanpa Docker; begitu pula folder compose "
+                         "<tmp>/psm-fl-* yang psm-owner.json-nya menunjuk pemilik mati "
+                         "(tmpdirs_pruned). Eksklusif: tanpa module_path, tanpa -o (laporan ke stdout).")
     ap.add_argument("--list-jobs", action="store_true",
                     help="Tampilkan job psm di host ini (proses terdaftar + container berlabel psm.job), "
                          "lalu keluar. Eksklusif.")

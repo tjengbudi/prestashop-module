@@ -510,17 +510,84 @@ def plan_children(script, module_path, versions, out_dir, extra, progress=None, 
     return plan
 
 
+# --- Anak `uv run` yang sedang jalan (dihentikan saat run ini stop / crash) -----------------
+# `--stop-job` hanya menjangkau proses yang SUDAH terdaftar di registry job. Anak yang masih di
+# `uv` env sync (atau sebelum job_register) belum terdaftar: tanpa pelacak ini ia lolos, lalu
+# menjalankan lapis penuh sebagai yatim sesudah run-nya dihentikan. `uv run` men-spawn
+# interpreter sebagai anaknya dan meneruskan SIGTERM ke sana; uv yang masih sync mati oleh
+# SIGTERM sebelum interpreter lahir. SIGTERM kedua ke anak yang sudah disinyal --stop-job
+# diabaikan (fl._on_sigterm memasang SIG_IGN), jadi pembongkarannya tak terputus.
+_CHILDREN = {"procs": set(), "stopping": False}
+_CHILDREN_LOCK = threading.Lock()
+CHILD_STOP_WAIT = 45.0   # detik menunggu anak yang disinyal keluar (< fl.JOB_STOP_GRACE = 60)
+
+
+def children_reset():
+    """Awal tiap run: lupakan status `stopping` run sebelumnya di proses yang sama (test)."""
+    with _CHILDREN_LOCK:
+        _CHILDREN["stopping"] = False
+
+
+def stop_children(log=None):
+    """SIGTERM ke tiap anak `_spawn` yang masih jalan; sesudahnya `_spawn` tak menelurkan anak
+    baru (rc -15 = dihentikan). Return jumlah anak yang disinyal."""
+    with _CHILDREN_LOCK:
+        _CHILDREN["stopping"] = True
+        live = [p for p in _CHILDREN["procs"] if p.poll() is None]
+    sent = 0
+    for proc in live:
+        try:
+            proc.send_signal(signal.SIGTERM)
+            sent += 1
+        except OSError:
+            pass
+    if sent and log:
+        log(f"menghentikan {sent} anak yang masih jalan (SIGTERM lewat uv run)")
+    return sent
+
+
+def wait_children(timeout=CHILD_STOP_WAIT):
+    """Tunggu anak `_spawn` keluar, paling lama `timeout` detik. Return jumlah yang masih hidup."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with _CHILDREN_LOCK:
+            live = [p for p in _CHILDREN["procs"] if p.poll() is None]
+        if not live or time.monotonic() >= deadline:
+            return len(live)
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+
+
+def _stop_children_on(exc, log=None):
+    """Jalur stop/crash: hentikan anak, KECUALI KeyboardInterrupt — Ctrl-C terminal sudah
+    mengirim SIGINT ke seluruh process group (anak ikut) dan SIGTERM susulan akan memutus
+    pembongkaran yang sedang mereka jalankan."""
+    if isinstance(exc, KeyboardInterrupt):
+        with _CHILDREN_LOCK:
+            _CHILDREN["stopping"] = True
+        return 0
+    return stop_children(log)
+
+
 def _spawn(cmd):
     """Runner nyata: jalankan anak, kembalikan exit code-nya. Diganti test lewat injeksi.
 
     stdout anak dialihkan ke stderr: bukti anak ditulis ke `-o`, dan stdout skrip ini memikul
-    baris output JSON Lapis 4 yang dibaca orkestrator."""
-    import subprocess
+    baris output JSON Lapis 4 yang dibaca orkestrator. Anak dilacak di _CHILDREN selama hidup;
+    Popen di bawah kunci yang sama dgn stop_children, jadi tak ada anak yang lahir sesudah stop."""
     try:
         out = sys.stderr.fileno()
     except (AttributeError, OSError, ValueError):
         out = None
-    return subprocess.run(cmd, stdout=out).returncode
+    with _CHILDREN_LOCK:
+        if _CHILDREN["stopping"]:
+            return -int(signal.SIGTERM)  # STOPPED_CODES: run ini sedang berhenti, anak tak dimulai
+        proc = subprocess.Popen(cmd, stdout=out)
+        _CHILDREN["procs"].add(proc)
+    try:
+        return proc.wait()
+    finally:
+        with _CHILDREN_LOCK:
+            _CHILDREN["procs"].discard(proc)
 
 
 def execute(plan, jobs, runner=None, log=None):
@@ -532,15 +599,22 @@ def execute(plan, jobs, runner=None, log=None):
     runner = runner or _spawn  # diikat saat panggil, bukan saat def, supaya bisa diinjeksi test
     width = max(1, min(jobs, len(plan)))
     codes = {}
+    children_reset()
     with ThreadPoolExecutor(max_workers=width) as ex:
         futures = {ex.submit(runner, cmd): ver for ver, cmd, _ in plan}
-        for fut, ver in futures.items():
-            try:
-                codes[ver] = fut.result()
-            except Exception as e:  # runner meledak = versi itu tak berbukti, bukan vonis
-                codes[ver] = None
-                if log:
-                    log(f"versi {ver}: runner gagal ({e})")
+        try:
+            for fut, ver in futures.items():
+                try:
+                    codes[ver] = fut.result()
+                except Exception as e:  # runner meledak = versi itu tak berbukti, bukan vonis
+                    codes[ver] = None
+                    if log:
+                        log(f"versi {ver}: runner gagal ({e})")
+        except BaseException as e:
+            # JobStopped / crash: anak yang belum terdaftar (uv sync) tak dijangkau --stop-job;
+            # versi antre tak dimulai. `with` lalu menunggu anak yang sedang membongkar diri.
+            _stop_children_on(e, log or (lambda m: print(m, file=sys.stderr)))
+            raise
     return codes
 
 
@@ -1610,7 +1684,8 @@ class _SlotRun:
             self.log(f"cleanup-orphans otomatis: {res.get('status')} — dihapus "
                      f"{len(res.get('removed') or [])}, dilewati {len(res.get('skipped') or [])}, "
                      f"galat {len(res.get('errors') or [])}, entri registry mati dibuang "
-                     f"{res.get('registry_pruned') or 0}")
+                     f"{res.get('registry_pruned') or 0}, folder compose mati dibuang "
+                     f"{res.get('tmpdirs_pruned') or 0}")
         except Exception as e:  # noqa: BLE001 — pembersihan tak boleh menggagalkan run
             self.log(f"cleanup-orphans otomatis gagal (diabaikan): {e}")
 
@@ -2361,10 +2436,16 @@ def run_e2e(args, extra, log):
     if args.verbose:
         log(f"lapis e2e: {len(run.versions)} versi, {run.slots} slot sedaemon, batas tunggu "
             f"{run.limit}s")
+    children_reset()
+    stopping = False
     try:
         try:
             run.loop()
         except BaseException as e:
+            # Anak in-flight (termasuk yang masih uv sync, belum terdaftar) dihentikan DULU;
+            # tanpa ini mereka jalan terus tanpa pengawas (crash) atau lolos dari --stop-job.
+            _stop_children_on(e, log)
+            stopping = True
             if type(e).__name__ != "JobStopped":
                 run.on_crash()
                 run.finish("crash")
@@ -2377,6 +2458,10 @@ def run_e2e(args, extra, log):
         run.finish("normal", rc)
         return rc
     finally:
+        if stopping and wait_children():
+            # Folder -o anak yang masih membongkar diri tak dihapus dari bawah kakinya.
+            run.keep = True
+            log(f"anak masih jalan sesudah {CHILD_STOP_WAIT:.0f}s — folder output dibiarkan")
         # Dipertahankan hanya bila ada output anak yang bisa didiagnosis (crash / exit 2).
         if run.keep and any(Path(run.tmp).iterdir()):
             log(f"bukti per-versi DIPERTAHANKAN untuk diagnosis: {run.tmp}")
@@ -2456,10 +2541,13 @@ def merge_only_e2e(args, log):
 
 
 def main(argv=None):
+    # allow_abbrev=False: `--scenarios …` yang diketik SEBELUM `--` (mestinya passthrough) akan
+    # diam-diam menyalakan `--scenarios-from-failed` lewat singkatan awalan. Flag skrip ini
+    # wajib ditulis lengkap; singkatan untuk anak tetap lewat passthrough sesudah `--`.
     ap = argparse.ArgumentParser(
         description="Jalankan satu lapis mahal untuk banyak versi serentak: file lapis kanonik "
                     "(Lapis 2/5) atau histori per sel (Lapis 4).",
-        epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     ap.add_argument("--layer", required=True,
                     help="Lapis yang dijalankan per versi: " + "|".join(PARALLEL_LAYERS))
     ap.add_argument("--module", required=True, help="Path folder module PrestaShop")

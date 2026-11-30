@@ -1382,6 +1382,115 @@ def test_cap7_lock_barrier():
     return ok
 
 
+def test_lockstep_fs_errors():
+    """Grup A #4: setup lockstep gagal OSError -> tiap engine spawn_error (tanpa worker); penanda
+    step gagal ditulis -> LockstepBroken (worker exit 1); `.done` gagal ditulis selagi worker lain
+    hidup -> worker tersisa dipanen (tak menunggu selamanya)."""
+    import signal as _sig
+    ok = True
+    print("\n[Grup A: lockstep tahan galat filesystem]")
+    fl = mod.fl
+    engines = ["chromium", "firefox"]
+
+    # (1) mkdtemp gagal (mis. /tmp penuh): tak ada Popen, tiap engine spawn_error.
+    popened = []
+    with mock.patch.object(mod.tempfile, "mkdtemp", side_effect=OSError(28, "No space left")), \
+            mock.patch.object(mod.subprocess, "Popen", side_effect=lambda *a, **k: popened.append(a)):
+        try:
+            out = mod.run_parallel_workers("9.1", engines, [_FO_X], {"mod": "m"})
+            err = None
+        except OSError as e:
+            out, err = {}, e
+    ok &= check("setup lockstep gagal (mkdtemp OSError): tak melempar, tak ada worker, tiap "
+                "engine spawn_error 'setup lockstep gagal'",
+                err is None and popened == []
+                and all((out.get(e) or {}).get("spawn_error", "").startswith("setup lockstep gagal")
+                        and out[e]["result"] is None for e in engines))
+
+    with tempfile.TemporaryDirectory() as td:
+        lock, holders = Path(td) / "l.lock", Path(td) / "h"
+        holders.mkdir()
+        # (2) step_dir tak bisa ditulis -> LockstepBroken sesudah skenario; kunci & pemegang lepas.
+        hook = mod.LockstepHook("chromium", engines, str(lock), str(holders),
+                                str(Path(td) / "tak-ada"), parent_pid=None)
+        raised = None
+        try:
+            with hook(0, _FO_X):
+                pass
+        except mod.LockstepBroken as e:
+            raised = e
+        fd = mod.bo_lock_try(lock, True)
+        ok &= check("penanda step gagal ditulis -> LockstepBroken (BaseException, lolos dari "
+                    "except Exception drive_engine); kunci BO & penanda pemegang dilepas",
+                    raised is not None and not isinstance(raised, Exception)
+                    and fd is not None and mod.lock_holders(holders) == [])
+        if fd is not None:
+            os.close(fd)
+        ok &= check("step_mark/step_done: True bila tertulis, False bila gagal",
+                    mod.step_mark(holders, "chromium", 0) is True
+                    and mod.step_mark(Path(td) / "tak-ada", "chromium", 0) is False
+                    and mod.step_done(holders, "chromium") is True
+                    and mod.step_done(Path(td) / "tak-ada", "chromium") is False)
+
+        # (3) worker_main: LockstepBroken -> exit 1 tanpa hasil, alasan di stderr.
+        saved = (fl.RUN_ID, dict(fl._PROGRESS), mod.drive_engine, dict(fl._TIMING))
+        try:
+            d = Path(td) / "w"
+            for sub in ("h", "s"):
+                (d / sub).mkdir(parents=True)
+
+            def broken(*a, **k):
+                raise mod.LockstepBroken("penanda step 0 engine chromium gagal ditulis")
+            mod.drive_engine = broken
+            sp = {"version": "9.1", "engine": "chromium", "engines": engines,
+                  "scenarios": [_FO_X], "ctx": {"fo": "f", "bo": "b", "mod": "m"},
+                  "job_id": None, "run_id": "0123456789ab", "parent_pid": os.getpid(),
+                  "progress_file": str(d / "p.log"), "slow_after": None,
+                  "lock": str(d / "l.lock"), "holders_dir": str(d / "h"),
+                  "step_dir": str(d / "s"), "screenshot_dir": None, "headed": False,
+                  "result": str(d / "r.json")}
+            (d / "spec.json").write_text(json.dumps(sp))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = mod.worker_main(str(d / "spec.json"))
+            _sig.signal(_sig.SIGTERM, _sig.SIG_DFL)
+            ok &= check("worker_main: LockstepBroken -> exit 1 tanpa hasil, alasan di stderr",
+                        rc == 1 and not (d / "r.json").exists()
+                        and "gagal ditulis" in err.getvalue())
+        finally:
+            fl.RUN_ID, mod.drive_engine = saved[0], saved[2]
+            fl._PROGRESS.clear()
+            fl._PROGRESS.update(saved[1])
+            fl._TIMING.clear()
+            fl._TIMING.update(saved[3])
+
+        # (4) `.done` chromium gagal ditulis selagi firefox (worker nyata, tidur 60 s) hidup ->
+        # firefox dipanen segera (rc SIGTERM, tanpa hasil), bukan ditunggu selamanya.
+        sleeper = Path(td) / "sleeper.py"
+        sleeper.write_text("import json, sys, time\n"
+                           "spec = json.load(open(sys.argv[1]))\n"
+                           "time.sleep(0 if spec['engine'] == 'chromium' else 60)\n")
+        real_done = mod.step_done
+        saved_cmd, saved_poll = mod.WORKER_CMD, mod.LOCKSTEP_POLL
+        mod.WORKER_CMD, mod.LOCKSTEP_POLL = [sys.executable, str(sleeper)], 0.05
+        try:
+            with mock.patch.object(mod, "step_done",
+                                   side_effect=lambda sd, e: False if e == "chromium"
+                                   else real_done(sd, e)), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                t0 = time.monotonic()
+                out = mod.run_parallel_workers("9.1", engines, [_FO_X], {"mod": "m"})
+                dt = time.monotonic() - t0
+        finally:
+            mod.WORKER_CMD, mod.LOCKSTEP_POLL = saved_cmd, saved_poll
+        ok &= check(".done gagal ditulis selagi worker lain hidup -> worker itu dipanen (SIGTERM), "
+                    "tanpa hasil; run kembali cepat; alasan di stderr",
+                    dt < 15 and out["firefox"]["rc"] == -_sig.SIGTERM
+                    and out["firefox"]["result"] is None and out["chromium"]["rc"] == 0
+                    and ".done chromium gagal ditulis" in err.getvalue())
+    return ok
+
+
 def test_cap7_worker_dispatch():
     """`--engine-worker <spec.json>` didispatch ke worker_main SEBELUM run_main_with_progress."""
     ok = True
@@ -3585,6 +3694,7 @@ def main():
     ok &= test_cap7_sequential_rows()
     ok &= test_cap7_shell()
     ok &= test_cap7_lock_barrier()
+    ok &= test_lockstep_fs_errors()
     ok &= test_cap7_worker_dispatch()
     ok &= test_cap7_worker_main_inprocess()
     ok &= test_cap7_worker_spawn()

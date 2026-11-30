@@ -755,6 +755,7 @@ def main():
     ok &= test_cap3_plumbing()
     ok &= test_cap5_warm()
     ok &= test_registry_hygiene()
+    ok &= test_compose_dir_and_sigterm()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
@@ -1590,6 +1591,99 @@ def test_cap5_warm():
         mod._PROGRESS.clear()
         mod._PROGRESS.update(saved[1])
         mod.WARM_DIR, mod.JOB_REGISTRY, mod.docker_available, os.geteuid = saved[2:6]
+    return ok
+
+
+def test_compose_dir_and_sigterm():
+    """Grup A #1: folder compose <tmp>/psm-fl-* membawa psm-owner.json dan --cleanup-orphans
+    mereklaim HANYA yang pemiliknya terbukti mati. Grup A #2: SIGTERM kedua diabaikan."""
+    import signal as _sig
+    import subprocess
+    ok = True
+    print("\n[Grup A: folder compose yatim + SIGTERM idempoten]")
+    root = Path(tempfile.gettempdir())
+    ok &= check("folder compose dicari di temp suite, bukan /tmp asli",
+                Path(_TEST_TMP) == root or Path(_TEST_TMP) in root.parents)
+    dead_proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead_proc.wait()
+    me = {k: v for k, v in mod.owner_labels().items() if k != mod.LABEL_JOB}
+
+    def mk(name, labels=None, raw=None, link=False):
+        d = Path(tempfile.mkdtemp(prefix=mod.COMPOSE_DIR_PREFIX + name + "-"))
+        (d / "docker-compose.yml").write_text("services: {}\n")
+        f = d / mod.COMPOSE_OWNER_FILE
+        if link:
+            tgt = d / "real.json"
+            tgt.write_text(json.dumps(labels))
+            f.symlink_to(tgt)
+        elif raw is not None:
+            f.write_text(raw)
+        elif labels is not None:
+            f.write_text(json.dumps(labels))
+        return d
+    dirs = {
+        "dead": mk("dead", me | {mod.LABEL_OWNER_PID: str(dead_proc.pid)}),
+        "alive": mk("alive", me),
+        "legacy": mk("legacy"),
+        "foreign": mk("foreign", me | {mod.LABEL_OWNER_HOST: "host-lain",
+                                       mod.LABEL_OWNER_PID: str(dead_proc.pid)}),
+        "corrupt": mk("corrupt", raw="{x"),
+        "nonstr": mk("nonstr", me | {mod.LABEL_OWNER_PID: dead_proc.pid}),
+        "symlink": mk("symlink", me | {mod.LABEL_OWNER_PID: str(dead_proc.pid)}, link=True),
+    }
+    plain = root / (mod.COMPOSE_DIR_PREFIX + "file-bukan-folder")
+    plain.write_text("x")
+    saved = mod.docker_available
+    mod.docker_available = lambda: False
+    try:
+        res = mod.cleanup_orphans()
+        res2 = mod.cleanup_orphans()
+    finally:
+        mod.docker_available = saved
+    gone = {k for k, d in dirs.items() if not d.exists()}
+    ok &= check("cleanup_orphans (tanpa Docker pun): HANYA folder ber-psm-owner.json pemilik "
+                "mati dihapus; hidup/tanpa label/host lain/rusak/non-str/symlink/bukan folder "
+                "dibiarkan; tmpdirs_pruned dilaporkan; sapuan kedua 0",
+                gone == {"dead"} and plain.exists() and res.get("tmpdirs_pruned") == 1
+                and res2.get("tmpdirs_pruned") == 0 and res["status"] == "skipped")
+    for d in dirs.values():
+        _shutil.rmtree(d, ignore_errors=True)
+    plain.unlink()
+
+    # Bring-up compose menulis psm-owner.json (label run ini) SEBELUM docker compose up.
+    seen = {}
+    saved_run = mod.subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[:2] == ["docker", "compose"] and "up" in cmd:
+            f = Path(cmd[cmd.index("-f") + 1]).parent / mod.COMPOSE_OWNER_FILE
+            seen["labels"] = json.loads(f.read_text()) if f.exists() else None
+            return subprocess.CompletedProcess(cmd, 1, "", "gagal sengaja")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    mod.subprocess.run = fake_run
+    try:
+        sess, err = mod._bring_up_compose_inner("/m", "9.1", "img", "db", "localhost:8000", 5)
+    finally:
+        mod.subprocess.run = saved_run
+    ok &= check("bring-up compose: psm-owner.json = owner_labels() sudah ada saat compose up; "
+                "folder ber-prefix psm-fl-",
+                seen.get("labels") == mod.owner_labels() and err
+                and Path(sess["tmpdir"]).name.startswith(mod.COMPOSE_DIR_PREFIX))
+    _shutil.rmtree(sess["tmpdir"], ignore_errors=True)
+
+    prev = _sig.getsignal(_sig.SIGTERM)
+    try:
+        _sig.signal(_sig.SIGTERM, mod._on_sigterm)
+        raised = False
+        try:
+            mod._on_sigterm(_sig.SIGTERM, None)
+        except mod.JobStopped:
+            raised = True
+        ok &= check("_on_sigterm: SIGTERM berikutnya diabaikan (SIG_IGN) lalu JobStopped — "
+                    "SIGTERM kedua (--stop-job + ps-run-layer) tak memutus _teardown",
+                    raised and _sig.getsignal(_sig.SIGTERM) == _sig.SIG_IGN)
+    finally:
+        _sig.signal(_sig.SIGTERM, prev)
     return ok
 
 

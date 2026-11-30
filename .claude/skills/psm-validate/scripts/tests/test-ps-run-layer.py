@@ -4452,12 +4452,131 @@ def test_e2e_warm_review_patches():
     return ok
 
 
+def test_group_a_children():
+    """Grup A #2/#3/#6: anak `_spawn` dilacak dan dihentikan saat run ini stop/crash (juga yang
+    belum terdaftar di registry, mis. masih uv sync); singkatan flag ditolak."""
+    ok = True
+    print("\n[Grup A: anak in-flight dihentikan saat stop/crash; tanpa singkatan flag]")
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+
+    def live_count():
+        with mod._CHILDREN_LOCK:
+            return sum(1 for p in mod._CHILDREN["procs"] if p.poll() is None)
+
+    def wait_live(n, timeout=10):
+        deadline = time.monotonic() + timeout
+        while live_count() < n and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return live_count() >= n
+
+    # (1) _spawn NYATA: dilacak selama hidup; stop_children -> SIGTERM, rc -15; sesudahnya tak ada
+    # anak baru (rc -15 tanpa spawn); children_reset memulihkan.
+    mod.children_reset()
+    res = {}
+    th = _threading.Thread(target=lambda: res.setdefault("rc", mod._spawn(sleeper)))
+    th.start()
+    tracked = wait_live(1)
+    t0 = time.monotonic()
+    sent = mod.stop_children()
+    th.join(10)
+    with tempfile.TemporaryDirectory() as td:
+        marker = Path(td) / "lahir"
+        rc_after = mod._spawn([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
+        born = marker.exists()
+        mod.children_reset()
+        rc_reset = mod._spawn([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
+        born_reset = marker.exists()
+    ok &= check("_spawn nyata dilacak; stop_children men-SIGTERM-nya -> rc -15 cepat; registry "
+                "anak kosong lagi",
+                tracked and sent == 1 and res.get("rc") == -15 and time.monotonic() - t0 < 10
+                and live_count() == 0 and not mod._CHILDREN["procs"])
+    ok &= check("sesudah stop: _spawn tak menelurkan anak (rc -15, STOPPED_CODES); children_reset "
+                "memulihkan",
+                rc_after == -15 and rc_after in mod.STOPPED_CODES and not born
+                and rc_reset == 0 and born_reset)
+
+    # (2) KeyboardInterrupt: anak TAK disinyal (Ctrl-C sudah ke process group), tapi tak ada anak
+    # baru.
+    mod.children_reset()
+    th = _threading.Thread(target=lambda: res.__setitem__("kb", mod._spawn(sleeper)))
+    th.start()
+    wait_live(1)
+    n = mod._stop_children_on(KeyboardInterrupt())
+    still = live_count()
+    blocked = mod._spawn([sys.executable, "-c", "pass"])
+    mod.stop_children()
+    th.join(10)
+    ok &= check("KeyboardInterrupt: anak tak di-SIGTERM (masih hidup), _spawn baru diblok",
+                n == 0 and still == 1 and blocked == -15)
+
+    # (3) execute() (Lapis 2/5) dgn _spawn NYATA: JobStopped di thread utama -> anak dihentikan,
+    # JobStopped merambat, tak menunggu 30 s.
+    mod.children_reset()
+    plan = [(v, sleeper, f"/dev/null/{v}") for v in ("8.1", "9.1")]
+    err = io.StringIO()
+    t0 = time.monotonic()
+    stopped = False
+    _sigterm_after(0.8)
+    try:
+        with contextlib.redirect_stderr(err):
+            _with_sigterm(lambda: mod.execute(plan, 2))
+    except FL.JobStopped:
+        stopped = True
+    ok &= check("execute + JobStopped: anak in-flight di-SIGTERM, JobStopped merambat < 15 s",
+                stopped and time.monotonic() - t0 < 15 and live_count() == 0
+                and "menghentikan 2 anak" in err.getvalue())
+
+    # (4) run_e2e: jalur stop & crash memanggil stop_children.
+    calls = []
+    saved = mod.stop_children
+    mod.stop_children = lambda log=None: calls.append("stop") or 0
+    try:
+        def boom():
+            raise RuntimeError("boom")  # runner sendiri meledak (hitungan slot), bukan anaknya
+        for label, exc, usage in (("JobStopped", FL.JobStopped(), None),
+                                  ("crash", None, boom)):
+            calls.clear()
+            with tempfile.TemporaryDirectory() as tmp:
+                rep, m = _e2e_env(tmp)
+                cfg = _cfg(tmp)
+                fake = E2EChild(lambda v, e, s=exc: (None, s) if v == "9.1" and s
+                                else (_child_payload(v, e), 0))
+                try:
+                    rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells",
+                                                    "8.1:chromium,9.1:chromium",
+                                                    more=["--slots", "1"]), fake, usage=usage)
+                except RuntimeError:
+                    rc = "raised"
+                ok &= check(f"run_e2e {label}: stop_children dipanggil sekali",
+                            calls == ["stop"] and rc == (143 if label == "JobStopped" else "raised"))
+    finally:
+        mod.stop_children = saved
+        mod.children_reset()
+
+    # (5) allow_abbrev=False: `--scenarios` sebelum `--` tak lagi menyalakan --scenarios-from-failed.
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        argv = _e2e(rep, m, cfg, "--cells", "9.1:chromium", more=["--scenarios", "x"])
+        e = io.StringIO()
+        code = None
+        try:
+            with contextlib.redirect_stderr(e):
+                mod.main(argv)
+        except SystemExit as se:
+            code = se.code
+        ok &= check("--scenarios sebelum `--`: argparse menolak (exit 2), bukan singkatan "
+                    "--scenarios-from-failed", code == 2 and "--scenarios" in e.getvalue())
+    return ok
+
+
 def main():
     ok = True
     for name, fn in (("test_pure", test_pure),
                      ("test_review_patches", test_review_patches),
                      ("test_require_config", test_require_config),
                      ("test_execute_and_collect", test_execute_and_collect),
+                     ("test_group_a_children", test_group_a_children),
                      ("test_cli_gates", test_cli_gates),
                      ("test_output_is_derived", test_output_is_derived),
                      ("test_cli_happy_and_degrade", test_cli_happy_and_degrade),
