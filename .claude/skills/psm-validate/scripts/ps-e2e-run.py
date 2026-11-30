@@ -106,7 +106,7 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
   {"name": "configure-save",
    "requires": ["bo-activate-country"],
    "steps": [
-     {"action": "goto", "area": "bo", "path": "/index.php?controller=AdminModules"},
+     {"action": "goto", "area": "bo", "path": "/index.php/improve/modules/manage"},
      {"action": "expect_no_fatal"},
      {"action": "expect_no_console_error"},
      {"action": "fill", "selector": "#PSM_FIELD", "value": "42"},
@@ -199,6 +199,9 @@ ASSERT_ACTIONS = tuple(a for a in SUPPORTED_ACTIONS
 # misattribusi. Ia konklusif hanya lewat bo_authed (halaman authed benar-benar tercapai).
 # Sisanya (expect_visible/expect_text/click/fill) butuh sesi & tetap tak konklusif tanpa auth.
 SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal")
+# Tombol "lanjut" interstitial "Invalid token" BO: legacy 1.7/8 `a.btn-continue`, Symfony
+# "I understand the risk(s)" (9.x). Dipakai smoke universal; spec authored boleh menyalinnya.
+BO_TOKEN_INTERSTITIAL_CONTINUE = 'a.btn-continue, :is(a,button):has-text("I understand the risk")'
 CONTAINER_HTTP_PORT = 80          # nginx/apache flashlight mendengarkan di 80
 DEFAULT_HOST_PORT = 8000
 # Default admin flashlight (BO folder `admin-dev`); override lewat flag. Login BO
@@ -412,6 +415,13 @@ def universal_smoke():
     request tanpa-auth ke AdminLogin (200, tanpa fatal), jadi hanya BO yang benar-benar 500/
     fatal yang memblok. Assertion isi ber-auth (expect_visible/expect_text) butuh login berhasil.
     Placeholder {mod} tersedia untuk skenario authored, bukan smoke ini.
+
+    Module manager lewat route Symfony `improve/modules/manage` (ada di 1.7.8/8.1/9.1);
+    `controller=AdminModules` tak ada lagi di 9.1 ("controller AdminModules is missing or
+    invalid", 200 tanpa fatal — smoke lolos tanpa pernah memuat module manager). Tanpa token,
+    BO menampilkan interstitial "Invalid token" (legacy `a.btn-continue`; Symfony "I understand
+    the risk") — controller-nya baru jalan sesudah diklik, jadi smoke mengkliknya lalu menilai
+    fatal di halaman module manager itu sendiri.
     """
     return {
         "name": "psm-universal-smoke",
@@ -420,7 +430,9 @@ def universal_smoke():
             {"action": "goto", "area": "fo", "path": "/"},
             {"action": "expect_no_fatal"},
             {"action": "expect_visible", "selector": "body"},
-            {"action": "goto", "area": "bo", "path": "/index.php?controller=AdminModules"},
+            {"action": "goto", "area": "bo", "path": "/index.php/improve/modules/manage"},
+            {"action": "expect_no_fatal"},
+            {"action": "click_optional", "selector": BO_TOKEN_INTERSTITIAL_CONTINUE},
             {"action": "expect_no_fatal"},
         ],
     }

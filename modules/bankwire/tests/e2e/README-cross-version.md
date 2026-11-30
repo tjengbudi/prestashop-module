@@ -46,6 +46,7 @@ sebagian versi saja — terutama interstitial "Invalid security token" BO legacy
 | **Login form** | legacy | legacy | Symfony |
 | **Module-configure URL** | legacy `index.php?controller=AdminModules&configure=<mod>&token=` | legacy | Symfony `index.php/improve/modules/manage/action/configure/<mod>?_token=` |
 | **Interstitial "Invalid security token"** saat goto configure tanpa token | YA (`a.btn-continue`) | YA (`a.btn-continue`) | TIDAK (langsung render) |
+| **"Invalid token" interstitial** on `goto` AdminModules (Module Manager list) without a token | YES (`a.btn-continue`) | YES (`a.btn-continue`) | YES — Symfony page "Do you want to display this page?", button "I understand the risk" (verified 2026-11-30 from screenshots) |
 | **Kredensial admin flashlight** | `admin@prestashop.com` / `prestashop` | sama | sama |
 | **BO folder** | `admin-dev` | `admin-dev` | `admin-dev` |
 | **Smarty** | 3.1.48 | (4.x) | 4.5.5 |

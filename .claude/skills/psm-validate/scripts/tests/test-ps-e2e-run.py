@@ -476,6 +476,7 @@ def test_cells_and_timing():
                 got == {("psm-universal-smoke", 1, "expect_no_fatal"),
                         ("psm-universal-smoke", 2, "expect_visible"),
                         ("psm-universal-smoke", 4, "expect_no_fatal"),
+                        ("psm-universal-smoke", 6, "expect_no_fatal"),
                         ("cfg", 1, "expect_visible")})
     ok &= check("temuan per engine: firefox bersih, semua temuan chromium ber-browser chromium",
                 ff["findings"] == [] and all(f["browser"] == "chromium" for f in ch["findings"]))
