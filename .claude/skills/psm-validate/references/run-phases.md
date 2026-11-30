@@ -143,7 +143,9 @@ host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host 
 (`ALIVE wait-slots` / `errors` `no-slots` menyebut `psm.job` & host-nya). Ia juga membuang entri
 registry `<tmp>/psm-jobs/<job>/<pid>.json` milik proses yang terbukti mati (`registry_pruned`),
 supaya `--list-jobs` tak melambat oleh sisa proses yang di-kill paksa; entri hidup dan entri
-host/namespace lain tak disentuh.
+host/namespace lain tak disentuh. Folder compose `<tmp>/psm-fl-*` milik run mati ikut dihapus
+(`tmpdirs_pruned`): tiap folder membawa label pemilik di `psm-owner.json` dan divonis dengan
+aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewati.
 
 ## Istilah E2E (tier, CAP-1)
 

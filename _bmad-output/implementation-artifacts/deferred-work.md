@@ -120,3 +120,27 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
   summary: PARTLY RESOLVED 2026-11-30 — the `/tmp/psm-fl-*` entry: most of the 336 leftover dirs came from `test-ps-scenario-run.py` (it stubs `_teardown`), which now redirects TMPDIR like the other suites; the dirs were deleted. Force-killed real compose runs can still leave one dir each (open: name the dir with the owner PID so `--cleanup-orphans` can reclaim it).
   evidence: before the guard one suite run added one dir; after it all eight suites add zero `psm-fl-*` and leave no `psm-unit-*`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-validate-docker-cleanup-own-run.md`
+  summary: RESOLVED 2026-11-30 — the rest of the `/tmp/psm-fl-*` entry: the compose bring-up writes `psm-owner.json` (`owner_labels()`) into its mkdtemp dir before `docker compose up`, and `--cleanup-orphans` (so every `wait-slots`) removes `<tmp>/psm-fl-*` dirs whose labels `cleanup_decision` judges dead (`tmpdirs_pruned`). Dirs without the file, symlinked/corrupt owner files, non-dirs and other uids' dirs are skipped.
+  evidence: Unit test `test_compose_dir_and_sigterm`; live: a real compose run SIGKILLed mid-boot left 2 containers + 1 network + its dir, and one `--cleanup-orphans` removed all of them (owner-dead, tmpdirs_pruned 1) without a new dangling volume.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
+  summary: RESOLVED 2026-11-30 — `--stop-job` orphan window (child still in uv env sync) and the CAP-3 "ps-run-layer raises while children run" entry: `_spawn` now tracks each `uv run` child (Popen under a lock); on JobStopped or crash (`run_e2e` and the Lapis 2/5 `execute`) the runner SIGTERMs every live child (uv forwards it to the interpreter; uv in sync dies before the interpreter starts) and spawns none afterwards; `run_e2e` waits up to 45 s for them before removing its `-o` dir (keeps it if they are still alive). KeyboardInterrupt does not signal (the terminal already sent SIGINT to the process group). `fl._on_sigterm` now sets SIG_IGN before raising JobStopped, so the second SIGTERM (stop-job + runner) cannot cut `_teardown` short.
+  evidence: Verified that uv 0.12 spawns (not execs) the interpreter, forwards SIGTERM, and exits 143 on SIGTERM during sync; unit test `test_group_a_children` uses real child processes.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
+  summary: RESOLVED 2026-11-30 — lockstep filesystem errors: setup OSError (mkdtemp, LOCK_DIR, holders/step dirs) gives every engine `spawn_error` (cells `crash`) instead of crashing the version; a step marker that cannot be written raises `LockstepBroken` (worker exits 1 without a result) instead of deadlocking the barrier; a `.done` that cannot be written while other workers live makes the version process reap them.
+  evidence: Unit test `test_lockstep_fs_errors` (the `.done` case uses real worker processes; without the fix it waits the full 60 s sleeper).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
+  summary: RESOLVED (already, entry was stale) — the silent `--config` fallback: `fl.require_config` makes plan, ps-run-layer (both modes) and ps-aggregate exit 2 when `<reports>/psm-config.json` exists but `--config` is missing.
+  evidence: Commit `11766c1`; call sites ps-plan-layers.py, ps-run-layer.py (2x), ps-aggregate.py; tests in test-ps-plan-layers.py / test-ps-flashlight-run.py.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
+  summary: RESOLVED 2026-11-30 — `ps-run-layer.py` argparse now uses `allow_abbrev=False`; `--scenarios …` typed before `--` is rejected (exit 2) instead of enabling `--scenarios-from-failed`. Docs only use full flag names.
+  evidence: Unit test `test_group_a_children` (5).
+
+- source_spec: none
+  summary: RESOLVED — the "Implement CAP-1" and "Implement CAP-5" entries: CAP-1 merged in `00603de`, CAP-5 merged in `1cd6014`.
+  evidence: git log on main.

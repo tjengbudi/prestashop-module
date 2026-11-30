@@ -1340,22 +1340,32 @@ def holder_unmark(holders_dir, engine):
         pass
 
 
+class LockstepBroken(BaseException):
+    """Penanda step tak bisa ditulis (mis. /tmp penuh): worker keluar 1 tanpa hasil (sel `crash`).
+    BaseException supaya tak ditelan `except Exception` drive_engine (yang akan menjadikannya
+    launch_error palsu). Tanpa ini engine lain menunggu penanda itu di barrier selamanya — dan
+    worker ini sendiri lalu menunggu mereka di barrier berikutnya (deadlock tanpa tenggat)."""
+
+
 def step_mark(step_dir, engine, k):
     """Penanda `<step_dir>/<engine>.<k>`: engine ini selesai step k (apa pun hasilnya).
-    Best-effort: gagal tulis hanya menahan engine lain sampai worker ini keluar (`.done`)."""
+    Return True bila tertulis. Gagal tulis = False; LockstepHook lalu melempar LockstepBroken."""
     try:
         (Path(step_dir) / f"{engine}.{k}").touch()
+        return True
     except OSError:
-        pass
+        return False
 
 
 def step_done(step_dir, engine):
     """Penanda `<engine>.done` (dibuat proses versi saat worker-nya keluar / gagal ditelurkan)
-    = setiap step engine itu selesai, jadi barrier tak pernah menunggu worker yang sudah tiada."""
+    = setiap step engine itu selesai, jadi barrier tak pernah menunggu worker yang sudah tiada.
+    Return True bila tertulis; False = barrier engine lain tak bisa dilepas (pemanggil memanen)."""
     try:
         (Path(step_dir) / f"{engine}.done").touch()
+        return True
     except OSError:
-        pass
+        return False
 
 
 def barrier_pending(step_dir, engines, engine, k):
@@ -1405,7 +1415,8 @@ class LockstepHook(ScenarioSpans):
     Per skenario k: tunggu tiap engine lain selesai step k-1 (`barrier-wait:<engine>`), ambil
     kunci BO (LOCK_EX bila skenario punya `goto` BO, else LOCK_SH; fase `lock-wait:<engine>`
     hanya bila percobaan non-blocking gagal), buat penanda pemegang, start_ns, run, end_ns,
-    hapus penanda, tutup fd, lalu tulis penanda step k. Lepas kunci di `finally`. Skenario yang
+    hapus penanda, tutup fd, lalu tulis penanda step k (gagal tulis = LockstepBroken). Lepas
+    kunci di `finally`. Skenario yang
     melempar tak menulis penanda step (drive batal; `<engine>.done` melepas barrier engine
     lain). Sesudah penanda step terakhir tak ada tunggu. Di tiap poll tunggu: proses versi
     hilang → ParentGone.
@@ -1460,7 +1471,9 @@ class LockstepHook(ScenarioSpans):
         finally:
             holder_unmark(self.holders_dir, self.engine)
             os.close(fd)
-        step_mark(self.step_dir, self.engine, k)
+        if not step_mark(self.step_dir, self.engine, k):
+            raise LockstepBroken(f"penanda step {k} engine {self.engine} gagal ditulis di "
+                                 f"{self.step_dir}")
 
 
 def _write_json_atomic(path, data):
@@ -1518,6 +1531,10 @@ def worker_main(spec_path):
         return 143
     except ParentGone:
         holder_unmark(spec["holders_dir"], engine)
+        return 1
+    except LockstepBroken as e:
+        print(f"worker {engine}: {e} — keluar tanpa hasil (barrier engine lain dilepas lewat "
+              "<engine>.done)", file=sys.stderr)
         return 1
     return 0
 
@@ -1603,19 +1620,30 @@ def run_parallel_workers(full_ver, engines, scenarios, ctx, *, ver_shot_dir=None
     DEVNULL dan stderr diwarisi. Dipanen urut selesai (semua di-poll): tiap yang keluar dapat
     `<engine>.done`, penanda pemegangnya dihapus, hasilnya dibaca, durasi fasenya dicatat ulang
     ke sink versi. Worker yang gagal ditelurkan langsung `.done`, yang lain jalan terus.
-    `finally` (jalur stop termasuk): reap_workers lalu _cleanup_lockstep.
+    Setup (folder kerja/kunci/step) gagal OSError: tak ada worker, tiap engine `spawn_error`.
+    `.done` gagal ditulis selagi worker lain hidup: worker tersisa dipanen (tanpa hasil) supaya
+    barrier tak menunggu selamanya. `finally` (jalur stop termasuk): reap_workers lalu
+    _cleanup_lockstep.
     """
     paths = lockstep_paths(full_ver)
     workdir, procs = None, {}
     out = {e: {"result": None, "rc": None, "spawn_error": None} for e in engines}
     try:
-        workdir = Path(tempfile.mkdtemp(prefix="psm-e2e-workers-"))
-        Path(fl.LOCK_DIR).mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(fl.LOCK_DIR, 0o1777)  # /tmp dibagi lintas user (seperti slots.lock)
-        for d in (paths["holders"], paths["step"]):
-            shutil.rmtree(d, ignore_errors=True)
-            d.mkdir(parents=True, exist_ok=True)
+        try:
+            workdir = Path(tempfile.mkdtemp(prefix="psm-e2e-workers-"))
+            Path(fl.LOCK_DIR).mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                os.chmod(fl.LOCK_DIR, 0o1777)  # /tmp dibagi lintas user (seperti slots.lock)
+            for d in (paths["holders"], paths["step"]):
+                shutil.rmtree(d, ignore_errors=True)
+                d.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            # Folder kerja / kunci / step tak bisa dibuat (mis. /tmp penuh): tak ada worker yang
+            # ditelurkan — tiap engine = gagal ditelurkan (sel `crash`), bukan versi yang crash.
+            why = f"setup lockstep gagal: {str(err)[:160]}"
+            for e in engines:
+                out[e]["spawn_error"] = why
+            return out
         shots = {e: (_mkdir_best_effort(Path(ver_shot_dir) / e) if ver_shot_dir else None)
                  for e in engines}
         base = {"version": full_ver, "engines": list(engines), "scenarios": scenarios,
@@ -1625,6 +1653,7 @@ def run_parallel_workers(full_ver, engines, scenarios, ctx, *, ver_shot_dir=None
                 "slow_after": fl._PROGRESS.get("slow_after"), "lock": str(paths["lock"]),
                 "holders_dir": str(paths["holders"]), "step_dir": str(paths["step"]),
                 "headed": bool(headed)}
+        unreleased = []   # engine yang `.done`-nya gagal ditulis
         for e in engines:
             spec_path = workdir / f"{e}.spec.json"
             spec = dict(base, engine=e, screenshot_dir=shots[e],
@@ -1635,15 +1664,23 @@ def run_parallel_workers(full_ver, engines, scenarios, ctx, *, ver_shot_dir=None
                                             stdout=subprocess.DEVNULL)
             except (OSError, ValueError, TypeError) as err:
                 out[e]["spawn_error"] = f"worker gagal ditelurkan: {str(err)[:180]}"
-                step_done(paths["step"], e)
+                if not step_done(paths["step"], e):
+                    unreleased.append(e)
         live = dict(procs)
         while live:
+            if unreleased:
+                # `<e>.done` tak tertulis: barrier engine lain bisa menunggu e selamanya. Worker
+                # yang tersisa dipanen sekarang (keluar tanpa hasil = sel `crash`, tak konklusif).
+                print(f"lockstep {full_ver}: penanda .done {', '.join(unreleased)} gagal ditulis "
+                      f"— worker {', '.join(live)} dihentikan", file=sys.stderr)
+                reap_workers(list(live.values()))
             for e, proc in list(live.items()):
                 rc = proc.poll()
                 if rc is None:
                     continue
                 del live[e]
-                step_done(paths["step"], e)
+                if not step_done(paths["step"], e) and live:
+                    unreleased.append(e)
                 holder_unmark(paths["holders"], e)
                 out[e]["rc"] = rc
                 res = read_worker_result(workdir / f"{e}.result.json", e)
