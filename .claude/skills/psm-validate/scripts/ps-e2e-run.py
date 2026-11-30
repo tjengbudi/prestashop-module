@@ -160,6 +160,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1114,12 +1115,21 @@ def _bo_login(page, ctx):
     Sukses = sinyal STRUKTURAL ganda, bukan absen substring di HTML terserialisasi
     (halaman 500 / interstitial token juga tanpa field passwd → cek substring lama
     lapor sukses palsu → assertion BO jadi konklusif-memblok atas kegagalan infra):
-    field passwd hilang (locator count 0) DAN URL sudah meninggalkan AdminLogin.
+    field passwd hilang (locator count 0) DAN URL sudah meninggalkan halaman login
+    (`_left_login`: `controller=AdminLogin` 1.7/8, path `…/login` Symfony 9).
     Dicoba 2x — POST+redirect pertama flaky di cold-container 1.7/8 (verified).
+
+    Penantian settle DIBATASI dan tak pernah menggugurkan percobaan: dashboard 9.1 pertama
+    sesudah boot dingin bisa > 90 dtk sebelum event `load` (verified live 9.1.4, chromium yang
+    login duluan) padahal login sudah sukses — cek struktural tetap dijalankan. Percobaan yang
+    membuka AdminLogin tapi dialihkan ke BO ber-auth (sesi sudah login dari percobaan
+    sebelumnya) = sukses, bukan mencari field email yang tak ada.
     """
     for _ in range(2):
         try:
             page.goto(ctx["bo"] + "/index.php?controller=AdminLogin")
+            if _bo_authed(page):
+                return True
             page.fill("input[name=email]", ctx["admin_email"])
             page.fill("input[name=passwd]", ctx["admin_password"])
             page.click("#submit_login")
@@ -1127,22 +1137,38 @@ def _bo_login(page, ctx):
                 # Login 1.7/8 = POST AJAX lalu redirect via JS: di Firefox networkidle bisa
                 # tercapai SEBELUM redirect itu (verified 8.1.6 — sesi sudah login, URL masih
                 # AdminLogin) → negatif palsu. Tunggu (berbatas) URL meninggalkan AdminLogin dulu.
-                page.wait_for_url(lambda u: "controller=AdminLogin" not in u,
+                page.wait_for_url(_left_login,
                                   timeout=SETTLE_TIMEOUT_MS)
             except Exception:  # noqa: BLE001 — login gagal / page tiruan: cek struktural di bawah
                 pass
             try:
                 # BO punya polling XHR — networkidle bisa tak pernah tercapai; batasi,
-                # lalu fallback ke "load".
+                # lalu fallback ke "load" (juga dibatasi: timeout-nya bukan kegagalan login).
                 page.wait_for_load_state("networkidle", timeout=SETTLE_TIMEOUT_MS)
             except Exception:  # noqa: BLE001
-                page.wait_for_load_state("load")
-            if (page.locator("input[name=passwd]").count() == 0
-                    and "controller=AdminLogin" not in (getattr(page, "url", "") or "")):
+                try:
+                    page.wait_for_load_state("load", timeout=SETTLE_TIMEOUT_MS)
+                except Exception:  # noqa: BLE001 — halaman lambat: nilai strukturnya saja
+                    pass
+            if _bo_authed(page):
                 return True
         except Exception:  # noqa: BLE001 — attempt gagal (nav/selector) → coba sekali lagi
             pass
     return False
+
+
+def _left_login(url):
+    """URL sudah meninggalkan halaman login BO: tanpa `controller=AdminLogin` (1.7/8) dan path-nya
+    tak berakhir `/login` (Symfony 9: AdminLogin dialihkan ke `…/index.php/login`)."""
+    u = url or ""
+    path = urllib.parse.urlsplit(u).path.rstrip("/")
+    return "controller=AdminLogin" not in u and not path.endswith("/login")
+
+
+def _bo_authed(page):
+    """Cek struktural sesi BO: field passwd tak ada DAN URL sudah meninggalkan halaman login."""
+    return (page.locator("input[name=passwd]").count() == 0
+            and _left_login(getattr(page, "url", "") or ""))
 
 
 def _drive_page(browser, engine, scenarios, ctx):

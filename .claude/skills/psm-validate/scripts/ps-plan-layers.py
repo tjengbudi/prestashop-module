@@ -793,8 +793,11 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
     recorded = has_recorded_failure(focus_recs)
     warm, scenarios = False, "full"
     if step == "focus" and recorded and not diverges(focus_recs, fingerprint):
+        # Keeper per versi (lookup module+versi+owner): warm-reset/keeper-start sesi ini di SEL
+        # MANA PUN versi sel fokus memblok warm (sisa review CAP-5, diputuskan Budi 2026-11-30).
+        fver = split_cell(focus)[0]
         warm = not any(r.get("session") == session and r.get("reason") in WARM_BLOCK_REASONS
-                       for r in focus_recs)
+                       for c in cells if split_cell(c)[0] == fver for r in hist[c][0])
         latest_full = failed_set_record(focus_recs)
         if latest_full is not None and failed_set(latest_full):
             scenarios = "failed-only"

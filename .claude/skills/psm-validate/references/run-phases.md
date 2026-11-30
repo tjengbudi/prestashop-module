@@ -353,7 +353,7 @@ versi = boot Docker 1×, bukan 3×.
 
 Loop perbaikan sel fokus tak perlu boot dingin tiap iterasi. Bila plan cakupan-run memberi
 `e2e_step` `focus` dan `e2e_warm: true` (aturan milik plan: sel fokus punya kegagalan tercatat,
-dan sesi ini belum punya rekaman `keeper-start`/`warm-reset` untuknya), run E2E interaktif menambah `--warm` (tepat
+dan sesi ini belum punya rekaman `keeper-start`/`warm-reset` di sel mana pun versinya — keeper per versi), run E2E interaktif menambah `--warm` (tepat
 satu sel; tak pernah bersama `--merge-only`). `ps-run-layer.py` mencari keeper milik `--session`
 ini untuk (module, versi) atau menyalakannya (diadmisi seperti boot dingin, biaya 1), menunggunya
 di `keeper-wait`, mengambil lease, mengecek kecocokan (tag, orchestrator, `PS_DOMAIN`, image DB,
@@ -369,7 +369,8 @@ job <job> + warm job <warm-id> (… --stop-job <warm-id>)`) — catat.
   sebelum siap; `errors`/`boot_phases` dari hasil keeper), `warm-reset` (`reset-db`/`reset-files`/
   `reset-opcache` gagal; sub-fase di `errors`, keeper dihentikan), `stopped` (container keeper
   lenyap di tengah iterasi, atau run dihentikan saat `keeper-wait`). Sesudah `keeper-start` atau
-  `warm-reset` plan memberi `e2e_warm: false` untuk sisa sesi itu (iterasi berikutnya dingin).
+  `warm-reset` plan memberi `e2e_warm: false` untuk sisa sesi itu bagi setiap sel fokus di versi
+  yang sama (browser lain termasuk; iterasi berikutnya dingin).
 - **TTL**: keeper membongkar dirinya sesudah `psm_e2e_warm_ttl` menit menganggur (default 60;
   bilangan bulat ≥ 1, lain itu = exit 2 di tiap run E2E non-`--merge-only`).
 - **Menghentikan keeper**: `ps-run-layer.py` sendiri menghentikan keeper sesi ini untuk module itu

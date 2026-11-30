@@ -3465,6 +3465,39 @@ def main():
     ok &= check("_bo_login: networkidle timeout -> fallback 'load' (BO polling XHR), tetap sukses",
                 mod._bo_login(pg_ni, lctx) is True and ("wait", "load") in pg_ni.log)
 
+    # REGRESI live 9.1.4 (chromium login pertama sesudah boot dingin): login sukses, tapi event
+    # `load` dashboard tak datang dalam batas -> dulu exception menggugurkan percobaan, percobaan
+    # 2 (sudah login) mencari field email yang tak ada -> False. Kini load dibatasi & struktur dinilai.
+    pg_slow = FakePage(raise_on={"networkidle", "load"}, loc_count=0, url_after_click=DASH)
+    ok &= check("_bo_login: networkidle DAN load timeout, struktur sukses -> True (1 klik)",
+                mod._bo_login(pg_slow, lctx) is True
+                and sum(1 for e in pg_slow.log if e[0] == "click") == 1)
+
+    class _AlreadyIn(FakePage):  # AdminLogin dialihkan ke BO ber-auth (sesi sudah login)
+        def goto(self, url):
+            r = super().goto(url)
+            self.url = DASH
+            return r
+    pg_in2 = _AlreadyIn(loc_count=0, raise_on={"fill"})
+    ok &= check("_bo_login: AdminLogin dialihkan ke BO ber-auth -> True tanpa fill/klik",
+                mod._bo_login(pg_in2, lctx) is True
+                and not any(e[0] in ("fill", "click") for e in pg_in2.log))
+
+    class _SymfonyLogin(FakePage):  # 9.x: AdminLogin -> /admin/index.php/login (tanpa controller=)
+        def goto(self, url):
+            r = super().goto(url)
+            self.url = "http://bo/admin/index.php/login?_token=abc"
+            return r
+    pg_9err = _SymfonyLogin(html="<h1>500</h1>", loc_count=0)  # tanpa passwd, tak redirect
+    ok &= check("_bo_login: 9.x halaman /login tanpa field passwd (500) -> False (anti false-auth)",
+                mod._bo_login(pg_9err, lctx) is False)
+    ok &= check("_left_login: AdminLogin 1.7/8 & /login 9.x = belum keluar; dashboard = keluar",
+                not mod._left_login("http://bo/index.php?controller=AdminLogin&x=1")
+                and not mod._left_login("http://bo/admin/index.php/login?_token=a")
+                and not mod._left_login("http://bo/admin/index.php/login/")
+                and mod._left_login(DASH)
+                and mod._left_login("http://bo/admin/index.php/configure/advanced/system-information/"))
+
     # retry cold-container: attempt-1 POST tak redirect (URL tetap AdminLogin), attempt-2 sukses
     class _FlakyLogin(FakePage):
         def __init__(self):

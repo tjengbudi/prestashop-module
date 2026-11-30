@@ -630,6 +630,15 @@ def test_tier_derivation():
     d = _derive(_add({}, p_late, f_early))
     ok &= check("butir 3: pass (started_at lebih baru) lalu fail di-append -> fail terbaru -> focus",
                 _is(d, "focus", [CANARY], focus_recorded_failure=True))
+    # Blok warm per VERSI sel fokus: warm-reset/keeper-start sesi ini di sel lain versi itu
+    # memblok; di versi lain tidak (sisa review CAP-5)
+    for why in ("warm-reset", "keeper-start"):
+        d = _derive(_add({}, FAIL(CANARY), INC("9.1:firefox", why)))
+        ok &= check(f"blok warm per versi: {why} sesi ini di 9.1:firefox -> warm false utk "
+                    "fokus 9.1:chromium", _is(d, "focus", [CANARY], warm=False))
+        d = _derive(_add({}, FAIL(CANARY), INC("8.1:chromium", why)))
+        ok &= check(f"blok warm per versi: {why} sesi ini di 8.1:chromium -> warm 9.1 tetap true",
+                    _is(d, "focus", [CANARY], warm=True))
     # warm-reset / keeper-start di --session ini -> warm false; di sesi lain tak berpengaruh
     for why in ("warm-reset", "keeper-start"):
         d = _derive(_add({}, FAIL(CANARY), INC(CANARY, why)))
