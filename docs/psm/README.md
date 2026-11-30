@@ -51,7 +51,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 | `psm_flashlight_tag_map` | Pemetaan versi → tag image flashlight | `1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx` |
 | `psm_flashlight_orchestrator` | Cara flashlight menghidupkan DB+web: `auto`/`compose`/`manual` | `auto` |
 | `psm_flashlight_db_image` | Image server DB (flashlight = web-tier saja, DB terpisah) | `mariadb:lts` |
-| `psm_flashlight_ps_domain` | `PS_DOMAIN` container flashlight; Lapis 4 pakai host-nya, port dipilih dinamis (bebas-bind) | `localhost:8000` |
+| `psm_flashlight_ps_domain` | `PS_DOMAIN` container flashlight; Lapis 4 pakai host-nya; port host = port ini + offset versi (`major*10+minor`: 1.7.8→8017, 8.1→8081, 9.1→8091) supaya boot paralel tak berebut port, lalu port bebas acak bila terpakai | `localhost:8000` |
 | `psm_flashlight_startup_timeout` | Maks detik menunggu container `healthy` | `180` |
 | `psm_e2e_enabled` | Gerbang uji browser E2E psm-validate (Lapis 4): `true`/`false` | `true` |
 | `psm_e2e_browsers` | Engine Playwright untuk uji E2E, dipisah koma | `chromium,firefox` |
