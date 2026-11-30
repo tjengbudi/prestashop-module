@@ -73,8 +73,11 @@ menyelesaikan step lockstep (`ALIVE` menyebut yang belum); keduanya tanpa batas 
 dan tak pernah `SLOW`. Sesudah semua worker selesai, pass konfirmasi sekuensial per engine:
 `rerun-seq:<engine>` (membungkus health, reset, dan drive; END `<sub-fase>-failed` bila reset
 gagal) atau, bila login BO engine itu saja yang gagal, `browser:<engine>` kedua (detail START
-menyebut fallback login BO); keduanya diawali reset `reset-db`, `reset-files`, `reset-opcache`,
-lalu `wait-http`, `warmup-bo` lagi. Di rekaman, fase berulang berakhiran `#2`, `#3`
+menyebut fallback login BO); keduanya diawali reset `reset-db`, `reset-files` (memulihkan
+`modules/<mod>` dari arsip yang dibuat `snapshot-db`), `reset-opcache` (menunggu <= 10 dtk sampai
+worker php-fpm lama lenyap dan tepat satu master hidup; PID master boleh berganti karena
+flashlight memakai `php-fpm -D`), lalu `wait-http`, `warmup-bo` lagi. Health sebelum reset dicoba ulang
+<= 15 dtk bila `starting`/`unhealthy`/tak terbaca. Di rekaman, fase berulang berakhiran `#2`, `#3`
 (`browser:<engine>#2`, `wait-http#2`). Biaya 1 (`--sequential-browsers`): engine berurutan dalam
 proses, `snapshot-db` lalu reset yang sama sebelum tiap engine berikutnya, tanpa
 `lock-wait`/`barrier-wait`/`rerun-seq`.
@@ -240,7 +243,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   plan: `inconclusive`): alasan infra (Sebab infra per versi, di atas), tak pernah lulus.
   `parallel-unconfirmed` = run browser paralel punya temuan yang wajib dikonfirmasi sekuensial,
   tapi `snapshot-db`, health container, atau reset (`reset-db`/`reset-files`/`reset-opcache`/
-  `wait-http`) gagal: `findings` kosong, temuan paralelnya di `parallel_only`, sub-fase gagal di
+  `wait-http` — termasuk 5xx sesudah reset padahal boot pertama < 500, entri `wait-http: HTTP 5xx
+  after reset (first boot < 500)`) gagal: `findings` kosong, temuan paralelnya di `parallel_only`, sub-fase gagal di
   `errors` sel. `sequential-reset` = di fallback sekuensial (biaya 1) snapshot, health, atau
   reset sebelum engine berikutnya gagal: engine yang belum jalan tak di-drive, sub-fase di
   `errors` selnya. `crash` worker = worker engine mode paralel keluar tanpa hasil terbaca (exit

@@ -4570,6 +4570,51 @@ def test_group_a_children():
     return ok
 
 
+def test_group_d_keeper_spawn_sigterm():
+    """Grup D (CAP-5 sisa review): SIGTERM yang datang DI DALAM Popen keeper ditunda sampai handle
+    Popen & `starting` tersimpan, jadi jalur stop menghentikan keeper itu (bukan yatim sampai TTL)."""
+    ok = True
+    print("\n[Grup D: SIGTERM di tengah spawn keeper ditunda]")
+    got = {}
+
+    def inner():
+        with mod.sigterm_deferred():
+            os.kill(os.getpid(), _signal.SIGTERM)
+            time.sleep(0.05)
+            got["inside"] = True
+    raised = False
+    try:
+        _with_sigterm(inner)
+    except FL.JobStopped:
+        raised = True
+    ok &= check("sigterm_deferred: blok selesai dulu, lalu JobStopped dilempar handler lama",
+                got.get("inside") is True and raised)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        class SigKeeper(FakeKeeper):
+            def __call__(self, cmd, stderr):
+                proc = super().__call__(cmd, stderr)
+                os.kill(os.getpid(), _signal.SIGTERM)  # sesudah fork, sebelum handle disimpan
+                time.sleep(0.05)
+                return proc
+        keeper = SigKeeper()
+        stop = StopRec()
+        rc, _err, out = _with_sigterm(lambda: _run_full(_warm_argv(rep, m, cfg), _warm_child(),
+                                                        keeper=keeper, stop=stop,
+                                                        liveness=_live))
+        wid = keeper.wids[0] if keeper.wids else "x"
+        recs = _hist(rep, "9.1", "chromium")
+        ok &= check("SIGTERM di dalam Popen keeper: exit 143, keeper disinyal lewat handle Popen "
+                    "lalu --stop-job, rekaman stopped",
+                    rc == 143 and keeper.procs and keeper.procs[0].terminated
+                    and stop.calls == [wid] and len(recs) == 1
+                    and recs[0].get("reason") == "stopped")
+    return ok
+
+
 def main():
     ok = True
     for name, fn in (("test_pure", test_pure),
@@ -4577,6 +4622,7 @@ def main():
                      ("test_require_config", test_require_config),
                      ("test_execute_and_collect", test_execute_and_collect),
                      ("test_group_a_children", test_group_a_children),
+                     ("test_group_d_keeper_spawn_sigterm", test_group_d_keeper_spawn_sigterm),
                      ("test_cli_gates", test_cli_gates),
                      ("test_output_is_derived", test_output_is_derived),
                      ("test_cli_happy_and_degrade", test_cli_happy_and_degrade),

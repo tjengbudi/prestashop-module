@@ -74,11 +74,11 @@
   evidence: CAP-7 step-04 review — launch failures caused by two browsers starting at once (RAM) are never retried sequentially and `_unconfirmed_versions` reacts only to `parallel-unconfirmed`, so such a cell can stay inconclusive run after run.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Make `reset-files` restore the module directory as it was at snapshot time (e.g. tar it in `snapshot-db`) instead of copying fresh source from `/ps-module-src`.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Make `reset-files` restore the module directory as it was at snapshot time (e.g. tar it in `snapshot-db`) instead of copying fresh source from `/ps-module-src`.
   evidence: CAP-7 step-04 review — files a module's install() writes inside its own directory are lost by the reset while the DB still says installed, so confirmation and sequential-fallback passes can see a state no cold boot produces (bankwire is unaffected).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Make the shared reset routine fail on a post-reset 5xx that the first boot did not have, and retry the single health check briefly, so a reset-broken shop maps to `parallel-unconfirmed`/`sequential-reset` instead of confirmed findings.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Make the shared reset routine fail on a post-reset 5xx that the first boot did not have, and retry the single health check briefly, so a reset-broken shop maps to `parallel-unconfirmed`/`sequential-reset` instead of confirmed findings.
   evidence: CAP-7 step-04 review — the contract keeps 5xx best-effort and health checked once; a reset that breaks the shop would turn into a blocking `fail` blamed on the module, and a transient `unknown` health forces an unneeded sequential next run.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
@@ -98,7 +98,7 @@
   evidence: Party-mode review 2026-11-29 (medium/low item 3) — the orchestrator passes exact flags, so impact is low; disabling abbreviations changes CLI behaviour for every layer, out of the CAP-4 slice.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
-  summary: CAP-5 review leftovers not promoted into the spec — reset-opcache reload not verified (post-reset 5xx family), JobStopped-in-Popen orphan keeper window (TTL-bounded), warm block not cross-browser, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift); full list in `_bmad-output/psm-review-loop/spec-psm-e2e-cap5-warm-container-20261129-180959/medium-low.json`. (The "keeper -9 recorded as keeper-start" item was fixed by step-04 review patch #3.)
+  summary: PARTLY RESOLVED 2026-11-30 (reset-opcache verification and the JobStopped-in-Popen window; see the end) — CAP-5 review leftovers not promoted into the spec — reset-opcache reload not verified (post-reset 5xx family), JobStopped-in-Popen orphan keeper window (TTL-bounded), warm block not cross-browser, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift); full list in `_bmad-output/psm-review-loop/spec-psm-e2e-cap5-warm-container-20261129-180959/medium-low.json`. (The "keeper -9 recorded as keeper-start" item was fixed by step-04 review patch #3.)
   evidence: Party-mode code review (2026-11-29) judged them non-blocking: warm evidence is never gate-grade, each worst case costs a warm iteration or falls back to cold.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
@@ -144,3 +144,15 @@
 - source_spec: none
   summary: RESOLVED — the "Implement CAP-1" and "Implement CAP-5" entries: CAP-1 merged in `00603de`, CAP-5 merged in `1cd6014`.
   evidence: git log on main.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
+  summary: RESOLVED 2026-11-30 (contract amended with Budi's approval) — `reset-files` restores the module directory as it was at snapshot time: CAP-7 `snapshot-db` also tars `modules/<mod>` (`/tmp/psm-e2e-snapshot-module.tar`; fails when the directory is missing) and the CAP-7 `reset-files` extracts it instead of copying `/ps-module-src`; a missing archive fails the phase. The CAP-5 keeper `baseline` (before install) does not archive and the warm `reset-files` does not restore (install follows). cell-contract.md > Parallel-only failures updated.
+  evidence: `test_cap7_shell` runs the real snapshot/reset-files scripts against a fake docroot (install-written file kept, post-snapshot edit reverted, missing archive/dir fail); GNU tar is present in the 1.7.8.11 / 8.1.6-nginx / 9.1.4-nginx images.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
+  summary: RESOLVED 2026-11-30 (contract amended with Budi's approval) — the shared reset routine re-checks health `starting`/`unhealthy`/unknown every 3 s for up to 15 s (`gone`/`nohealth` fail at once), and fails the reset when the post-reset `wait-http` ends on 5xx while the first boot's `wait-http` got below 500 (`wait-http: <status> after reset (first boot < 500)`, so `parallel-unconfirmed` / `sequential-reset`); a 5xx the first boot already had stays module evidence. cell-contract.md > Parallel-only failures updated.
+  evidence: `test_group_d_reset_routine` (retry to healthy, gone once, unhealthy until window, new 5xx -> parallel-unconfirmed with wait-http#2 gagal, old 5xx -> rerun still runs).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
+  summary: PARTLY RESOLVED 2026-11-30 — from the CAP-5 review leftovers: (1) `reset-opcache` now verifies the reload — after USR2 it waits up to 10 s until every worker the php-fpm master had before the signal is gone and exactly one php-fpm master is alive (PID may change — flashlight runs `php-fpm -D`, so USR2 re-exec forks a new master; found by the live run), else the phase fails (warm-reset / parallel-unconfirmed / sequential-reset); cell-contract.md > Warm container > Reset per iteration names the wait. (2) the JobStopped-in-Popen orphan keeper window: `_spawn_keeper` defers SIGTERM (`sigterm_deferred`) from mkdir until the Popen handle and `starting` are stored, so the stop path stops that keeper. Still open: warm block not cross-browser, `starting` write OSError after Popen, cosmetic items (ALIVE idle past TTL, stale warm dirs of other owners, log trimming, Code Map line drift).
+  evidence: `test_cap7_shell` runs the real reset-opcache script over a fake /proc (reload completes / master re-forks under a new PID / workers stay / php-fpm gone); `test_group_d_keeper_spawn_sigterm` fails without the deferral.

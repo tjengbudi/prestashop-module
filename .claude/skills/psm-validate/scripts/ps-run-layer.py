@@ -1257,6 +1257,30 @@ def delete_warm(fl, warm_id):
         pass
 
 
+@contextlib.contextmanager
+def sigterm_deferred():
+    """Tunda SIGTERM selama blok (thread utama): sinyal yang datang dicatat, handler lama
+    dipulihkan di akhir, lalu dipanggil (JobStopped) bila ada yang tertunda. Untuk jendela
+    mkdir -> Popen keeper -> `starting`: JobStopped di tengahnya (sesudah fork, sebelum handle
+    Popen disimpan) membuat keeper yatim sampai TTL karena jalur stop tak tahu PID-nya.
+    Bukan thread utama: tanpa penundaan."""
+    got = []
+    try:
+        prev = signal.signal(signal.SIGTERM, lambda signum, frame: got.append(signum))
+    except (ValueError, OSError):
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+        if got:
+            if callable(prev):
+                prev(signal.SIGTERM, None)
+            elif prev == signal.SIG_DFL:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+
 def _keeper_popen(cmd, stderr):
     """Spawn keeper (diganti test): Popen PID = PID keeper (interpreter langsung, seperti
     WORKER_CMD ps-e2e-run), sesi baru, stdin/stdout DEVNULL, stderr ke `<reports>/<warm-id>.stderr.log`."""
@@ -1919,30 +1943,33 @@ class _SlotRun:
                "--warm-ttl", str(self.warm_ttl), "--warm-owner", self.args.session,
                "-o", str(fl.WARM_DIR / f"{wid}.result.json"), *self.extra]
         created = False
-        try:
-            os.mkdir(d, 0o700)
-            created = True
-            with open(reports / f"{wid}.stderr.log", "ab") as err_fh:
-                self.warm_proc = _keeper_popen(cmd, err_fh)
-        except OSError as e:
-            if created:
-                shutil.rmtree(d, ignore_errors=True)
-            with self.kw_lock:
-                self.kw_window = False
-            self.own_claims.pop(ver, None)
-            self._write_claims()
-            self.log(f"keeper-start: keeper {wid} gagal di-spawn ({e})")
-            self._append(self._warm_record(ver, "keeper-start", [f"keeper spawn failed: {e}"],
-                                           None, claim, claim))
-            return 0
-        starting = {"owner": self.args.session, "module": self.module_real, "version": ver,
-                    "keeper_pid": self.warm_proc.pid}
-        try:
-            fl.write_private_json(d / fl.WARM_STARTING, starting)
-        except OSError as e:
-            self.log(f"peringatan: `starting` keeper {wid} gagal ditulis ({e}) — run lain baru "
-                     "mengenali keeper ini begitu session.json ada")
-        self.warm_info = starting
+        # SIGTERM ditunda dari mkdir sampai warm_proc/warm_info tersimpan: JobStopped sesudahnya
+        # menemukan handle Popen keeper (on_stop -> Keeper stop), bukan keeper yatim sampai TTL.
+        with sigterm_deferred():
+            try:
+                os.mkdir(d, 0o700)
+                created = True
+                with open(reports / f"{wid}.stderr.log", "ab") as err_fh:
+                    self.warm_proc = _keeper_popen(cmd, err_fh)
+            except OSError as e:
+                if created:
+                    shutil.rmtree(d, ignore_errors=True)
+                with self.kw_lock:
+                    self.kw_window = False
+                self.own_claims.pop(ver, None)
+                self._write_claims()
+                self.log(f"keeper-start: keeper {wid} gagal di-spawn ({e})")
+                self._append(self._warm_record(ver, "keeper-start",
+                                               [f"keeper spawn failed: {e}"], None, claim, claim))
+                return 0
+            starting = {"owner": self.args.session, "module": self.module_real, "version": ver,
+                        "keeper_pid": self.warm_proc.pid}
+            try:
+                fl.write_private_json(d / fl.WARM_STARTING, starting)
+            except OSError as e:
+                self.log(f"peringatan: `starting` keeper {wid} gagal ditulis ({e}) — run lain "
+                         "baru mengenali keeper ini begitu session.json ada")
+            self.warm_info = starting
         self._log_job_ids()
         self._submit_warm()
         return 1
