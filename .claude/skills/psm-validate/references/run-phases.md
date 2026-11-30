@@ -206,11 +206,16 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   terbarunya). Per exit
   `ps-run-layer.py --layer e2e`:
   - 0, 1 atau 3 dengan baris output → baca lewat plan berikutnya (juga anak yang dihentikan:
-    selnya tak mendapat rekaman dan mempertahankan rekaman lamanya);
-  - 2 dengan baris output (anak exit 2) → loop E2E berakhir; laporkan stderr-nya;
+    selnya mendapat rekaman `inconclusive` reason `stopped`; anak exit 2 TANPA sentinel
+    input-error di `-o`-nya = kegagalan `uv run` (resolve/cache/izin): selnya `crash`, anak
+    lain tetap jalan);
+  - 2 dengan baris output (anak exit 2 dengan sentinel input-error) → loop E2E berakhir;
+    laporkan stderr-nya;
   - 2 tanpa baris output (error input pra-spawn atau gagal append) → loop **tak** berakhir:
     interaktif perbaiki lalu ulangi; headless `blocked` + stderr seketika, tanpa wrap-up;
-  - 143 (`--stop-job`) → interaktif: loop E2E berakhir kecuali Budi minta ulang; headless:
+  - 143 (`--stop-job`) → sel diadmisi yang anaknya belum di-reap mendapat rekaman `stopped`
+    (ditulis sebelum keluar, tanpa menunggu anak); interaktif: loop E2E berakhir kecuali Budi
+    minta ulang; headless:
     `headless.md`;
   - lainnya (130, atau 1 tanpa baris output, mis. traceback) → interaktif: tampilkan stderr, tanya
     Budi ulang atau akhiri loop E2E; headless `blocked` + stderr, tanpa wrap-up.
@@ -228,8 +233,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   memberi `blocked-infra`.
 - **`not-run`** (rekaman, `conclusive: false`): sel yang tak pernah dimulai karena fail-fast —
   `fail-fast after <ver>:<browser>` (anak lain meng-append `fail`) atau `input-error after <ver>`
-  (anak lain exit 2). Bukan kegagalan dan bukan alasan infra (plan: reason `not-run`); tak
-  pernah lulus, tak pernah gate-grade; plan menurunkannya lagi di langkah berikutnya (anak exit 2
+  (anak lain exit 2 dengan sentinel input-error). Bukan kegagalan dan bukan alasan infra (plan:
+  reason `not-run`); tak pernah lulus, tak pernah gate-grade; plan menurunkannya lagi di langkah berikutnya (anak exit 2
   tetap mengakhiri loop E2E). Fail-fast hanya menghemat waktu untuk sel yang **masih antre**:
   anak yang sudah jalan selesai dan di-append.
 - **`no-slots`** (rekaman `inconclusive`, reason `no-slots`; plan: `inconclusive`): cap slot

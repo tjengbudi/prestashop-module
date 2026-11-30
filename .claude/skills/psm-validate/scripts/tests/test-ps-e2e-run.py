@@ -3013,6 +3013,46 @@ def test_cap5_review_patches():
     return ok
 
 
+def test_input_error_sentinel():
+    """Grup E: exit 2 (return main / SystemExit argparse) menulis sentinel input-error ke -o
+    (Runner > Output) — pembeda dari exit 2 milik `uv run`; tanpa -o / exit lain: tak ada."""
+    ok = True
+    print("\n[Grup E: sentinel input-error]")
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "o.json"
+
+        def entry(args):
+            out.unlink(missing_ok=True)
+            with mock.patch.object(sys, "argv", ["ps-e2e-run.py", *args]), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    return mod._entry(["ps-e2e-run.py", *args])
+                except SystemExit as e:
+                    return ("exit", e.code)
+
+        def sentinel():
+            try:
+                return json.loads(out.read_text(encoding="utf-8")) == {"status": "input-error"}
+            except (OSError, ValueError):
+                return False
+        rc = entry([td, "--versions", "9.1", "-o", str(out), "--run-id", "BAD"])
+        ok &= check("main return 2 (--run-id tak valid) -> sentinel di -o", rc == 2 and sentinel())
+        rc = entry([td, "--versions", "9.1", f"--output={out}", "--flag-tak-ada"])
+        ok &= check("galat argparse (SystemExit 2) -> sentinel di --output=", rc == ("exit", 2)
+                    and sentinel())
+        rc = entry([td, "--versions", "9.1", "--run-id", "BAD"])
+        ok &= check("exit 2 tanpa -o -> tak menulis apa pun", rc == 2 and not out.exists())
+        with mock.patch.object(mod.fl, "run_main_with_progress", lambda fn: 3):
+            rc = entry([td, "-o", str(out)])
+        ok &= check("exit bukan 2 -> -o tak disentuh sentinel", rc == 3 and not out.exists())
+        ok &= check("_output_arg: -o / --output / --output= / tanpa",
+                    mod._output_arg(["m", "-o", "a"]) == "a"
+                    and mod._output_arg(["--output", "b", "m"]) == "b"
+                    and mod._output_arg(["--output=c"]) == "c"
+                    and mod._output_arg(["m", "--versions", "9.1"]) is None)
+    return ok
+
+
 def main():
     ok = True
 
@@ -3801,6 +3841,7 @@ def main():
         (plain / "tests" / "e2e").mkdir(parents=True)
         ok &= check("bukan repo git -> [] (tak bisa tahu; jangan menebak)",
                     mod.deleted_specs(plain) == [])
+    ok &= test_input_error_sentinel()
 
     # --- architecture-1 (analyze 2026-07-17-1024): nama screenshot deterministik + tanpa
     # cleanup = folder datar yang menumpuk PNG run-run lama, termasuk versi yang tak lagi

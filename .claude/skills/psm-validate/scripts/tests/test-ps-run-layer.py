@@ -1000,6 +1000,10 @@ def _child_payload(ver, engines, *, kind="pass", available=None, tag=None):
             "versions": {ver: vres}}
 
 
+# Sentinel input-error yang ditulis ps-e2e-run ke -o sebelum exit 2 (Runner > Output).
+_INPUT_ERR = {"status": "input-error"}
+
+
 class E2EChild:
     """Anak ps-e2e-run palsu. `behave(ver, engines) -> (payload|None|str, rc)`; str = teks mentah.
 
@@ -1403,7 +1407,8 @@ def test_e2e_child_exit2():
     with tempfile.TemporaryDirectory() as tmp:
         rep, m = _e2e_env(tmp)
         cfg = _cfg(tmp)
-        fake = E2EChild(lambda v, e: (None, 2) if v == "1.7.8" else (_child_payload(v, e), 0))
+        fake = E2EChild(lambda v, e: (_INPUT_ERR, 2) if v == "1.7.8"
+                        else (_child_payload(v, e), 0))
         rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells",
                                       "1.7.8:chromium,8.1:chromium,9.1:firefox",
                                       more=["--slots", "1"]), fake)
@@ -1429,7 +1434,8 @@ def test_e2e_child_exit2():
         rep, m = _e2e_env(tmp)
         cfg = _cfg(tmp)
         # 8.1 cepat & exit 2; 9.1 sedang jalan (lambat) tetap selesai & di-append; 1.7.8 antre.
-        fake = E2EChild(lambda v, e: (None, 2) if v == "8.1" else (_child_payload(v, e), 0),
+        fake = E2EChild(lambda v, e: (_INPUT_ERR, 2) if v == "8.1"
+                        else (_child_payload(v, e), 0),
                         delay={"9.1": 0.4})
         rc, _err, out = _run_full(_e2e(rep, m, cfg, "--cells",
                                        "9.1:chromium,8.1:chromium,1.7.8:chromium",
@@ -1451,7 +1457,7 @@ def test_e2e_child_exit2():
             return {"9.1": (_child_payload(v, e, kind="fail"), 3),
                     "8.1": ({"status": "skipped", "reason": "Playwright absen",
                              "versions": {}}, 0),
-                    "1.7.8": (None, 2)}[v]
+                    "1.7.8": (_INPUT_ERR, 2)}[v]
         rc, _err, out = _run_full(_e2e(rep, m, cfg, "--cells",
                                        "9.1:chromium,8.1:chromium,1.7.8:chromium",
                                        more=["--slots", "3"]), E2EChild(behave))
@@ -1510,9 +1516,13 @@ def test_e2e_stopped():
                                            more=["--slots", "1"]), fake)
             ok &= check(f"anak di-SIGTERM ({label}): run lanjut, baris output ada, exit 1",
                         rc == 1 and _line(out)["e2e_status"] == "ran"
-                        and sorted(_line(out)["appended"]) == ["1.7.8:chromium", "8.1:chromium"])
-            ok &= check(f"anak di-SIGTERM ({label}): tak ada crash utk versi itu, saudara di-append",
-                        _hist(rep, "9.1", "chromium") == []
+                        and sorted(_line(out)["appended"])
+                        == ["1.7.8:chromium", "8.1:chromium", "9.1:chromium"])
+            h91 = _hist(rep, "9.1", "chromium")
+            ok &= check(f"anak di-SIGTERM ({label}): sel versi itu = inconclusive stopped (bukan "
+                        "crash), saudara di-append",
+                        [(x["state"], x["reason"], x["conclusive"]) for x in h91]
+                        == [("inconclusive", "stopped", False)]
                         and len(_hist(rep, "1.7.8", "chromium")) == 1
                         and [_ver_of(c) for c in fake.cmds] == ["8.1", "9.1", "1.7.8"])
     for label, stop in (("JobStopped", fl.JobStopped()),):
@@ -1528,8 +1538,9 @@ def test_e2e_stopped():
                         rc == 143 and out.strip() == "")
             ok &= check(f"stop ({label}): rekaman anak yang sudah selesai tetap",
                         len(_hist(rep, "8.1", "chromium")) == 1)
-            ok &= check(f"stop ({label}): tak ada crash utk yang dihentikan / belum mulai",
-                        _hist(rep, "9.1", "chromium") == [] and _hist(rep, "1.7.8", "chromium") == []
+            ok &= check(f"stop ({label}): sel in-flight = stopped; yang belum mulai tanpa rekaman",
+                        [x["reason"] for x in _hist(rep, "9.1", "chromium")] == ["stopped"]
+                        and _hist(rep, "1.7.8", "chromium") == []
                         and [_ver_of(c) for c in fake.cmds] == ["8.1", "9.1"])
             t178 = [_tok(ln) for ln in _log_lines(rep, "1.7.8")]
             ok &= check(f"stop ({label}): versi antre: END wait-slots stopped lalu DONE rc=stopped",
@@ -1858,7 +1869,7 @@ def test_e2e_batch_fail_and_exit2():
         def behave(v, e):
             if v in ("9.1", "8.1"):
                 go.wait(10)
-            return {"9.1": (_child_payload(v, e, kind="fail"), 3), "8.1": (None, 2),
+            return {"9.1": (_child_payload(v, e, kind="fail"), 3), "8.1": (_INPUT_ERR, 2),
                     "1.7.8": (_child_payload(v, e), 0)}[v]
 
         def usage():
@@ -3727,7 +3738,7 @@ def test_e2e_warm_iteration_outcomes():
     for label, behave, exp_reason, exp_rc in (
             ("output rusak", lambda v, e: ("{not json", 1), "crash", 1),
             ("rc None (runner meledak)", lambda v, e: (None, RuntimeError("boom")), "crash", 1),
-            ("rc 143", lambda v, e: (None, 143), None, 1)):
+            ("rc 143", lambda v, e: (None, 143), "stopped", 1)):
         with tempfile.TemporaryDirectory() as tmp:
             rep, m = _e2e_env(tmp)
             cfg = _warm_cfg(tmp)
@@ -3736,7 +3747,7 @@ def test_e2e_warm_iteration_outcomes():
             rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, liveness=_live,
                                        warm_seed=_reuse_seed(m, wid), stop=stop)
             recs = _hist(rep, "9.1", "chromium")
-            ok &= check(f"iteration lost ({label}): aturan crash/no-record lama, keeper dihentikan",
+            ok &= check(f"iteration lost ({label}): crash / stopped, keeper dihentikan",
                         rc == exp_rc and stop.calls == [wid]
                         and [x["reason"] for x in recs] == ([exp_reason] if exp_reason else []))
     with tempfile.TemporaryDirectory() as tmp:
@@ -4002,9 +4013,10 @@ def test_e2e_warm_run_stopping_skips_keeper_stop():
         rc, _err, _out = _with_sigterm(lambda: _run_full(
             _warm_argv(rep, m, cfg), fake, liveness=_live, warm_seed=_reuse_seed(m, wid),
             stop=stop, health=health))
-        ok &= check("mismatch saat run dihentikan: exit 143, tanpa --stop-job, tanpa fallback",
+        ok &= check("mismatch saat run dihentikan: exit 143, tanpa --stop-job, tanpa fallback; "
+                    "sel diadmisi = stopped",
                     rc == 143 and stop.calls == [] and fake.cmds == []
-                    and _hist(rep, "9.1", "chromium") == [])
+                    and [x["reason"] for x in _hist(rep, "9.1", "chromium")] == ["stopped"])
         ok &= check("mismatch saat run dihentikan: log versi DONE rc=stopped",
                     [_tok(ln) for ln in _log_lines(rep, "9.1")][-1] == ("DONE", "rc=stopped"))
     # warm-reset saat run dihentikan
@@ -4023,8 +4035,10 @@ def test_e2e_warm_run_stopping_skips_keeper_stop():
         rc, _err, _out = _with_sigterm(lambda: _run_full(
             _warm_argv(rep, m, cfg), fake, liveness=_live, warm_seed=_reuse_seed(m, wid),
             stop=stop))
-        ok &= check("warm-reset saat run dihentikan: exit 143, keeper tak dihentikan",
-                    rc == 143 and stop.calls == [])
+        ok &= check("warm-reset saat run dihentikan: exit 143, keeper tak dihentikan; hasil anak "
+                    "yang sudah keluar tetap dicatat (warm-reset), bukan stopped",
+                    rc == 143 and stop.calls == []
+                    and [x["reason"] for x in _hist(rep, "9.1", "chromium")] == ["warm-reset"])
     # rc 143 iterasi + stop run (sinyal satu loop): tunggu Event, lewati keeper stop
     with tempfile.TemporaryDirectory() as tmp:
         rep, m = _e2e_env(tmp)
@@ -4039,8 +4053,10 @@ def test_e2e_warm_run_stopping_skips_keeper_stop():
         rc, _err, _out = _with_sigterm(lambda: _run_full(
             _warm_argv(rep, m, cfg), E2EChild(behave), liveness=_live,
             warm_seed=_reuse_seed(m, wid), stop=stop))
-        ok &= check("iterasi rc 143 + run dihentikan: exit 143, keeper tak dihentikan",
-                    rc == 143 and stop.calls == [])
+        ok &= check("iterasi rc 143 + run dihentikan: exit 143, keeper tak dihentikan, sel = "
+                    "satu rekaman stopped",
+                    rc == 143 and stop.calls == []
+                    and [x["reason"] for x in _hist(rep, "9.1", "chromium")] == ["stopped"])
     return ok
 
 
@@ -4420,7 +4436,7 @@ def test_e2e_warm_review_patches():
     ns = _types.SimpleNamespace(
         warm=True, kw_lock=_threading.Lock(), stop_event=_threading.Event(), kw_window=False,
         kw_closed=True, warm_id=wid, warm_future=fut, running={fut: "9.1"}, warm_ver="9.1",
-        claim_of={"9.1": "c1a1m0000001"}, log=lambda msg: None,
+        claim_of={"9.1": "c1a1m0000001"}, log=lambda msg: None, settled=set(),
         _warm_record=lambda ver, reason, errors, bp, boot_id, run_id: {
             "version": ver, "reason": reason, "errors": errors, "boot_id": boot_id,
             "run_id": run_id},
@@ -4444,7 +4460,7 @@ def test_e2e_warm_review_patches():
     fired = []
     ns3 = _types.SimpleNamespace(
         warm_future=fut3, warm_flag=_threading.Event(), warm_id=wid, warm_spawned=True,
-        args=_types.SimpleNamespace(reports_dir="/r"), exit2=False, keep=False,
+        args=_types.SimpleNamespace(reports_dir="/r"), exit2=False, keep=False, settled=set(),
         log=lambda msg: None, _release_claim=lambda ver: None, _fire=fired.append)
     mod._SlotRun._on_warm_reaped(ns3, "9.1", fut3)
     ok &= check("keeper exit 2: exit2 & keep diset, pemicu input-error",
@@ -4615,6 +4631,106 @@ def test_group_d_keeper_spawn_sigterm():
     return ok
 
 
+def test_group_e_stopped_records():
+    """Grup E: rekaman `stopped` (Evidence record > Storage) untuk sel diadmisi yang anaknya masih
+    jalan saat run ini dihentikan; reap = bagian kritis (SIGTERM tak memotong append)."""
+    ok = True
+    print("\n[Grup E: rekaman stopped saat run dihentikan]")
+    # (1) SIGTERM sungguhan di thread utama selagi anak 9.1 masih jalan (future belum selesai).
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+
+        def hook(ver):
+            if ver == "9.1":
+                _sigterm_after(0.1)
+                time.sleep(0.6)
+        fake = E2EChild(hook=hook)
+        rc, _err, out = _with_sigterm(lambda: _run_full(
+            _e2e(rep, m, cfg, "--cells", "8.1:chromium,9.1:chromium"), fake))
+        time.sleep(0.8)  # anak palsu 9.1 selesai SESUDAH stop: tak boleh menambah rekaman
+        h81, h91 = _hist(rep, "8.1", "chromium"), _hist(rep, "9.1", "chromium")
+        cmd91 = next((c for c in fake.cmds if _ver_of(c) == "9.1"), [])
+        claim = cmd91[cmd91.index("--run-id") + 1] if "--run-id" in cmd91 else None
+        ok &= check("run dihentikan, anak 9.1 in-flight: exit 143, 8.1 pass tetap, 9.1 tepat satu "
+                    "rekaman inconclusive stopped ber-run_id klaimnya",
+                    rc == 143 and out.strip() == "" and [x["state"] for x in h81] == ["pass"]
+                    and [(x["state"], x["reason"], x["conclusive"]) for x in h91]
+                    == [("inconclusive", "stopped", False)]
+                    and claim is not None and h91[0]["run_id"] == claim
+                    and isinstance(h91[0]["wall_clock"], (int, float)))
+    # (2) SIGTERM di tengah append rekaman anak yang di-reap: kedua engine tetap tercatat utuh,
+    # tanpa rekaman stopped susulan.
+    pl = mod.plan_layers()
+    orig = pl.append_record
+    calls = []
+
+    def append_sig(path, rec):
+        calls.append(rec["browser"])
+        if len(calls) == 1:
+            os.kill(os.getpid(), _signal.SIGTERM)
+            time.sleep(0.05)
+        return orig(path, rec)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        pl.append_record = append_sig
+        try:
+            rc, _err, _out = _with_sigterm(lambda: _run_full(
+                _e2e(rep, m, cfg, "--versions", "9.1"), E2EChild()))
+        finally:
+            pl.append_record = orig
+        hc, hf = _hist(rep, "9.1", "chromium"), _hist(rep, "9.1", "firefox")
+        ok &= check("SIGTERM di tengah append: exit 143, chromium & firefox masing-masing satu "
+                    "rekaman pass (reap tak terpotong, tanpa stopped dobel)",
+                    rc == 143 and [x["state"] for x in hc] == ["pass"]
+                    and [x["state"] for x in hf] == ["pass"])
+    return ok
+
+
+def test_group_e_uv_exit2():
+    """Grup E: exit 2 TANPA sentinel input-error = kegagalan `uv run` (infra): sel diadmisi
+    `crash`, anak berikutnya tetap jalan, tanpa not-run; keeper warm tak dihentikan."""
+    ok = True
+    print("\n[Grup E: exit 2 uv tanpa sentinel]")
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp)
+        fake = E2EChild(lambda v, e: (None, 2) if v == "1.7.8" else (_child_payload(v, e), 0))
+        rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells",
+                                      "1.7.8:chromium,8.1:chromium,9.1:firefox",
+                                      more=["--slots", "1"]), fake)
+        h178 = _hist(rep, "1.7.8", "chromium")
+        ok &= check("exit 2 tanpa sentinel: semua anak tetap dimulai, sel 1.7.8 = inconclusive "
+                    "crash, saudara pass, exit 1 (bukan 2), baris output ran",
+                    [_ver_of(c) for c in fake.cmds] == ["1.7.8", "8.1", "9.1"]
+                    and [(x["state"], x["reason"]) for x in h178] == [("inconclusive", "crash")]
+                    and [x["state"] for x in _hist(rep, "8.1", "chromium")] == ["pass"]
+                    and [x["state"] for x in _hist(rep, "9.1", "firefox")] == ["pass"]
+                    and rc == 1 and _line(out)["e2e_status"] == "ran"
+                    and "TANPA sentinel input-error" in err)
+        # Teks -o rusak / status lain tetap bukan sentinel.
+        fake = E2EChild(lambda v, e: ({"status": "ran"}, 2) if v == "1.7.8"
+                        else (_child_payload(v, e), 0))
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "1.7.8:chromium,8.1:chromium",
+                                        more=["--slots", "1"]), fake)
+        ok &= check("exit 2 dgn -o berstatus lain: bukan sentinel -> crash, run lanjut",
+                    rc == 1 and [_ver_of(c) for c in fake.cmds] == ["1.7.8", "8.1"]
+                    and _hist(rep, "1.7.8", "chromium")[-1]["reason"] == "crash")
+    # Iterasi warm exit 2 tanpa sentinel: crash, keeper TAK dihentikan (container tak disentuh).
+    wid = "mymod-e2e-warm-1200-aaaa"
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+        stop = StopRec()
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), E2EChild(lambda v, e: (None, 2)),
+                                   liveness=_live, warm_seed=_reuse_seed(m, wid), stop=stop)
+        recs = _hist(rep, "9.1", "chromium")
+        ok &= check("iterasi warm exit 2 tanpa sentinel: crash, keeper tak dihentikan, exit 1",
+                    rc == 1 and stop.calls == [] and [x["reason"] for x in recs] == ["crash"])
+    return ok
+
+
 def main():
     ok = True
     for name, fn in (("test_pure", test_pure),
@@ -4623,6 +4739,8 @@ def main():
                      ("test_execute_and_collect", test_execute_and_collect),
                      ("test_group_a_children", test_group_a_children),
                      ("test_group_d_keeper_spawn_sigterm", test_group_d_keeper_spawn_sigterm),
+                     ("test_group_e_stopped_records", test_group_e_stopped_records),
+                     ("test_group_e_uv_exit2", test_group_e_uv_exit2),
                      ("test_cli_gates", test_cli_gates),
                      ("test_output_is_derived", test_output_is_derived),
                      ("test_cli_happy_and_degrade", test_cli_happy_and_degrade),
