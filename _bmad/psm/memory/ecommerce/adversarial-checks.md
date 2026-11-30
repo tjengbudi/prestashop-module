@@ -38,3 +38,11 @@ Extra domain checks earned while seeding project `whatsappchat`; they add to the
 - **Cross-shop data (cart):** amounts persisted without `id_currency`, or `Configuration::get` read without `id_shop`, leak across shops; render prices only through the context currency.
 - **Cross-version (xver):** a hook registered but never dispatched on modern pages of a target — verify dispatch on BOTH the legacy and the Symfony layout, and never treat markup ids (`table#order_grid_table`, theme classes) as a core contract. A BO probe without a valid token returns an "Invalid token" interstitial at HTTP 200: false negative, not a defect.
 - **Performance (perf):** cheap eligibility checks must run before any query inside `displayHeader` / `displayFooter` / `displayBackOfficeHeader`; per-block context re-resolution and per-row queries in BO grids are the usual N+1; per-request external fetches need a cache; `Mail::send` loops inside a hook need batching/queue.
+
+## UI standards 2026-11-30 `[core]`
+
+Checks for Budi's default interface standard → [[ui-standards]] (HTML5, follow the active theme in FO, PrestaShop admin UI in BO; a module decision in `psm:keputusan` or an explicit request overrides it). Same id prefixes and `file:line` rule as above; a UI finding is a `warning` unless it breaks the page or a flow on a target version/theme, then `error`.
+- **Markup (cart):** actions built as `a href="#"`/clickable `div` instead of `button`; inputs without a tied `label`; wrong `input type`; `<html>/<head>/<body>` or `<!DOCTYPE>` inside a hook template; inline `style=""` or `on*=""`; presentational tags (`center`, `font`, `align`).
+- **Theme (xver):** hard-coded theme name/path; Bootstrap 4-only classes in a template that must render on Hummingbird (9.1 default), or Bootstrap 5-only on Classic; module CSS that re-styles theme components or hard-codes colors/fonts instead of inheriting them; template not overridable from `themes/<theme>/modules/<module>/`.
+- **Back office (xver):** hand-written admin HTML/CSS where `HelperForm`/`HelperList` or Symfony forms/grid exist on the target; admin URLs built by hand instead of `getAdminLink` with a token.
+- **Front controllers (cart):** a page that renders outside the theme layout (standalone HTML) instead of through the theme's `page` template.

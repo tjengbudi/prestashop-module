@@ -32,7 +32,7 @@ Seed konteks module selagi keputusannya masih segar: `uv run <skills-dir>/psm-mo
 
 ## Tawarkan fungsi e-commerce
 
-Kerangka sengaja telanjang. Tawarkan fungsi e-commerce yang relevan dengan maksud module Budi (mis. untuk module promosi: banner terjadwal, segmentasi; untuk katalog: filter, badge stok) dan, bila disetujui, implementasikan dengan pola version-safe. Gunakan `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` sebagai rujukan teknis lintas versi (hook, controller, template, persistence, service). Bila `{project-root}/_bmad/psm/memory/ecommerce/function-catalog.md` ada, baca untuk katalog fungsi yang lebih kaya; bila belum, andalkan pengetahuan e-commerce umum. Ini judgment — tawarkan, jangan paksakan; Budi yang memilih.
+Kerangka sengaja telanjang. Tawarkan fungsi e-commerce yang relevan dengan maksud module Budi (mis. untuk module promosi: banner terjadwal, segmentasi; untuk katalog: filter, badge stok) dan, bila disetujui, implementasikan dengan pola version-safe. Gunakan `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` sebagai rujukan teknis lintas versi (hook, controller, template, persistence, service). Bila `{project-root}/_bmad/psm/memory/ecommerce/function-catalog.md` ada, baca untuk katalog fungsi yang lebih kaya; bila belum, andalkan pengetahuan e-commerce umum. Fungsi yang membawa tampilan FO atau BO mengikuti `{project-root}/_bmad/psm/memory/tech/ui-standards.md` bila ada (HTML5 semantik, theme aktif / UI admin PrestaShop) sampai Budi meminta lain. Ini judgment — tawarkan, jangan paksakan; Budi yang memilih.
 
 ## Verifikasi (gerbang wajib)
 
