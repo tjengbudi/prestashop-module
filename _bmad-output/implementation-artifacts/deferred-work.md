@@ -54,7 +54,7 @@
   evidence: Deferred from CAP-1 on Budi's request (2026-11-27) while slimming the spec; review rounds showed it needs its own SIGTERM handler with critical sections (reap vs stop races). Readers (plan blocked-infra, aggregate reached) already handle `stopped` records; until then a stopped job's cells keep their earlier records, never a pass.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap1-tiered-gate.md`
-  summary: Produce the SPEC success-signal bankwire timing report (before/after tiered gate), with commit `c460e10` as the "before" baseline.
+  summary: RESOLVED 2026-11-30 (see the resolution entry at the end) — Produce the SPEC success-signal bankwire timing report (before/after tiered gate), with commit `c460e10` as the "before" baseline.
   evidence: CAP-1 keeps the timing report out of scope (Never list); review-loop round 5 noted it had no deferred-work entry or baseline.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap1-tiered-gate.md`
@@ -164,3 +164,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap2-cap6-cell-evidence.md`
   summary: RESOLVED 2026-11-30 (contract amended with Budi's approval: sentinel in -o) — before exiting 2, argparse errors included, ps-e2e-run writes `{"status": "input-error"}` to its `-o`; ps-run-layer treats a child exit 2 as an input error only with that sentinel. An exit 2 without it is a `uv run` failure (resolve, cache, permission): the admitted cells get `crash` (output dir kept), queued children still start, no `not-run`, and a warm keeper is not stopped. cell-contract.md > Storage, exit codes and Output name the sentinel; run-phases.md and the ps-run-layer docstring follow.
   evidence: `test_group_e_uv_exit2` (runner), `test_input_error_sentinel` (child: return 2, argparse SystemExit 2, no -o, other exit); a real `uv run` check gave rc 2 + sentinel for a bad `--run-id` and an unknown flag, and rc 2 with no -o file for a uv option error.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap1-tiered-gate.md`
+  summary: RESOLVED 2026-11-30 — the bankwire timing report is written to `<psm_reports_dir>/bankwire-e2e-timing.md` (raw data, copied progress logs and the driver/report scripts in `bankwire-e2e-timing/`; the reports dir is gitignored). "Before" ran on `8beb808`, the commit preceding the first tiered-gate script change (merge `5564d84`); the `c460e10` named in the old entry already rejects `--per-version` for layer e2e, so SPEC's before commands cannot run there. Structural criteria hold: the measured warm fix-loop iteration has no `pull`/`bring-up`/`wait-healthy` and only the canary cell; on the clean module 9.1 boots twice, 1.7.8 and 8.1 once; plan ends `done`. Numbers (one run per side): fix-loop iteration 337.6 s -> 212.7 s (-37%); release gate 812.6 s -> 721.1 s, but the before figure is inflated by a 1.7.8 firefox outlier (481 s, 11 inconclusive steps waiting out timeouts) — without it before is ~420 s and the after release gate is ~70% slower, because the cold canary run (286 s) precedes the tier-1 run (435 s) serially and 9.1 boots twice.
+  evidence: report sections Ringkasan, Kriteria struktural, Catatan bacaan; per-boot and per-cell phase seconds from START/END (before) and `boot_phases`/`keeper_boot`/`phase_durations` (after).
+
+- source_spec: `_bmad-output/specs/spec-psm-e2e-tiered-gate/SPEC.md`
+  summary: Set the numeric wall-clock target from the timing report (SPEC > Success signal) and decide whether the release gate's serial cold canary run + second canary-version boot is acceptable (after ~720 s vs before ~420 s without the outlier); a clean re-measure of the before release gate would firm up the comparison.
+  evidence: `bankwire-e2e-timing.md` > Catatan bacaan; SPEC leaves the target open until the report exists.
