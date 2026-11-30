@@ -4660,6 +4660,48 @@ def test_group_d_keeper_spawn_sigterm():
     return ok
 
 
+def test_cap5_starting_write_oserror():
+    """Sisa review CAP-5 (edge-case-11): `starting` gagal ditulis SESUDAH Popen (OSError) -> satu
+    baris peringatan, keeper tetap dilacak lewat handle Popen (iterasi jalan setelah session.json),
+    tak ada rekaman keeper-start, tak ada keeper yatim."""
+    ok = True
+    print("\n[CAP-5: `starting` gagal ditulis sesudah Popen]")
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _warm_cfg(tmp)
+
+        class NoStartingKeeper(FakeKeeper):
+            def _run(self, proc, wid, cmd):
+                time.sleep(self.delay)
+                self.starting_seen.append(os.path.lexists(FL.WARM_DIR / wid / "starting"))
+                self.act(proc, wid, cmd)
+        keeper = NoStartingKeeper(_act_session(m), delay=0.15)
+        fake = _warm_child()
+        orig = FL.write_private_json
+
+        def flaky(path, data, *a, **k):
+            if Path(path).name == "starting":
+                raise OSError(28, "No space left on device")
+            return orig(path, data, *a, **k)
+        FL.write_private_json = flaky
+        try:
+            rc, err, _out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper,
+                                      stop=StopRec(), liveness=_live)
+        finally:
+            FL.write_private_json = orig
+        recs = _hist(rep, "9.1", "chromium")
+        ok &= check("starting OSError: exit 0, satu keeper, satu iterasi warm, tanpa anak dingin",
+                    rc == 0 and len(keeper.cmds) == 1 and len(_iter_cmds(fake)) == 1
+                    and _cold_cmds(fake) == [])
+        ok &= check("starting OSError: `starting` memang tak ada, peringatan di stderr",
+                    keeper.starting_seen == [False] and "gagal ditulis" in err
+                    and "No space left" in err)
+        ok &= check("starting OSError: rekaman iterasi warm biasa (bukan keeper-start)",
+                    len(recs) == 1 and recs[0].get("boot") == "warm"
+                    and recs[0].get("reason") != "keeper-start")
+    return ok
+
+
 def test_group_e_stopped_records():
     """Grup E: rekaman `stopped` (Evidence record > Storage) untuk sel diadmisi yang anaknya masih
     jalan saat run ini dihentikan; reap = bagian kritis (SIGTERM tak memotong append)."""
@@ -4768,6 +4810,7 @@ def main():
                      ("test_execute_and_collect", test_execute_and_collect),
                      ("test_group_a_children", test_group_a_children),
                      ("test_group_d_keeper_spawn_sigterm", test_group_d_keeper_spawn_sigterm),
+                     ("test_cap5_starting_write_oserror", test_cap5_starting_write_oserror),
                      ("test_group_e_stopped_records", test_group_e_stopped_records),
                      ("test_group_e_uv_exit2", test_group_e_uv_exit2),
                      ("test_cli_gates", test_cli_gates),

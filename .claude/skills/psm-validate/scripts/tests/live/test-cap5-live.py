@@ -27,7 +27,7 @@ plus file probe `psm_live_probe.php` (konstanta PSM_LIVE_PROBE = A). Per versi t
   4. iterasi warm N+1 di keeper yang sama: ketiga artefak absen, `modules/bankwire/README.md`
      absen, probe = B; log kemajuan versi N+1 tanpa baris `bring-up` / `wait-healthy`.
 `psm_e2e_warm_ttl: "15"` lewat `--config` = jaring pengaman. Registry job, kunci slot dan direktori
-warm (`<tmp>/psm-jobs`, `psm-locks`, `psm-warm`) diarahkan ke folder temp PRIVAT lewat `TMPDIR`
+warm (`<tmp>/psm-jobs`, `psm-locks`, `psm-warm-<euid>`) diarahkan ke folder temp PRIVAT lewat `TMPDIR`
 (ditiru semua subproses): `--list-jobs` memanggil docker per job terdaftar, jadi registry
 bersama berisi ratusan entri mati membuatnya berjalan puluhan menit — lebih lama dari TTL.
 Container tetap di daemon bersama (label `psm.job` global; slot dihitung dari label). Karena
@@ -327,8 +327,9 @@ def main():
     priv = work / "tmp"
     priv.mkdir(mode=0o700)
     os.environ["TMPDIR"] = str(priv)   # subproses: tempfile.gettempdir() = priv
+    # Sama dgn yang dihitung subproses dari TMPDIR (ps-flashlight-run: psm-warm-<euid>).
     fl.JOB_REGISTRY, fl.LOCK_DIR, fl.WARM_DIR = (priv / "psm-jobs", priv / "psm-locks",
-                                                 priv / "psm-warm")
+                                                 priv / f"psm-warm-{os.geteuid()}")
     say(f"folder kerja: {work} | versi: {','.join(versions)} | TMPDIR privat: {priv}")
     t_all = time.monotonic()
     try:
