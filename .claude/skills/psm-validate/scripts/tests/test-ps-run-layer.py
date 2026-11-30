@@ -4814,6 +4814,127 @@ def test_cap5_warm_garbage():
     return ok
 
 
+def test_group_b_slots():
+    """Grup B (CAP-3 sisa): B1 cleanup diulang selagi antre, B2 klaim runner mati yang anaknya
+    hidup, B3 FIFO antar-run (cadangan utk penunggu lebih lama), B4 wall_clock not-run 0, B5
+    hitungan docker di luar slots.lock."""
+    import subprocess as sp
+    ok = True
+    print("\n[Grup B: slot & admisi]")
+    job = "other-e2e-0900-beef"
+    sleeper = sp.Popen(["sleep", "60"])
+    dead = sp.Popen(["true"])
+    dead.wait()
+    try:
+        def run(seed, slots="1", timeout="0", usage=None, cleanup=None):
+            with tempfile.TemporaryDirectory() as tmp:
+                rep, m = _e2e_env(tmp)
+                cfg = _cfg(tmp)
+                fake = E2EChild()
+                rc, err, _out = _run_full(
+                    _e2e(rep, m, cfg, "--cells", "9.1:chromium", more=["--slots", slots],
+                         extra=["--startup-timeout", timeout]), fake,
+                    usage=usage or _usage(0), seed=seed, cleanup=cleanup)
+                return rc, err, fake, (_hist(rep, "9.1", "chromium") or [{}])[0]
+
+        # B2: runner mati + anak hidup (Job ID sama) -> klaimnya tetap dihitung
+        def seed_b2(reg):
+            _seed_entry(reg, job, dead.pid, [{"run": "aaaaaaaaaaaa", "cost": 1}])
+            _seed_entry(reg, job, sleeper.pid, [])
+        rc, err, fake, r = run(seed_b2)
+        ok &= check("B2: klaim runner mati yang anaknya (Job ID sama) hidup tetap dihitung -> "
+                    "no-slots",
+                    fake.cmds == [] and r.get("reason") == "no-slots"
+                    and f"claim:{job}/aaaaaaaaaaaa=1" in (r.get("errors") or []))
+        rc, err, fake, r = run(lambda reg: _seed_entry(reg, job, dead.pid,
+                                                        [{"run": "aaaaaaaaaaaa", "cost": 1}]))
+        ok &= check("B2: runner mati tanpa entri hidup lain di Job ID-nya -> klaim tak dihitung",
+                    rc == 0 and _spawned(fake) == ["9.1"])
+
+        # B3: penunggu lebih lama (hidup) mendapat 1 slot cadangan; yang lebih muda tidak
+        rc, err, fake, r = run(lambda reg: _seed_entry(reg, job, sleeper.pid, [],
+                                                        slot_wait_since=1.0))
+        ok &= check("B3: run hidup lain menunggu lebih lama -> 1 slot dicadangkan -> no-slots, "
+                    "token reserve",
+                    fake.cmds == [] and r.get("reason") == "no-slots"
+                    and f"reserve:{job}=1" in (r.get("errors") or []))
+        rc, err, fake, r = run(lambda reg: _seed_entry(reg, job, sleeper.pid, [],
+                                                        slot_wait_since=time.time() + 3600))
+        ok &= check("B3: penunggu yang lebih MUDA tak dicadangkan -> diadmisi",
+                    rc == 0 and _spawned(fake) == ["9.1"])
+        rc, err, fake, r = run(lambda reg: _seed_entry(reg, job, dead.pid, [],
+                                                        slot_wait_since=1.0))
+        ok &= check("B3: penunggu lebih lama yang MATI diabaikan -> diadmisi",
+                    rc == 0 and _spawned(fake) == ["9.1"])
+        rc, err, fake, r = run(lambda reg: _seed_entry(reg, job, sleeper.pid, [],
+                                                        slot_wait_since=1.0), slots="2")
+        ok &= check("B3: cap 2, satu cadangan -> sisa 1 slot, tetap diadmisi",
+                    rc == 0 and _spawned(fake) == ["9.1"])
+        # run ini mempublikasikan slot_wait_since selama menunggu; B5: hitungan di luar lock
+        seen = {}
+
+        def usage_probe():
+            FL.LOCK_DIR.mkdir(parents=True, exist_ok=True)
+            fd = os.open(FL.LOCK_DIR / "slots.lock", os.O_RDWR | os.O_CREAT, 0o666)
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                seen.setdefault("free", []).append(True)
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
+            except BlockingIOError:
+                seen.setdefault("free", []).append(False)
+            finally:
+                os.close(fd)
+            for e in FL._registry_entries().get(FL._JOB.get("id"), []):
+                if e.get("pid") == FL.OWNER_PID:
+                    seen.setdefault("since", []).append(e.get("slot_wait_since"))
+            return 1, [{"job": "x", "host": "h", "run": "zzzzzzzzzzzz", "cost": 1}], None
+        rc, err, fake, r = run(None, usage=usage_probe)
+        ok &= check("B5: docker count dijalankan saat slots.lock TAK dipegang",
+                    seen.get("free") and all(seen["free"]))
+        ok &= check("B3: selama menunggu, entri registry run ini memuat slot_wait_since (epoch)",
+                    seen.get("since") and all(isinstance(x, float) for x in seen["since"]))
+
+        # B1: cleanup diulang selagi masih antre (cap penuh), paling sering tiap CLEANUP_REPEAT
+        calls = []
+
+        def cleanup():
+            calls.append(time.monotonic())
+            return {"status": "ok", "removed": [], "skipped": [], "errors": []}
+        saved = mod.CLEANUP_REPEAT
+        mod.CLEANUP_REPEAT = 0.2
+        try:
+            run(None, timeout="1", cleanup=cleanup,
+                usage=_usage(1, [{"job": "x", "host": "h", "run": "zzzzzzzzzzzz", "cost": 1}]))
+        finally:
+            mod.CLEANUP_REPEAT = saved
+        gaps = [b - a for a, b in zip(calls, calls[1:])]
+        ok &= check("B1: cleanup-orphans diulang selagi versi antre, berjarak >= CLEANUP_REPEAT",
+                    len(calls) >= 3 and all(g >= 0.2 for g in gaps))
+        calls.clear()
+        run(None, cleanup=cleanup)
+        ok &= check("B1: tanpa antrean tertahan cleanup hanya sekali", len(calls) == 1)
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+    # B4: rekaman not-run -> wall_clock 0 (timestamp tetap)
+    ctx = {"run_id": "r", "tags": {"9.1": "t"}, "session": SESSION, "fingerprint": "fp",
+           "job_id": "j", "tier": 1}
+    cell = {"state": "not-run", "conclusive": False, "reason": "fail-fast after 9.1:chromium",
+            "started_at": "2026-11-30T10:00:00.000000+00:00",
+            "finished_at": "2026-11-30T10:05:00.000000+00:00"}
+    rec = mod.build_record(PL, "9.1", "firefox", vres={"run_id": "r"}, cell=cell, reason=None,
+                           admitted="2026-11-30T10:00:00.000000+00:00", ctx=ctx)
+    ok &= check("B4: not-run dari anak -> wall_clock 0, timestamp dipertahankan",
+                rec["state"] == "not-run" and rec["wall_clock"] == 0.0
+                and rec["finished_at"] == "2026-11-30T10:05:00.000000+00:00")
+    cell2 = dict(cell, state=None, reason=None, conclusive=None)
+    rec2 = mod.build_record(PL, "9.1", "firefox", vres={"run_id": "r"}, cell=cell2,
+                            reason="crash", admitted=cell["started_at"], ctx=ctx)
+    ok &= check("B4: sel lain tetap finished_at - started_at", rec2["wall_clock"] == 300.0)
+    return ok
+
+
 def test_group_e_stopped_records():
     """Grup E: rekaman `stopped` (Evidence record > Storage) untuk sel diadmisi yang anaknya masih
     jalan saat run ini dihentikan; reap = bagian kritis (SIGTERM tak memotong append)."""
@@ -4924,6 +5045,7 @@ def main():
                      ("test_group_d_keeper_spawn_sigterm", test_group_d_keeper_spawn_sigterm),
                      ("test_cap5_starting_write_oserror", test_cap5_starting_write_oserror),
                      ("test_cap5_warm_garbage", test_cap5_warm_garbage),
+                     ("test_group_b_slots", test_group_b_slots),
                      ("test_group_e_stopped_records", test_group_e_stopped_records),
                      ("test_group_e_uv_exit2", test_group_e_uv_exit2),
                      ("test_cli_gates", test_cli_gates),

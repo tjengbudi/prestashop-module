@@ -142,8 +142,9 @@ Semua perintah docker pendek (run/network/inspect/rm/down) berbatas waktu 120 dt
 timeout meninggalkan artefak berlabel yang dibereskan `--cleanup-orphans` setelah proses keluar.
 
 **`--cleanup-orphans` otomatis (Lapis 4).** Tiap run `ps-run-layer.py --layer e2e` menjalankan
-rutin `--cleanup-orphans` sendiri, **sekali per run**, di dalam `wait-slots` sebelum hitungan
-slot pertama, interaktif maupun headless; ringkasannya di stderr, galatnya tak pernah
+rutin `--cleanup-orphans` sendiri di dalam `wait-slots` sebelum hitungan
+slot pertama (lalu diulang paling sering tiap 5 menit selama masih ada versi antre), interaktif
+maupun headless; ringkasannya di stderr, galatnya tak pernah
 menggagalkan run. Ia hanya menghapus container/network yang pemiliknya **terbukti mati** di
 host ini — yatim milik host lain tetap terhitung sampai dibersihkan dari host pemiliknya
 (`ALIVE wait-slots` / `errors` `no-slots` menyebut `psm.job` & host-nya). Ia juga membuang entri
@@ -270,7 +271,11 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   dan sesi lain, juga `ps-e2e-run.py` langsung — yang ikut terhitung tapi melewati admisi) +
   klaim run lain yang container-nya belum jalan, dibandingkan dengan N **run ini**:
   `psm_e2e_slots` yang sama di semua sesi = satu langit-langit bersama. Klaim dari folder temp
-  lain baru terlihat begitu container-nya jalan. Container Lapis 2/5 tak dihitung (mereka tetap
+  lain baru terlihat begitu container-nya jalan. Container `created`/`restarting` ikut dihitung;
+  klaim run yang mati tetap dihitung selama anaknya (Job ID sama) masih hidup. Run yang menunggu
+  lebih lama mendapat prioritas: tiap run hidup yang menunggu lebih dulu dicadangkan 1 slot
+  (token `reserve:<job>=1` di `ALIVE wait-slots`). `--cleanup-orphans` otomatis diulang paling
+  sering tiap 5 menit selama masih ada versi antre. Container Lapis 2/5 tak dihitung (mereka tetap
   `--jobs`). Biaya: versi yang men-drive n browser diadmisi biaya n (browser paralel dalam satu
   boot) bila n slot bebas, else biaya 1 dengan `--sequential-browsers` (berurutan, reset di
   antara engine); `ps-e2e-run.py` langsung berlabel n bila paralel, else 1. Versi yang salah

@@ -1406,10 +1406,12 @@ def test_cap3_plumbing():
                         and counted == [{"job": "job-a", "host": "hostA", "run": "r1", "cost": 2},
                                         {"job": "job-b", "host": "hostB", "run": "r2", "cost": None}])
             cmd, to = seen[0]
-            ok &= check("daemon_slot_usage: docker ps --filter label=psm.slots, tanpa -a, "
-                        "batas DOCKER_CMD_TIMEOUT",
+            ok &= check("daemon_slot_usage: docker ps --filter label=psm.slots + status running/"
+                        "restarting/created (grup B, B6), tanpa -a, batas DOCKER_CMD_TIMEOUT",
                         len(seen) == 1 and cmd[:2] == ["docker", "ps"] and "-a" not in cmd
-                        and f"label={mod.LABEL_SLOTS}" in cmd and to == mod.DOCKER_CMD_TIMEOUT)
+                        and f"label={mod.LABEL_SLOTS}" in cmd and to == mod.DOCKER_CMD_TIMEOUT
+                        and all(f"status={st}" in cmd
+                                for st in ("running", "restarting", "created")))
             mod.subprocess.run = lambda cmd, **kw: subprocess.CompletedProcess(
                 cmd, 1, "", "Cannot connect to the Docker daemon\n")
             ok &= check("daemon_slot_usage: exit != 0 -> (None, [], ekor stderr)",
