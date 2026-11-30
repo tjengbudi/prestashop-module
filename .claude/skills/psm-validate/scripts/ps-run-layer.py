@@ -79,8 +79,10 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     (`errors` = isi cap).
   - FAIL-FAST: begitu anak yang di-reap (urutan selesai) meng-append rekaman `fail`, tak ada
     versi antre yang dimulai; anak yang sedang jalan ditunggu; tiap sel yang belum dimulai =
-    rekaman `not-run`, reason `fail-fast after <ver>:<browser>`. Anak exit 2 sama, reason
-    `input-error after <ver>` (versi itu sendiri tanpa rekaman). Log versi yang tak satu sel pun
+    rekaman `not-run`, reason `fail-fast after <ver>:<browser>`. Anak exit 2 dengan sentinel
+    input-error di `-o` sama, reason `input-error after <ver>` (versi itu sendiri tanpa
+    rekaman); exit 2 TANPA sentinel = kegagalan `uv run` (sel diadmisi `crash`, run lanjut).
+    Log versi yang tak satu sel pun
     mulai = satu baris `DONE rc=not-run <reason>`.
   - Tiap anak `ps-e2e-run.py --versions <ver> --engines <engine versi itu> --run-id <klaim>
     --progress-append --slot-cost <biaya admisi> [--sequential-browsers]` (+ `--config`), argv
@@ -88,7 +90,8 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     satu rekaman per sel yang diadmisi di-APPEND ke histori selnya: hasil sel anak + field
     level-versi + `session`, `source_fingerprint` (dihitung SEKALI sebelum admisi), `job_id`,
     `run_id` (= klaim), `state/conclusive/reason`, `phase_durations.wait-slots`. Sel tanpa hasil:
-    `browser-unavailable` (engine di-drop probe binary) atau `crash`. State yang DISET anak
+    `browser-unavailable` (engine di-drop probe binary), `stopped` (anak exit 143/-15) atau
+    `crash`. State yang DISET anak
     dipertahankan apa adanya (tanpa derive_state): `not-run` (fail-fast antar-engine) dan
     `inconclusive` ber-reason `crash` (worker), `parallel-unconfirmed` atau `sequential-reset`;
     `errors` level-sel dua yang terakhir (sub-fase yang gagal) ditambahkan SESUDAH `errors`
@@ -135,8 +138,10 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     kecuali error input pra-spawn dan stop.
   - exit 3 = ada rekaman `fail`; 1 = ada rekaman inconclusive/not-run/no-slots; 0 = semua
     pass, atau `skipped` (Docker absen / anak melaporkan skipped, tanpa `fail`); 2 = error
-    input (sebelum spawn, tanpa baris output) ATAU anak exit 2 (sel antre not-run, baris output
-    `ran`); 143 = dihentikan `--stop-job` (rekaman yang sudah di-append tetap; tanpa baris output).
+    input (sebelum spawn, tanpa baris output) ATAU anak exit 2 ber-sentinel (sel antre not-run,
+    baris output `ran`); 143 = dihentikan `--stop-job` (rekaman yang sudah di-append tetap; sel
+    diadmisi yang anaknya belum di-reap = rekaman `stopped`, ditulis tanpa menunggu anak; tanpa
+    baris output).
   - `--merge-only --layer e2e` (hanya `--module`, `--reports-dir`, `--config`) menulis TAMPILAN
     laporan `<module>-e2e.json` = {module, view: true, cells: {ver: {browser: rekaman terbaru|null}}}
     — bukan bukti; plan & agregat membaca histori.
@@ -1031,14 +1036,22 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
     return rec
 
 
+def is_input_error(payload):
+    """Sentinel input-error anak ps-e2e-run (Runner > Output) di berkas `-o`-nya."""
+    return isinstance(payload, dict) and payload.get("status") == "input-error"
+
+
 def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=None, wait=None,
-                      phases=None, keeper_boot=None):
-    """Rekaman untuk satu anak yang selesai (bukan exit 2/stop/skipped). Return [record]."""
+                      phases=None, keeper_boot=None, missing="crash"):
+    """Rekaman untuk satu anak yang selesai (bukan exit 2/skipped). Return [record].
+    `missing` = reason sel diadmisi yang tak ditinggali hasil anak: `crash`, atau `stopped`
+    untuk anak yang dihentikan SIGTERM (Evidence record > Storage)."""
     kw = {"admitted": admitted, "ctx": ctx, "run_id": run_id, "wait": wait, "phases": phases,
           "keeper_boot": keeper_boot}
     if not child_shape_ok(payload, ver):
-        log(f"versi {ver}: output anak tak ada/tak terbaca/salah bentuk — sel diadmisi = crash")
-        return [build_record(pl, ver, e, vres=None, cell=None, reason="crash", **kw)
+        if missing == "crash":
+            log(f"versi {ver}: output anak tak ada/tak terbaca/salah bentuk — sel diadmisi = crash")
+        return [build_record(pl, ver, e, vres=None, cell=None, reason=missing, **kw)
                 for e in engines]
     vres = payload["versions"][ver]
     cells = vres["cells"]
@@ -1053,7 +1066,7 @@ def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=N
             out.append(build_record(pl, ver, e, vres=vres, cell=cells[e], reason=None, **kw))
         else:
             why = ("browser-unavailable" if isinstance(available, list) and e not in available
-                   else "crash")
+                   else missing)
             out.append(build_record(pl, ver, e, vres=vres, cell=None, reason=why, **kw))
     return out
 
@@ -1362,6 +1375,7 @@ class _SlotRun:
         self.queue = []
         self.running = {}            # future -> versi
         self.reaped = {}             # versi -> rc anak (None = runner meledak)
+        self.settled = set()         # versi diadmisi yang hasilnya sudah final (rekaman/tanpa)
         self.done_written = set()    # versi yang log-nya sudah diberi DONE oleh skrip ini
         self.own_claims = {}         # versi -> {"run", "cost"} (memori; tak dibaca ulang dari file)
         self.admitted = {}
@@ -1604,38 +1618,54 @@ class _SlotRun:
                 self.own_claims.pop(ver, None)
                 self.log(f"peringatan: klaim slot {ver} dilepas tanpa slots.lock ({e})")
 
+    def _child_payload(self, ver, rc):
+        if rc is None:
+            return None
+        try:
+            return json.loads(Path(self.outs[ver]).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+    def _child_records(self, ver, payload, missing="crash"):
+        return records_for_child(self.pl, ver, self.engines_of[ver], payload,
+                                 self.admitted[ver], self.ctx, self.log,
+                                 run_id=self.rec_run_id.get(ver, self.claim_of[ver]),
+                                 wait=self.wait_res.get(ver), phases=self.more.get(ver),
+                                 keeper_boot=self.rec_keeper_boot.get(ver), missing=missing)
+
     def _on_reaped(self, ver, rc):
+        self.settled.add(ver)
         self.reaped[ver] = rc
         self._release_claim(ver)
         if rc in STOPPED_CODES:
             # SIGTERM ke SATU anak (bukan --stop-job pemanggil ini) hanya membuat versi itu tak
             # berbukti: saudaranya tetap jalan & di-append. Hanya JobStopped milik proses ini
-            # sendiri yang menghentikan seluruh run (exit 143).
-            self.log(f"versi {ver}: anak dihentikan (rc={rc}) — tak ada rekaman untuk versi ini")
+            # sendiri yang menghentikan seluruh run (exit 143). Sel diadmisi yang tak ditinggali
+            # hasil anak = `stopped` (Evidence record > Storage).
+            self.log(f"versi {ver}: anak dihentikan (rc={rc}) — sel tanpa hasil = stopped")
             self.child_stopped.append(ver)
+            for rec in self._child_records(ver, self._child_payload(ver, rc), missing="stopped"):
+                self._append(rec, force=True)
             return
-        if rc == 2:
+        payload = self._child_payload(ver, rc)
+        if rc == 2 and is_input_error(payload):
             self.log(f"error: versi {ver}: anak menolak input (exit 2) — baca stderr-nya; tak ada "
                      "anak baru dimulai")
             self.exit2 = self.keep = True
             self._fire(f"input-error after {ver}")
             return
-        payload = None
-        if rc is not None:
-            try:
-                payload = json.loads(Path(self.outs[ver]).read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                payload = None
+        if rc == 2:
+            # Tanpa sentinel: exit 2 milik `uv run` sendiri (resolve/cache/izin) — infra, bukan
+            # input. Sel diadmisi = crash (folder output disimpan); anak berikutnya tetap jalan.
+            self.log(f"versi {ver}: anak exit 2 TANPA sentinel input-error — kegagalan `uv run` "
+                     "(resolve/cache/izin), sel diadmisi = crash")
+            payload = None
         if isinstance(payload, dict) and payload.get("status") == "skipped":
             reason = payload.get("reason")
             self.log(f"versi {ver}: anak melaporkan skipped ({reason}) — tak ada rekaman")
             self.skipped.append(reason)
             return
-        records = records_for_child(self.pl, ver, self.engines_of[ver], payload,
-                                    self.admitted[ver], self.ctx, self.log,
-                                    run_id=self.rec_run_id.get(ver, self.claim_of[ver]),
-                                    wait=self.wait_res.get(ver), phases=self.more.get(ver),
-                                    keeper_boot=self.rec_keeper_boot.get(ver))
+        records = self._child_records(ver, payload)
         if any(r["reason"] == "crash" for r in records):
             self.keep = True
         failed = None
@@ -1645,6 +1675,60 @@ class _SlotRun:
                 failed = rec["browser"]  # engine gagal pertama, urutan psm_e2e_browsers
         if failed is not None:
             self._fire(f"fail-fast after {ver}:{failed}")
+
+    def _reap(self, fut):
+        ver = self.running.pop(fut)
+        if fut is self.warm_future:
+            self._on_warm_reaped(ver, fut)
+        else:
+            self._reap_rc(ver, fut)
+
+    def stop_in_flight(self):
+        """JobStopped run ini (thread utama, sesudah anak disinyal & on_stop, sebelum finish):
+        tiap versi diadmisi yang hasilnya belum final mendapat rekamannya SEKARANG — `--stop-job`
+        men-SIGKILL runner sesudah JOB_STOP_GRACE, jadi tak menunggu anak keluar. Future yang
+        sudah selesai di-reap biasa (anak yang selesai tepat sebelum stop tetap tercatat; task
+        warm hanya tahap `child`); selain itu tiap sel diadmisinya `stopped`. Versi yang future-
+        nya masih jalan tetap di `running`, jadi finish() tak menulis DONE selagi anaknya masih
+        menulis log."""
+        fut_of = {v: f for f, v in self.running.items()}
+        for ver in self.versions:
+            if ver in self.settled or ver in self.queue or ver not in self.admitted:
+                continue
+            fut = fut_of.get(ver)
+            try:
+                if fut is not None and fut.done():
+                    if fut is not self.warm_future:
+                        self.running.pop(fut)
+                        self._reap_rc(ver, fut)
+                        continue
+                    if not fut.exception() and fut.result()[0] == "child":
+                        self.running.pop(fut)
+                        self._on_warm_reaped(ver, fut)
+                        continue
+                self.settled.add(ver)
+                warm = fut is not None and fut is self.warm_future
+                run_id = (self.iter_run_id if warm and self.iter_run_id
+                          else self.rec_run_id.get(ver, self.claim_of[ver]))
+                boot = self.keeper_boot if warm and self.warm_spawned else None
+                self.log(f"dihentikan: versi {ver} belum selesai — sel "
+                         f"{', '.join(self.engines_of[ver])} = stopped")
+                for e in self.engines_of[ver]:
+                    self._append(build_record(self.pl, ver, e, vres=None, cell=None,
+                                              reason="stopped", admitted=self.admitted[ver],
+                                              ctx=self.ctx, run_id=run_id,
+                                              wait=self.wait_res.get(ver),
+                                              phases=self.more.get(ver), keeper_boot=boot),
+                                 force=True)
+            except Exception as e:  # noqa: BLE001 — stop tetap berakhir 143
+                self.log(f"peringatan: rekaman stopped versi {ver} gagal ({e})")
+
+    def _reap_rc(self, ver, fut):
+        try:
+            rc = fut.result()
+        except Exception:  # runner meledak = anak tanpa output (crash), bukan crash kita
+            rc = None
+        self._on_reaped(ver, rc)
 
     # --- admisi -------------------------------------------------------------------------
     def _admitting(self):
@@ -1678,27 +1762,33 @@ class _SlotRun:
                 if adm is None:
                     break
                 cost, seq = adm
-                self.queue.pop(0)
-                if self.warm and ver == self.warm_ver and self.warm_kind == "keeper":
-                    charged = self._admit_keeper(ver, tokens)
-                    if charged is not None:
-                        total += charged
-                        continue
-                    # WARM_DIR tak tepercaya di lookup ulang: sel dingin biasa (kind `cold`).
-                self.cmds[ver] = [*self.base_cmds[ver], "--slot-cost", str(cost),
-                                  *(["--sequential-browsers"] if seq else [])]
-                if seq and ver not in self.forced_seq:
-                    self.log(f"versi {ver}: {self.slots - total} slot bebas < "
-                             f"{len(self.engines_of[ver])} engine — diadmisi biaya 1, browser "
-                             "berurutan (--sequential-browsers)")
-                self.own_claims[ver] = {"run": self.claim_of[ver], "cost": cost}
-                self._write_claims()
-                total += cost
-                tokens.append(f"claim:{self.ctx['job_id']}/{self.claim_of[ver]}={cost}")
-                self._close_wait(ver, "ok")
-                self.admitted[ver] = utc_now()
-                self.running[ex.submit(_spawn, self.cmds[ver])] = ver
+                # Admisi = bagian kritis: JobStopped antara pop antrean dan `running[...] = ver`
+                # membuat sel diadmisi (anak mungkin sudah lahir) tanpa rekaman `stopped`.
+                with sigterm_deferred():
+                    total += self._admit_one(ex, ver, cost, seq, total, tokens)
             self.tokens = tokens
+
+    def _admit_one(self, ex, ver, cost, seq, total, tokens):
+        """Admisi kepala antrean (slots.lock dipegang). Return slot yang dibebankan."""
+        self.queue.pop(0)
+        if self.warm and ver == self.warm_ver and self.warm_kind == "keeper":
+            charged = self._admit_keeper(ver, tokens)
+            if charged is not None:
+                return charged
+            # WARM_DIR tak tepercaya di lookup ulang: sel dingin biasa (kind `cold`).
+        self.cmds[ver] = [*self.base_cmds[ver], "--slot-cost", str(cost),
+                          *(["--sequential-browsers"] if seq else [])]
+        if seq and ver not in self.forced_seq:
+            self.log(f"versi {ver}: {self.slots - total} slot bebas < "
+                     f"{len(self.engines_of[ver])} engine — diadmisi biaya 1, browser "
+                     "berurutan (--sequential-browsers)")
+        self.own_claims[ver] = {"run": self.claim_of[ver], "cost": cost}
+        self._write_claims()
+        tokens.append(f"claim:{self.ctx['job_id']}/{self.claim_of[ver]}={cost}")
+        self._close_wait(ver, "ok")
+        self.admitted[ver] = utc_now()
+        self.running[ex.submit(_spawn, self.cmds[ver])] = ver
+        return cost
 
     def _cleanup(self):
         """`--cleanup-orphans` SEKALI per run, di dalam wait-slots, sebelum hitungan pertama.
@@ -1755,15 +1845,10 @@ class _SlotRun:
             done = sorted((f for f in self.running if f.done()),
                           key=lambda f: self.order[self.running[f]])
             for fut in done:
-                ver = self.running.pop(fut)
-                if fut is self.warm_future:
-                    self._on_warm_reaped(ver, fut)
-                    continue
-                try:
-                    rc = fut.result()
-                except Exception:  # runner meledak = anak tanpa output (crash), bukan crash kita
-                    rc = None
-                self._on_reaped(ver, rc)
+                # Reap = bagian kritis: JobStopped di tengahnya (sesudah pop, sebelum/di antara
+                # append) membuat sel tanpa rekaman atau dobel dengan rekaman `stopped`.
+                with sigterm_deferred():
+                    self._reap(fut)
             if self.queue and self._admitting():
                 self._pass(self.ex)
             if self.queue and self._admitting() and not self.running \
@@ -2248,6 +2333,7 @@ class _SlotRun:
 
     # thread utama
     def _on_warm_reaped(self, ver, fut):
+        self.settled.add(ver)  # fallback dingin membukanya lagi (_requeue_cold)
         try:
             res = fut.result()
         except Exception as e:  # noqa: BLE001
@@ -2283,6 +2369,7 @@ class _SlotRun:
                      f"{self.warm_id} tak dibawa rekaman")
         self.keeper_boot = None
         self.warm_kind = "cold"
+        self.settled.discard(ver)
         self.claim_of[ver] = uuid.uuid4().hex[:12]
         self.base_cmds[ver] = _with_run_id(self.base_cmds[ver], self.claim_of[ver])
         self.wait_name[ver] = "wait-slots#2"
@@ -2314,8 +2401,13 @@ class _SlotRun:
                             # Task sudah kembali `keeper-start` tapi loop belum me-reap-nya:
                             # rekaman tetap di-append (force), tak dibuang diam-diam.
                             claim = self.claim_of[self.warm_ver]
+                            self.settled.add(self.warm_ver)
                             self._append(self._warm_record(self.warm_ver, "keeper-start", res[1],
                                                            res[2], claim, claim), force=True)
+                        elif res[0] == "input-error":
+                            self.settled.add(self.warm_ver)  # exit 2 = tanpa rekaman (Storage)
+                        # Selain itu (`stopped`/`fallback`): sel diadmisi tanpa anak -> rekaman
+                        # `stopped` dari stop_in_flight.
                         self.running.pop(fut, None)  # tanpa anak: DONE rc=stopped dari finish
                 return
             ver, wid = self.warm_ver, self.warm_id
@@ -2332,6 +2424,7 @@ class _SlotRun:
             run_id = self.claim_of[ver] if self.warm_spawned else self.fl.RUN_ID
             self.log(f"dihentikan di keeper-wait: sel {ver}:{self.engines_of[ver][0]} = stopped; "
                      f"keeper {wid} dihentikan")
+            self.settled.add(ver)
             self._append(self._warm_record(ver, "stopped", [], None, boot_id, run_id))
             self._keeper_stop(wid, self.warm_info, proc=self.warm_proc, bounded=True)
             if self.warm_spawned and not os.path.lexists(self.fl.WARM_DIR / wid
@@ -2478,6 +2571,7 @@ def run_e2e(args, extra, log):
                 run.finish("crash")
                 raise
             run.on_stop()
+            run.stop_in_flight()
             run.finish("stopped")
             log("dihentikan: job ini (--stop-job) — rekaman yang sudah di-append tetap")
             return 143

@@ -3100,15 +3100,52 @@ def main(argv=None):
     return exit_code(result)
 
 
+# Sentinel input-error (cell-contract.md > Runner > Output): sebelum exit 2 skrip ini menulisnya
+# ke `-o` (galat argparse termasuk). `uv run` juga keluar 2 pada galatnya sendiri (resolve, cache,
+# izin) — tanpa sentinel, ps-run-layer membaca exit 2 sebagai kegagalan infra (`crash`), bukan
+# input yang ditolak.
+INPUT_ERROR_SENTINEL = {"status": "input-error"}
+
+
+def _output_arg(argv):
+    """`-o`/`--output` dari argv mentah (parser mini; dipakai saat parser utama gagal)."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("-o", "--output")
+    try:
+        ns, _rest = p.parse_known_args(argv)
+    except SystemExit:
+        return None
+    return ns.output
+
+
+def mark_input_error(argv):
+    out = _output_arg(argv)
+    if not out:
+        return
+    try:
+        Path(out).write_text(json.dumps(INPUT_ERROR_SENTINEL), encoding="utf-8")
+    except OSError as e:
+        print(f"peringatan: sentinel input-error tak tertulis ke {out}: {e}", file=sys.stderr)
+
+
 def _entry(argv):
     """Titik masuk skrip: `--engine-worker <spec.json>` (argv[1]) = worker engine CAP-7, TANPA
-    run_main_with_progress (worker tak pernah menulis DONE); selain itu run biasa."""
+    run_main_with_progress (worker tak pernah menulis DONE); selain itu run biasa. Exit 2 (return
+    atau SystemExit argparse) = sentinel input-error ke `-o` dulu."""
     if len(argv) > 1 and argv[1] == WORKER_FLAG:
         if len(argv) != 3:
             print(f"error: {WORKER_FLAG} butuh tepat satu path spec.json", file=sys.stderr)
             return 2
         return worker_main(argv[2])
-    return fl.run_main_with_progress(main)
+    try:
+        rc = fl.run_main_with_progress(main)
+    except SystemExit as e:
+        if e.code == 2:
+            mark_input_error(argv[1:])
+        raise
+    if rc == 2:
+        mark_input_error(argv[1:])
+    return rc
 
 
 if __name__ == "__main__":
