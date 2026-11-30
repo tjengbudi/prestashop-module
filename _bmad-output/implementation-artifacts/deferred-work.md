@@ -58,19 +58,19 @@
   evidence: CAP-1 keeps the timing report out of scope (Never list); review-loop round 5 noted it had no deferred-work entry or baseline.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap1-tiered-gate.md`
-  summary: Decide in cell-contract.md whether a corrupt-tail cell whose last record is a smoke-only pass should stay `not-gradeable` (literal contract) or be rerun so the tail gets repaired.
+  summary: RESOLVED 2026-11-30 (group C, see the resolution entry at the end) — Decide in cell-contract.md whether a corrupt-tail cell whose last record is a smoke-only pass should stay `not-gradeable` (literal contract) or be rerun so the tail gets repaired.
   evidence: Review-loop round 5 found the literal not-gradeable rule leaves such a tail unrepaired forever; changing it is a contract rule change (Ask First), so CAP-1 keeps the literal reading.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap1-tiered-gate.md`
-  summary: Pin one meaning of "newest record" in the plan predicates (append order vs `started_at`) and test histories where the two disagree.
+  summary: RESOLVED 2026-11-30 (group C, see the resolution entry at the end) — Pin one meaning of "newest record" in the plan predicates (append order vs `started_at`) and test histories where the two disagree.
   evidence: CAP-1 step-04 review — `_focus_cell` picks each cell's failing record by append order (`_newest`, inherited from CAP-2/6) but ranks cells by `started_at`; with daemon-wide slots (CAP-3) concurrent jobs for one cell can append out of `started_at` order, so the focus cell could point at an older run.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Decide in cell-contract.md whether a parallel finding may move to non-blocking `parallel_only` when the `rerun-seq` pass left that same step inconclusive (failed BO login, aborted scenario) instead of running it conclusively.
+  summary: RESOLVED 2026-11-30 (group C, see the resolution entry at the end) — Decide in cell-contract.md whether a parallel finding may move to non-blocking `parallel_only` when the `rerun-seq` pass left that same step inconclusive (failed BO login, aborted scenario) instead of running it conclusively.
   evidence: CAP-7 step-04 review — per the contract the rerun is judged like a cold single-engine run, so a BO finding demoted by a rerun whose BO login failed leaves the cell `pass` (BO steps only in `inconclusive`); this matches today's single-engine semantics but lets a real defect pass when the rerun's login flakes.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
-  summary: Decide whether engines that hit `launch_error`/`crash` in the parallel pass (or whose `rerun-seq` cannot launch) should get a sequential retry in the same run and/or force cost-1 sequential admission next run, like `parallel-unconfirmed`.
+  summary: RESOLVED 2026-11-30 (group C, see the resolution entry at the end) — Decide whether engines that hit `launch_error`/`crash` in the parallel pass (or whose `rerun-seq` cannot launch) should get a sequential retry in the same run and/or force cost-1 sequential admission next run, like `parallel-unconfirmed`.
   evidence: CAP-7 step-04 review — launch failures caused by two browsers starting at once (RAM) are never retried sequentially and `_unconfirmed_versions` reacts only to `parallel-unconfirmed`, so such a cell can stay inconclusive run after run.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap7-parallel-browsers.md`
@@ -90,7 +90,7 @@
   evidence: Split from the combined CAP-4 + CAP-5 request on 2026-11-28 (multi-goal check); Budi chose CAP-4 first — the plan already emits e2e_warm and e2e_scenarios independently.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
-  summary: Decide in cell-contract.md whether the failed set should come from the latest *conclusive* full-scenario record instead of the latest full record of any state.
+  summary: RESOLVED 2026-11-30 (group C, see the resolution entry at the end) — Decide in cell-contract.md whether the failed set should come from the latest *conclusive* full-scenario record instead of the latest full record of any state.
   evidence: Party-mode review 2026-11-29 (medium/low item 26) — a full `inconclusive` record (boot failure stamped `full`) after a conclusive `fail` empties the failed set, so plan and runner fall back to a full run: safe but slower. Plan and runner share the rule; CAP-4 pins today's behaviour with a test.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap4-failed-only.md`
@@ -102,7 +102,7 @@
   evidence: Party-mode code review (2026-11-29) judged them non-blocking: warm evidence is never gate-grade, each worst case costs a warm iteration or falls back to cold.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
-  summary: `fl.WARM_DIR` is one fixed path (`<tmp>/psm-warm`) trusted only when the current uid owns it, so on a multi-user host every other uid (or anyone who pre-creates it) always falls back to cold (`warm-dir-untrusted`); consider a per-uid path (`psm-warm-<euid>`), which needs a cell-contract.md change.
+  summary: RESOLVED 2026-11-30 (group C, see the resolution entry at the end) — `fl.WARM_DIR` is one fixed path (`<tmp>/psm-warm`) trusted only when the current uid owns it, so on a multi-user host every other uid (or anyone who pre-creates it) always falls back to cold (`warm-dir-untrusted`); consider a per-uid path (`psm-warm-<euid>`), which needs a cell-contract.md change.
   evidence: Step-04 code review (Blind Hunter) of CAP-5; the contract fixes the path and the spec chose cold fallback, so warm mode silently never engages for a second uid.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-e2e-cap5-warm-container.md`
@@ -176,3 +176,7 @@
 - source_spec: `_bmad-output/specs/spec-psm-e2e-tiered-gate/SPEC.md`
   summary: RESOLVED 2026-11-30 — numeric wall-clock target set by Budi from the timing report (SPEC > Success signal), design accepted as is (serial cold canary run before the gate, second canary-version boot). Clean re-measure of the before release gate (8beb808, `--jobs 3`): 449.9 s, all six cells pass, 0 inconclusive — the earlier 812.6 s was the 1.7.8 firefox outlier. After release gate 721.1 s is +60% vs that; its `gate` run alone (435.4 s) matches the whole before gate, the difference being the cold canary run (285.7 s). Targets (bankwire, same host, images pulled, fault reverted): warm fix-loop iteration <= 230 s (measured 212.7), full release gate (cold-canary + tier-1 runs) <= 760 s (measured 721.1) — measured + ~5% as a regression bound. Break-even per validation: after wins from 3 fix-loop iterations (271.2 / 124.9 ≈ 2.2).
   evidence: `bankwire-e2e-timing.md` > Ukur ulang release gate before, Target; `bankwire-e2e-timing/remeasure.json`, `before-gate-r2-*.progress.log`.
+
+- source_spec: `_bmad-output/specs/spec-psm-e2e-tiered-gate/cell-contract.md`
+  summary: RESOLVED 2026-11-30 — group C, six contract decisions made by Budi one by one (cell-contract.md amended with his approval). (1) Parallel finding left unjudged by `rerun-seq` (its key in the rerun's own `inconclusive`, e.g. failed BO login, or its scenario missing from the rerun's `scenarios_run`, e.g. launch failure): when the rerun has no findings the cell is `inconclusive` `parallel-unconfirmed` (all parallel findings in `parallel_only`, one `rerun-seq: …` errors entry), so the next run is sequential; with rerun findings the cell stays `fail`. Note: `ready` was never wrong here (passing gate-grade needs empty `inconclusive`); the fix is classification — before, such a cell read as `inconclusive-steps` and two in a session ended in `blocked-infra`. (2) Failed set from the latest conclusive (pass/fail) full-scenario record (`ps-plan-layers.failed_set_record`, shared by plan and runner); an inconclusive full record no longer empties it. (3) No contract change: Evidence record > Newest already pins append order within a cell; tests added where append order and `started_at` disagree. (4) Corrupt tail + smoke-only pass stays not-gradeable (no run only to repair the tail; it heals on the next run after the module changes); contract says so. (5) Newest record with `browser_mode: parallel` and reason `crash` (worker) or `launch-error` forces cost-1 `--sequential-browsers` next run, like `parallel-unconfirmed` (`ps-run-layer.sequential_cause`); a whole-child crash (mode null) does not. (6) `WARM_DIR` = `<tmp>/psm-warm-<euid>`; `psm-jobs`/`psm-locks` stay shared (daemon-wide slots).
+  evidence: test-ps-e2e-run (`Butir 1` rows, updated rerun-launch row), test-ps-plan-layers (`butir 2/3/4` rows), test-ps-run-layer (CAP-4 runner pick rows with complete records, `test_e2e_cap7_unconfirmed_history` parallel crash/launch-error rows), test-ps-flashlight-run (WARM_DIR per euid); run-phases.md and ps-e2e-run/ps-run-layer docstrings follow.

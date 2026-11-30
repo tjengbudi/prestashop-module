@@ -605,6 +605,31 @@ def test_tier_derivation():
                               inconclusive=[{"scenario": "s2"}])))
     ok &= check("failed set memuat inconclusive[].scenario -> failed-only",
                 d["e2e_scenarios"] == "failed-only")
+    # Grup C butir 2: failed set dari rekaman full KONKLUSIF terbaru — full inconclusive (boot
+    # gagal ber-cap full) sesudah fail tak mengosongkannya; tanpa rekaman konklusif -> full.
+    def INC_FULL(cell, reason):
+        r = INC(cell, reason)
+        r.update(scenario_set="full", boot="cold")
+        return r
+    d = _derive(_add({}, FAIL(CANARY), INC_FULL(CANARY, "errors")))
+    ok &= check("butir 2: fail {s1} lalu full inconclusive -> tetap failed-only (dilewati)",
+                _is(d, "focus", [CANARY], scenarios="failed-only"))
+    rec = mod.failed_set_record([FAIL(CANARY), INC_FULL(CANARY, "errors")])
+    ok &= check("butir 2: failed_set_record = fail konklusif, bukan inconclusive yang lebih baru",
+                rec is not None and rec["state"] == "fail")
+    ok &= check("butir 2: hanya full inconclusive -> failed_set_record None",
+                mod.failed_set_record([INC_FULL(CANARY, "errors")]) is None)
+    # Grup C butir 3: "terbaru" dalam SATU sel = urutan append, bukan started_at
+    f_late, p_early = FAIL(CANARY), PASS(CANARY)
+    f_late["started_at"], p_early["started_at"] = _tr(CANARY)["started_at"], f_late["started_at"]
+    d = _derive(_add({}, f_late, p_early))
+    ok &= check("butir 3: fail (started_at lebih baru) lalu pass di-append -> pass terbaru -> gate",
+                _is(d, "gate", [c for c in CELLS6 if c != CANARY]))
+    p_late, f_early = PASS(CANARY), FAIL(CANARY)
+    p_late["started_at"], f_early["started_at"] = _tr(CANARY)["started_at"], p_late["started_at"]
+    d = _derive(_add({}, p_late, f_early))
+    ok &= check("butir 3: pass (started_at lebih baru) lalu fail di-append -> fail terbaru -> focus",
+                _is(d, "focus", [CANARY], focus_recorded_failure=True))
     # warm-reset / keeper-start di --session ini -> warm false; di sesi lain tak berpengaruh
     for why in ("warm-reset", "keeper-start"):
         d = _derive(_add({}, FAIL(CANARY), INC(CANARY, why)))
@@ -776,13 +801,24 @@ def test_tier_derivation():
     ok &= check("smoke-only: lalu blocked-not-gradeable, tier null, next []",
                 _is(d, "blocked-not-gradeable", [], tier=None, cells_arg=None,
                     required_cells=CELLS6, blocked_causes={c: "not-gradeable" for c in CELLS6}))
-    # Ekor rusak + pass smoke-only terakhir: bacaan harfiah kontrak -> tetap not-gradeable
-    # (menambal ekor = ubah kontrak, deferred-work CAP-1 r5)
+    # Ekor rusak + pass smoke-only terakhir: tetap not-gradeable (grup C butir 4, diputuskan Budi
+    # 2026-11-30: tak ada run hanya untuk menambal ekor; ekor pulih pada run sesudah modul berubah)
     Hc = {c: list(v) for c, v in H.items()}
     Hc["8.1:firefox"] = (Hc["8.1:firefox"], True)
     d = _derive(Hc)
     ok &= check("corrupt-tail + smoke-only terakhir -> tetap blocked-not-gradeable (harfiah)",
                 _is(d, "blocked-not-gradeable", [], tier=None))
+    ok &= check("butir 4: sel corrupt-tail itu ber-reason corrupt-history, dan tetap not-gradeable",
+                mod.cell_reason(Hc["8.1:firefox"][0], True, "fp1", TM.get("8.1") or
+                                mod.fl.resolve_tag(TM, "8.1"), []) == "corrupt-history"
+                and d["e2e_blocked_causes"].get("8.1:firefox") == "not-gradeable")
+    # ...lalu modul berubah (fingerprint baru): rekaman smoke-only basi -> sel di-run lagi
+    #    (canary dulu, lalu gate memuat sel itu)
+    Hc2 = {c: v for c, v in Hc.items()}
+    Hc2[CANARY] = list(Hc[CANARY]) + [PASS(CANARY, "fp2")]
+    d = _derive(Hc2, fp="fp2")
+    ok &= check("butir 4: sesudah modul berubah, sel corrupt-tail masuk gate (ekor pulih saat run)",
+                d["e2e_step"] == "gate" and "8.1:firefox" in d["e2e_next_cells"])
     # Review step-04: bentuk input API murni & gerbang bentuk skenario tak crash
     r0 = PASS(CANARY)
     ok &= check("_history_entry: pasangan list [records, True] = (records, corrupt_tail)",

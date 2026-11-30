@@ -1167,15 +1167,58 @@ def test_cap7_parallel_rows():
                 and ff["parallel_only"] is None and _state(r, "chromium") == "pass"
                 and r["browsers"] == ["chromium"] and _rc(r) == 1)
 
-    # --- rerun yang gagal luncur: inconclusive launch-error, temuan paralel ke parallel_only ---
+    # --- rerun yang gagal luncur: skenario temuan tak ter-drive -> parallel-unconfirmed (grup C
+    #     butir 1), temuan paralel ke parallel_only, launch_error & catatan launch tetap ---
     r, _ = _cap7({("chromium", "first"): {"fail": {("x", 1)}},
                   ("chromium", "seq"): {"launch": "boom"}})
     ch = r["cells"]["chromium"]
-    ok &= check("rerun gagal luncur: inconclusive launch-error, F di parallel_only, catatan launch",
-                mod.cell_state(r, "chromium")["reason"] == "launch-error"
-                and _keys(ch["parallel_only"]) == {_X1}
+    ok &= check("rerun gagal luncur: inconclusive parallel-unconfirmed, F di parallel_only, "
+                "entri rerun-seq di errors, launch_error & catatan launch tetap",
+                mod.cell_state(r, "chromium") == {"state": "inconclusive", "conclusive": False,
+                                                  "reason": "parallel-unconfirmed"}
+                and ch["findings"] == [] and _keys(ch["parallel_only"]) == {_X1}
+                and len(ch["errors"]) == 1 and ch["errors"][0].startswith("rerun-seq: 1 langkah")
+                and "x#1 expect_visible" in ch["errors"][0]
+                and ch["launch_error"] == "boom"
                 and any("gagal diluncurkan" in n for n in ch["browser_notes"])
-                and r["browsers"] == ["firefox"])
+                and r["browsers"] == ["firefox"] and _rc(r) == 1)
+
+    # --- Grup C butir 1: temuan paralel di langkah BO, login BO rerun gagal -> langkah itu tak
+    #     dinilai -> parallel-unconfirmed (bukan pass + inconclusive-steps) ---
+    _C1 = ("cfg", 1, "expect_visible")
+    r, _ = _cap7({("chromium", "first"): {"fail": {("cfg", 1)}},
+                  ("chromium", "seq"): {"bo": False},
+                  ("firefox", "seq"): {"bo": False}})
+    ch, ff = r["cells"]["chromium"], r["cells"]["firefox"]
+    ok &= check("Butir 1: login BO rerun gagal di langkah temuan -> chromium parallel-unconfirmed, "
+                "temuan di parallel_only, findings [], entri rerun-seq menyebut cfg#1, exit 1",
+                mod.cell_state(r, "chromium") == {"state": "inconclusive", "conclusive": False,
+                                                  "reason": "parallel-unconfirmed"}
+                and ch["findings"] == [] and _keys(ch["parallel_only"]) == {_C1}
+                and _C1 in _keys(ch["inconclusive"])
+                and len(ch["errors"]) == 1 and "cfg#1 expect_visible" in ch["errors"][0]
+                and _rc(r) == 1)
+    ok &= check("Butir 1: firefox (tanpa temuan paralel sendiri) tetap pass + inconclusive, "
+                "bukan parallel-unconfirmed",
+                _state(r, "firefox") == "pass" and ff.get("reason") is None
+                and ff["parallel_only"] == [] and _C1 in _keys(ff["inconclusive"]))
+    # langkah temuan DINILAI rerun dan lolos -> parallel_only biasa, sel pass (perilaku lama)
+    r, _ = _cap7({("chromium", "first"): {"fail": {("cfg", 1)}}})
+    ch = r["cells"]["chromium"]
+    ok &= check("Butir 1: langkah temuan dinilai rerun & lolos -> chromium pass, F di parallel_only",
+                _state(r, "chromium") == "pass" and ch["findings"] == []
+                and _keys(ch["parallel_only"]) == {_C1} and not ch.get("errors"))
+    # rerun punya temuan lain yang terkonfirmasi + temuan tak dinilai -> fail, tak-dinilai ke
+    # parallel_only
+    r, _ = _cap7({("chromium", "first"): {"fail": {("cfg", 1), ("x", 1)}},
+                  ("chromium", "seq"): {"bo": False, "fail": {("x", 1)}},
+                  ("firefox", "seq"): {"bo": False}})
+    ch = r["cells"]["chromium"]
+    ok &= check("Butir 1: rerun konfirmasi x#1, cfg#1 tak dinilai -> fail {x#1}, cfg#1 di "
+                "parallel_only, exit 3",
+                _state(r, "chromium") == "fail" and _keys(ch["findings"]) == {_X1}
+                and _keys(ch["parallel_only"]) == {_C1} and not ch.get("errors")
+                and _rc(r) == 3)
     return ok
 
 

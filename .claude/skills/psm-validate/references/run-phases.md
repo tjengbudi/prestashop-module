@@ -178,7 +178,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   berurutan dengan reset ke snapshot di antara engine bila biaya 1 (Slot sedaemon, di bawah).
   `e2e_scenarios: failed-only` menambah `--scenarios-from-failed` (flag ps-run-layer, jadi selalu
   sebelum `--`; interaktif saja — headless tak pernah memberinya): ps-run-layer membaca failed set
-  rekaman `scenario_set: full` terbaru sel itu, dan anak men-drive skenario gagal + `requires`-nya
+  rekaman `scenario_set: full` konklusif (pass/fail) terbaru sel itu — rekaman full
+  `inconclusive` (boot gagal, `parallel-unconfirmed`) dilewati — dan anak men-drive skenario gagal + `requires`-nya
   + smoke (`scenario_set: partial`, atau `full` bila fallback ke set penuh atau seleksinya = set
   penuh). Pass dingin `full` di loop perbaikan (tanpa failed-only, atau panggilan failed-only yang
   tercap `full`) sudah membersihkan sel gagal: `cold-version` terlewati dan browser lain versinya
@@ -250,11 +251,14 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   tapi `snapshot-db`, health container, atau reset (`reset-db`/`reset-files`/`reset-opcache`/
   `wait-http` — termasuk 5xx sesudah reset padahal boot pertama < 500, entri `wait-http: HTTP 5xx
   after reset (first boot < 500)`) gagal: `findings` kosong, temuan paralelnya di `parallel_only`, sub-fase gagal di
-  `errors` sel. `sequential-reset` = di fallback sekuensial (biaya 1) snapshot, health, atau
+  `errors` sel. Juga bila `rerun-seq` jalan tapi tak menilai langkah temuan paralel (login BO
+  rerun gagal, atau skenarionya tak ter-drive karena engine gagal luncur) dan rerun tak punya
+  temuan: entri `rerun-seq: N langkah temuan paralel tak dinilai: …` di `errors` sel. `sequential-reset` = di fallback sekuensial (biaya 1) snapshot, health, atau
   reset sebelum engine berikutnya gagal: engine yang belum jalan tak di-drive, sub-fase di
   `errors` selnya. `crash` worker = worker engine mode paralel keluar tanpa hasil terbaca (exit
   code di `browser_notes`); engine lain tak terdampak. Diperbaiki dengan run ulang (sesudah
-  `parallel-unconfirmed` run berikutnya versi itu otomatis diadmisi biaya 1 sekuensial), setelah
+  `parallel-unconfirmed`, atau `crash` worker / `launch-error` di mode paralel, run berikutnya
+  versi itu otomatis diadmisi biaya 1 sekuensial), setelah
   memeriksa kesehatan container (RAM/daemon; `health: <status>` di `errors`), stderr anak, dan
   baris `END` `snapshot-db`/`reset-*`/`rerun-seq:<engine>` di log kemajuan; **tak pernah**
   dengan install.
@@ -267,7 +271,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   `--jobs`). Biaya: versi yang men-drive n browser diadmisi biaya n (browser paralel dalam satu
   boot) bila n slot bebas, else biaya 1 dengan `--sequential-browsers` (berurutan, reset di
   antara engine); `ps-e2e-run.py` langsung berlabel n bila paralel, else 1. Versi yang salah
-  satu sel terkonfigurasinya punya rekaman terbaru `parallel-unconfirmed` (juga histori tak
+  satu sel terkonfigurasinya punya rekaman terbaru `parallel-unconfirmed`, atau rekaman terbaru
+  ber-`browser_mode: parallel` dgn reason `crash` (worker) / `launch-error` (juga histori tak
   terbaca atau berekor rusak) selalu biaya 1 sekuensial, berapa pun slot bebas.
 - **Tinjauan visual** (interaktif saja): hanya run dingin
   skenario penuh, `focus` dingin termasuk; run `--warm` tak pernah ditinjau. Tiap run interaktif ber-`--
