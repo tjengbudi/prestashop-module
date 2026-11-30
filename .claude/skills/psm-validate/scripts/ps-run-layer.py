@@ -110,11 +110,11 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     `psm_e2e_warm_ttl` (menit idle keeper, kosong = 60) divalidasi di SETIAP run e2e non-merge.
     Owner keeper = `--session`. Di wait-slots pertama: cleanup-orphans, lalu TEARDOWN (ALIVE
     `stopping keepers`): run tanpa `--warm` menghentikan keeper owner ini untuk module ini (semua
-    versi), run `--warm` yang versi lain — lalu lookup `<tmp>/psm-warm/<warm-id>/` (session.json,
+    versi), run `--warm` yang versi lain — lalu lookup `<tmp>/psm-warm-<euid>/<warm-id>/` (session.json,
     else `starting`) atas (realpath module, V, owner). Tak ada keeper = kind `keeper`: diadmisi
     biaya 1, lookup diulang di bawah slots.lock, lalu keeper `ps-e2e-run.py --keep-warm --job-id
     <warm-id> --run-id <klaim> --slot-cost 1 --warm-ttl <ttl> --warm-owner <session> -o
-    <tmp>/psm-warm/<warm-id>.result.json` (passthrough + --config) di-spawn sesi baru, lalu fase
+    <tmp>/psm-warm-<euid>/<warm-id>.result.json` (passthrough + --config) di-spawn sesi baru, lalu fase
     `keeper-wait` (ALIVE menyebut `<reports>/<warm-id>.progress.log`) sampai session.json ada.
     Keeper hidup = kind `attach` (tanpa admisi; masih `starting` = keeper-wait dulu). Attach =
     flock non-blocking `lease`, pre-iteration check (keeper hidup, container healthy, tag, nilai
@@ -783,10 +783,26 @@ CELL_KEYS = ("started_at", "finished_at", "scenario_set", "scenarios_run", "find
 CHILD_SET_REASONS = ("crash", "parallel-unconfirmed", "sequential-reset", "warm-reset", "stopped")
 CELL_ERROR_REASONS = ("parallel-unconfirmed", "sequential-reset", "warm-reset")
 UNCONFIRMED_REASON = "parallel-unconfirmed"  # rekaman terbaru begini -> admisi biaya 1 sekuensial
+# Rekaman terbaru ber-`browser_mode: parallel` dgn reason ini (worker crash / gagal luncur, mis.
+# RAM saat dua browser diluncurkan bersamaan) juga -> admisi biaya 1 sekuensial.
+PARALLEL_LAUNCH_REASONS = ("crash", "launch-error")
 STOPPED_CODES = (143, -15)  # anak yang di-reap dgn SIGTERM = dihentikan, tak pernah `crash`
 KILLED_CODES = (137, -9)    # keeper yang di-SIGKILL (mis. sesudah tenggat stop run lain)
 DOCKER_SKIP_REASON = "Docker tidak tersedia — Lapis 4 butuh flashlight; lewati, andalkan lapis lain."
 _CELL_TOKEN = re.compile(r"^([^:+,\s]+):([^:+,\s]+(?:\+[^:+,\s]+)*)$")
+
+
+def sequential_cause(rec):
+    """Sebab rekaman terbaru sebuah sel memaksa versinya diadmisi sekuensial, atau None:
+    `parallel-unconfirmed` (mode apa pun), atau `parallel <reason>` untuk rekaman ber-
+    `browser_mode: parallel` ber-reason di PARALLEL_LAUNCH_REASONS. Crash anak seutuhnya
+    (tanpa hasil versi, `browser_mode` null) tak memaksa: mode & sebabnya tak diketahui."""
+    reason = rec.get("reason")
+    if reason == UNCONFIRMED_REASON:
+        return reason
+    if rec.get("browser_mode") == "parallel" and reason in PARALLEL_LAUNCH_REASONS:
+        return f"parallel {reason}"
+    return None
 
 
 class InputError(Exception):
@@ -1169,7 +1185,8 @@ def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
     """`--scenarios-from-failed` (cell-contract.md > Failed-only rerun, CAP-4): seed `--scenarios`
     dari histori SATU sel. Return string `nama,nama` (urut) atau None = run skenario penuh.
 
-    Rekaman acuan = rekaman valid TERBARU ber-`scenario_set: full` (boot & kesegaran apa pun);
+    Rekaman acuan = rekaman valid TERBARU ber-`scenario_set: full` yang konklusif (pass/fail;
+    boot & kesegaran apa pun; `pl.failed_set_record`, aturan yang sama dgn plan);
     seed = `failed_set`-nya, diurutkan. None (satu baris alasan ke stderr) bila: histori tak
     terbaca, tak ada rekaman full, failed set kosong, atau ada nama ber-`,` / ber-whitespace di
     tepi (tak bisa pulang-pergi lewat seed berpemisah koma). Ekor rusak tak mengubah apa pun
@@ -1181,15 +1198,15 @@ def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
     except pl.PlanInputError as e:
         log(f"scenarios-from-failed: {e} — run skenario penuh")
         return None
-    rec = pl._newest(records, lambda r: r.get("scenario_set") == "full")
+    rec = pl.failed_set_record(records)
     if rec is None:
-        log(f"scenarios-from-failed: {cell} belum punya rekaman scenario_set full ({path}) — "
-            "run skenario penuh")
+        log(f"scenarios-from-failed: {cell} belum punya rekaman scenario_set full yang "
+            f"konklusif ({path}) — run skenario penuh")
         return None
     names = sorted(pl.failed_set(rec))
     if not names:
-        log(f"scenarios-from-failed: failed set rekaman full terbaru {cell} kosong — run "
-            "skenario penuh")
+        log(f"scenarios-from-failed: failed set rekaman full konklusif terbaru {cell} kosong "
+            "— run skenario penuh")
         return None
     bad = [n for n in names if "," in n or n != n.strip()]
     if bad:
@@ -1413,8 +1430,9 @@ class _SlotRun:
     def _unconfirmed_versions(self, cfg_browsers):
         """Versi yang WAJIB diadmisi biaya 1 sekuensial: salah satu sel terkonfigurasinya
         (browser terkonfigurasi x versi itu, bukan cuma engine yang diminta `--cells`) punya
-        rekaman TERBARU ber-reason `parallel-unconfirmed` (cell-contract.md > Parallel browsers
-        > Parallel-only failures). Dibaca SEKALI, sebelum admisi.
+        rekaman TERBARU yang `sequential_cause`-nya terisi: reason `parallel-unconfirmed`
+        (cell-contract.md > Parallel browsers > Parallel-only failures), atau mode paralel dgn
+        reason `crash`/`launch-error` (> Slots). Dibaca SEKALI, sebelum admisi.
 
         Histori tak terbaca, atau ber-ekor rusak (rekaman terbaru sel itu tak diketahui),
         juga memaksa sekuensial — mode yang temuannya tak butuh konfirmasi, jadi tebakan yang
@@ -1434,8 +1452,9 @@ class _SlotRun:
                              f"terbarunya tak diketahui; versi {ver} diadmisi biaya 1 sekuensial")
                     forced.add(ver)
                     break
-                if records and records[-1].get("reason") == UNCONFIRMED_REASON:
-                    self.log(f"versi {ver}: rekaman terbaru {ver}:{b} = {UNCONFIRMED_REASON} — "
+                why = sequential_cause(records[-1]) if records else None
+                if why is not None:
+                    self.log(f"versi {ver}: rekaman terbaru {ver}:{b} = {why} — "
                              "diadmisi biaya 1 sekuensial (--sequential-browsers)")
                     forced.add(ver)
                     break

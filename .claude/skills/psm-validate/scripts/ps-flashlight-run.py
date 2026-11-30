@@ -608,8 +608,10 @@ LOCK_DIR = Path(tempfile.gettempdir()) / "psm-locks"
 # Keeper container warm (cell-contract.md > Warm container, CAP-5): `<WARM_DIR>/<warm-id>/`
 # memuat `starting`, `lease` dan `session.json`; `<WARM_DIR>/<warm-id>.result.json` = `-o`
 # keeper yang keluar sebelum session.json. Di luar psm-jobs/ (yang *.json-nya entri proses);
-# tes mengalihkannya bersama JOB_REGISTRY & LOCK_DIR.
-WARM_DIR = Path(tempfile.gettempdir()) / "psm-warm"
+# tes mengalihkannya bersama JOB_REGISTRY & LOCK_DIR. Per euid (`psm-warm-<euid>`): isinya state
+# milik satu pengguna, jadi folder uid lain (mis. sekali run lewat sudo) tak mematikan warm
+# pengguna ini; psm-jobs/psm-locks tetap bersama karena kuota slot berlaku se-daemon.
+WARM_DIR = Path(tempfile.gettempdir()) / f"psm-warm-{os.geteuid()}"
 WARM_SESSION = "session.json"
 WARM_STARTING = "starting"
 WARM_LEASE = "lease"

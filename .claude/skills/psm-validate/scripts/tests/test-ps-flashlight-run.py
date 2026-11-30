@@ -1447,8 +1447,10 @@ def test_cap5_warm():
     import time as _t
     ok = True
     print("\n[CAP-5: WARM_DIR, kepercayaan, idle, list-jobs warm]")
-    ok &= check("WARM_DIR = <tmp>/psm-warm, bersebelahan dgn JOB_REGISTRY & LOCK_DIR",
-                mod.WARM_DIR == Path(tempfile.gettempdir()) / "psm-warm"
+    ok &= check("WARM_DIR = <tmp>/psm-warm-<euid> (per pengguna), bersebelahan dgn "
+                "JOB_REGISTRY & LOCK_DIR (bersama)",
+                mod.WARM_DIR == Path(tempfile.gettempdir()) / f"psm-warm-{os.geteuid()}"
+                and mod.JOB_REGISTRY.name == "psm-jobs" and mod.LOCK_DIR.name == "psm-locks"
                 and mod.WARM_DIR.parent == mod.JOB_REGISTRY.parent == mod.LOCK_DIR.parent)
     ok &= check("idle = fase tunggu (juga idle#2); fase lain tetap bukan",
                 mod.is_wait_phase("idle") and mod.is_wait_phase("idle#2")

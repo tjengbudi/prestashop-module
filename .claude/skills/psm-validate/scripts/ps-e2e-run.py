@@ -79,7 +79,9 @@ BROWSER PARALEL (CAP-7, cell-contract.md > Parallel browsers):
     engine lain sukses → pass ulang `browser:<engine>#2` yang menggantikan pass pertama; engine
     bertemuan, atau yang men-drive skenario bertemuan di engine mana pun → `rerun-seq:<engine>`.
     Temuan paralel yang tak terulang pindah ke `parallel_only` (tak memblok); snapshot/health/
-    reset gagal = `inconclusive`, reason `parallel-unconfirmed`. Exit code melihat hasil terkonfirmasi.
+    reset gagal, atau rerun tanpa temuan yang tak menilai langkah temuan paralel (login BO rerun
+    gagal / skenario tak ter-drive) = `inconclusive`, reason `parallel-unconfirmed`. Exit code
+    melihat hasil terkonfirmasi.
 
 CONTAINER WARM (CAP-5, cell-contract.md > Warm container; flag diset ps-run-layer --warm SAJA):
   - `--keep-warm --job-id <warm-id> --warm-owner <token> --warm-ttl <menit> -o <hasil>` (tepat
@@ -2003,19 +2005,37 @@ def _merge_rerun(cell, eng, full_ver, scenarios, finished):
     authored_assertions, bo_authed, launch_error, console_errors, screenshots, finished_at;
     started_at & scenario_spans tetap dari lockstep. `findings` = temuan rerun; temuan paralel
     yang (skenario, step, aksi)-nya tak ada di sana pindah ke `parallel_only`; `inconclusive` =
-    pass pertama ∪ rerun (dedup pada kunci itu)."""
+    pass pertama ∪ rerun (dedup pada kunci itu).
+
+    Temuan paralel yang langkahnya TAK DINILAI rerun (kuncinya ada di `inconclusive` rerun
+    sendiri, mis. login BO gagal, atau skenarionya tak ada di `scenarios_run` rerun, mis. gagal
+    luncur) tak terbukti hilang: bila rerun tak punya temuan sama sekali, sel jadi
+    `inconclusive` reason `parallel-unconfirmed` (semua temuan paralel ke `parallel_only`,
+    entri `rerun-seq: …` di `errors`), sehingga run berikutnya versi ini sekuensial. Bila rerun
+    punya temuan, sel `fail` seperti biasa dan temuan tak-dinilai itu ikut `parallel_only`."""
     first_findings = list(cell.get("findings") or [])
     first_inc = list(cell.get("inconclusive") or [])
     _fill_cell(cell, eng, full_ver, scenarios)
     cell["finished_at"] = finished
     confirmed = {_finding_key(f) for f in cell["findings"]}
+    rerun_inc = {_finding_key(i) for i in cell["inconclusive"]}
+    rerun_ran = set(cell.get("scenarios_run") or [])
     cell["parallel_only"] = [f for f in first_findings if _finding_key(f) not in confirmed]
+    unjudged = [f for f in cell["parallel_only"]
+                if _finding_key(f) in rerun_inc or f.get("scenario") not in rerun_ran]
     seen, merged = set(), []
     for item in first_inc + cell["inconclusive"]:
         if _finding_key(item) not in seen:
             seen.add(_finding_key(item))
             merged.append(item)
     cell["inconclusive"] = merged
+    if unjudged and not cell["findings"]:
+        keys = ", ".join(f"{f.get('scenario')}#{f.get('step')} {f.get('action')}"
+                         for f in unjudged[:5])
+        more = f" (+{len(unjudged) - 5} lagi)" if len(unjudged) > 5 else ""
+        _child_state(cell, "parallel-unconfirmed",
+                     [f"rerun-seq: {len(unjudged)} langkah temuan paralel tak dinilai: "
+                      f"{keys}{more}"])
 
 
 def _confirmation_plan(cells, first, scenarios):

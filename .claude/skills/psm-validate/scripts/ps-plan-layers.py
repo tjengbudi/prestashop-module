@@ -651,6 +651,15 @@ def diverges(records, fingerprint):
     return False
 
 
+def failed_set_record(records):
+    """Rekaman acuan failed set (cell-contract.md > Failed-only rerun): rekaman valid TERBARU
+    ber-`scenario_set: full` yang KONKLUSIF (state efektif pass/fail), boot & kesegaran apa pun.
+    Rekaman inconclusive (boot gagal, crash, parallel-unconfirmed) dilewati, jadi gangguan
+    infra tak mengosongkan failed set. None bila tak ada."""
+    return _newest(records, lambda r: r.get("scenario_set") == "full"
+                   and record_state(r)["conclusive"])
+
+
 def failed_set(rec):
     """Failed set record (Failed-only rerun): union `findings[].scenario` & `inconclusive[].scenario`.
 
@@ -786,7 +795,7 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
     if step == "focus" and recorded and not diverges(focus_recs, fingerprint):
         warm = not any(r.get("session") == session and r.get("reason") in WARM_BLOCK_REASONS
                        for r in focus_recs)
-        latest_full = _newest(focus_recs, lambda r: r.get("scenario_set") == "full")
+        latest_full = failed_set_record(focus_recs)
         if latest_full is not None and failed_set(latest_full):
             scenarios = "failed-only"
 

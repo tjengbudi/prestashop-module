@@ -2471,13 +2471,14 @@ def _cost_of(fake):
                          "--sequential-browsers" in c) for c in fake.cmds}
 
 
-def _seed_hist(rep, ver, browser, *reasons, corrupt_tail=False):
-    """Histori sel berisi rekaman minimal (urutan = urutan append; terakhir = terbaru)."""
+def _seed_hist(rep, ver, browser, *reasons, corrupt_tail=False, mode=None):
+    """Histori sel berisi rekaman minimal (urutan = urutan append; terakhir = terbaru).
+    `mode` = `browser_mode` tiap rekaman (null bila tak diberikan)."""
     path = PL.history_path(rep, "mymod", ver, browser)
     for i, reason in enumerate(reasons):
         PL.append_record(path, {"version": ver, "browser": browser, "started_at": _iso(i),
                                 "state": "inconclusive" if reason else "pass",
-                                "reason": reason})
+                                "reason": reason, "browser_mode": mode})
     if corrupt_tail:
         with open(path, "a", encoding="utf-8") as f:
             f.write("{rusak\n")
@@ -2556,7 +2557,23 @@ def test_e2e_cap7_unconfirmed_history():
              ("2", False), ("1", True)),
             ("ekor histori rusak -> dipaksa sekuensial (rekaman terbaru tak diketahui)",
              lambda rep: _seed_hist(rep, "8.1", "chromium", None, corrupt_tail=True),
-             ("2", False), ("1", True))):
+             ("2", False), ("1", True)),
+            # Grup C butir 5: worker crash / gagal luncur di mode paralel -> run berikut sekuensial
+            ("8.1:chromium terbaru paralel crash (worker)",
+             lambda rep: _seed_hist(rep, "8.1", "chromium", "crash", mode="parallel"),
+             ("2", False), ("1", True)),
+            ("8.1:firefox terbaru paralel launch-error",
+             lambda rep: _seed_hist(rep, "8.1", "firefox", "launch-error", mode="parallel"),
+             ("2", False), ("1", True)),
+            ("crash anak seutuhnya (browser_mode null) -> tak dipaksa",
+             lambda rep: _seed_hist(rep, "8.1", "chromium", "crash"),
+             ("2", False), ("2", False)),
+            ("launch-error di mode sekuensial -> tak dipaksa",
+             lambda rep: _seed_hist(rep, "8.1", "chromium", "launch-error", mode="sequential"),
+             ("2", False), ("2", False)),
+            ("paralel crash LAMA, terbaru pass -> tak dipaksa",
+             lambda rep: _seed_hist(rep, "8.1", "chromium", "crash", None, mode="parallel"),
+             ("2", False), ("2", False))):
         with tempfile.TemporaryDirectory() as tmp:
             rep, m = _e2e_env(tmp)
             cfg = _cfg(tmp, browsers="chromium,firefox,webkit")
@@ -2571,7 +2588,8 @@ def test_e2e_cap7_unconfirmed_history():
                         rc == 0 and cost.get("9.1") == want91 and cost.get("8.1") == want81)
             if want81[1]:
                 ok &= check(f"{label}: alasan pemaksaan di-log", "8.1" in err
-                            and ("parallel-unconfirmed" in err or "rusak" in err))
+                            and ("parallel-unconfirmed" in err or "rusak" in err
+                                 or "parallel crash" in err or "parallel launch-error" in err))
     return ok
 
 
@@ -2675,11 +2693,15 @@ def _scen_tokens(cmd):
 
 def _rec_full(rep, ver, browser, state="fail", findings=(), inconclusive=(), scenario_set="full",
               **more):
-    """Rekaman minimal yang valid di histori sel (scenario_set/failed set yang dibaca runner)."""
+    """Rekaman valid di histori sel (scenario_set/failed set yang dibaca runner), lengkap
+    INCOMPLETE_KEYS supaya pass/fail-nya konklusif (failed set hanya dari rekaman konklusif)."""
     path = PL.history_path(rep, "mymod", ver, browser)
     n = len(PL.read_history(path, ver, browser)[0])
     rec = {"version": ver, "browser": browser, "started_at": _iso(100 + n), "state": state,
-           "reason": None, "scenario_set": scenario_set,
+           "reason": None, "scenario_set": scenario_set, "session": "s" * 16,
+           "source_fingerprint": "fp", "image_tag": "9.1.4-nginx", "boot": "cold",
+           "install": {"ok": True}, "authored_assertions": 1, "scenario_notes": [],
+           "browser_notes": [],
            "findings": [{"scenario": s, "step": 1, "action": "expect_text"} for s in findings],
            "inconclusive": [{"scenario": s} for s in inconclusive]}
     rec.update(more)
@@ -2773,11 +2795,18 @@ def test_e2e_cap4_scenarios_from_failed():
          reason="' a'")
     pick({"findings": ["X", "a "]}, label="failed set {X, 'a '} (spasi belakang)", want=None,
          reason="'a '")
-    # Item 26 (party-mode 2026-11-29): rekaman full terbaru APA PUN state-nya — inconclusive full
-    # dgn failed set kosong sesudah fail {X} -> run penuh, alasan di stderr.
+    # Grup C butir 2 (deferred item 26, diputuskan Budi 2026-11-30): failed set dari rekaman full
+    # KONKLUSIF terbaru — inconclusive full sesudah fail {X} dilewati -> tetap --scenarios=X.
     pick(fx, {"state": "inconclusive", "reason": "errors"},
-         label="full fail {X} lalu full inconclusive (failed set kosong)", want=None,
-         reason="kosong")
+         label="full fail {X} lalu full inconclusive (dilewati)", want="X")
+    pick(fx, {"state": "inconclusive", "reason": "parallel-unconfirmed",
+              "findings": [], "parallel_only": [{"scenario": "Q"}]},
+         label="full fail {X} lalu full parallel-unconfirmed (dilewati)", want="X")
+    pick(fx, {"state": "pass", "authored_assertions": None},
+         label="full fail {X} lalu pass incomplete-record (tak konklusif, dilewati)", want="X")
+    pick({"state": "inconclusive", "reason": "errors", "findings": ["X"]},
+         label="hanya full inconclusive (tak ada rekaman full konklusif)", want=None,
+         reason="belum punya")
     pick({"state": "fail", "findings": ["Z"], "scenario_set": "partial"},
          label="hanya rekaman partial (tak ada rekaman full)", want=None, reason="belum punya")
 
