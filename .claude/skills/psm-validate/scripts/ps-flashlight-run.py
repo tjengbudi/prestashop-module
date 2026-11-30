@@ -1409,9 +1409,12 @@ def _teardown(session):
             if session.get("tmpdir"):
                 shutil.rmtree(session["tmpdir"], ignore_errors=True)
         else:
+            # `-v` (lewat _rm_command, sama dgn --cleanup-orphans) setara `compose down -v`: tanpa
+            # itu tiap run manual meninggalkan volume anonim DB ~200 MB tak berlabel yang tak
+            # bisa direklaim siapa pun selain `prune` (dilarang).
             for c in (session.get("ps_container"), session.get("db")):
                 if c:
-                    _teardown_cmd(["docker", "rm", "-f", c], ph)
+                    _teardown_cmd(_rm_command("container", c), ph)
             if session.get("network"):
                 _teardown_cmd(["docker", "network", "rm", session["network"]], ph)
 

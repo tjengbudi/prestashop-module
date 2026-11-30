@@ -1090,6 +1090,14 @@ def test_progress_log():
             ok &= check("bring-up manual: docker menggantung -> error berpesan, bukan hang/crash",
                         (lambda r: r[1] is not None and "timeout" in r[1] and r[0] is not None)(
                             mod._bring_up_manual("/m", "img", "db", "localhost:8000", 5)))
+            torn = []
+            mod.subprocess.run = lambda cmd, **kw: (torn.append(cmd),
+                                                    subprocess.CompletedProcess(cmd, 0, "", ""))[1]
+            mod._teardown({"mode": "manual", "ps_container": "c1", "db": "c2", "network": "n1"})
+            ok &= check("teardown manual: container dibongkar dgn -v (volume anonim DB tak bocor), "
+                        "container dulu baru network",
+                        torn == [["docker", "rm", "-f", "-v", "c1"], ["docker", "rm", "-f", "-v", "c2"],
+                                 ["docker", "network", "rm", "n1"]])
             mod.subprocess.run = saved[3]
 
             # DONE selalu ditulis — juga saat crash
