@@ -5049,6 +5049,61 @@ def test_group_e_uv_exit2():
     return ok
 
 
+def test_shadow_events():
+    """Mode bayangan: run penuh dibandingkan dgn bukti yang AKAN dipakai ulang (kelas tpl)."""
+    ok = True
+    pl = mod.plan_layers()
+
+    def payload(good):
+        return lambda ver: {"module": "mymod", "docker_available": True, "status": "ran",
+                            "pass": good, "versions": {ver: {
+                                "pass": good, "tag": "t", "errors": [],
+                                "install": {"ok": good, "no_verdict": False}}}}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _mod_dir(tmp)
+        (Path(m) / "mymod.php").write_text("<?php // v1", encoding="utf-8")
+        tpl = Path(m) / "views" / "templates" / "hook" / "a.tpl"
+        tpl.parent.mkdir(parents=True)
+        tpl.write_text("{* v1 *}", encoding="utf-8")
+        argv = ["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                "--reports-dir", rep, "--per-version"]
+        log = pl.shadow_log_path(rep, "mymod")
+
+        rc, _ = _run_main(argv, FakeChildren(payload_for=payload(True)))
+        ok &= check("bayangan: run pertama -> manifest tersimpan, belum ada event",
+                    rc == 0 and any(pl.manifest_dir(rep).glob("mymod-*.json"))
+                    and not log.exists())
+        tpl.write_text("{* v2 *}", encoding="utf-8")
+        rc, _ = _run_main(argv, FakeChildren(payload_for=payload(True)))
+        evs = pl.read_shadow_log(rep, "mymod")
+        ok &= check("bayangan: hanya tpl berubah, hasil sama -> event match kelas tpl",
+                    len(evs) == 1 and evs[0]["outcome"] == "match"
+                    and evs[0]["classes"] == ["tpl"] and evs[0]["layer"] == "flashlight"
+                    and evs[0]["changed"] == ["views/templates/hook/a.tpl"])
+        tpl.write_text("{* v3 *}", encoding="utf-8")
+        rc, _ = _run_main(argv, FakeChildren(payload_for=payload(False)))
+        evs = pl.read_shadow_log(rep, "mymod")
+        ok &= check("bayangan: tpl berubah & install kini gagal -> event miss",
+                    len(evs) == 2 and evs[1]["outcome"] == "miss"
+                    and evs[1]["after"]["blocking"] == ["flashlight-install"])
+        (Path(m) / "mymod.php").write_text("<?php // v2", encoding="utf-8")
+        rc, _ = _run_main(argv, FakeChildren(payload_for=payload(False)))
+        ok &= check("bayangan: PHP berubah -> bukan kandidat, tak ada event baru",
+                    len(pl.read_shadow_log(rep, "mymod")) == 2)
+        tpl.write_text("{* v4 *}", encoding="utf-8")
+        argv_s = ["--layer", "scenario", "--module", m, "--versions", "9.1",
+                  "--reports-dir", rep, "--per-version"]
+        _run_main(argv_s, FakeChildren())
+        tpl.write_text("{* v5 *}", encoding="utf-8")
+        _run_main(argv_s, FakeChildren())
+        evs = pl.read_shadow_log(rep, "mymod")
+        ok &= check("bayangan: lapis scenario tanpa skenario -> event inconclusive (tak dihitung)",
+                    evs[-1]["layer"] == "scenario" and evs[-1]["outcome"] == "inconclusive")
+    return ok
+
+
 def main():
     ok = True
     for name, fn in (("test_pure", test_pure),
@@ -5071,6 +5126,7 @@ def main():
                      ("test_shot_dirs_survive_separate_invocations",
                       test_shot_dirs_survive_separate_invocations),
                      ("test_per_version_persist", test_per_version_persist),
+                     ("test_shadow_events", test_shadow_events),
                      ("test_merge_only", test_merge_only),
                      ("test_modes_exclusive_and_passthrough", test_modes_exclusive_and_passthrough),
                      ("test_consumed_by_aggregate", test_consumed_by_aggregate),

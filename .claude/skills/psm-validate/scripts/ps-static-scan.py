@@ -538,10 +538,13 @@ def main():
               "(dari ps-plan-layers.py --new-session)", file=sys.stderr)
         return 2
     try:
-        layers_fp = _pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
+        layers_fp, layers_manifest = _pl.file_manifest(module_dir, args.reports_dir,
+                                                       scope="layers")
     except _pl.PlanInputError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    # Manifest fingerprint ini untuk mode bayangan (file mana berubah sejak bukti ini).
+    _pl.save_manifest(args.reports_dir, module_dir.name, layers_fp, layers_manifest)
     try:
         rules = json.loads(Path(args.rules).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:

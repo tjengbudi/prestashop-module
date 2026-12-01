@@ -2826,6 +2826,58 @@ def merge_only_e2e(args, log):
     return 0
 
 
+def shadow_verdict(layer, payload, ver):
+    """Vonis satu (lapis, versi) yang dibandingkan mode bayangan — dihitung fungsi lapis
+    ps-aggregate yang SAMA dengan vonis: (konklusif, jumlah error, temuan pemblokir)."""
+    agg = aggregate()
+    fn = agg.flashlight_layer if layer == "flashlight" else agg.scenario_layer
+    res = fn(payload, ver)
+    blocking = sorted({str(f.get("id") or f.get("message", ""))[:120]
+                       for f in res.get("findings") or []
+                       if isinstance(f, dict) and f.get("severity") == agg.ERROR})
+    return {"conclusive": bool(res.get("conclusive")), "errors": res.get("errors", 0),
+            "blocking": blocking}
+
+
+def record_shadow_events(pl, args, mod_name, pairs, canonical_out, layers_fp, layers_manifest,
+                         classes, run_seconds, log):
+    """Satu event per versi yang bayangannya would_reuse: hasil run penuh ini vs bukti lama.
+
+    outcome: `match` (vonis sama — reuse akan aman), `miss` (beda — reuse akan
+    menyembunyikannya), `inconclusive` (salah satu sisi tak konklusif; tak dihitung).
+    Ditulis ke `<module>-shadow.jsonl` (run-phases.md > Mode bayangan).
+    """
+    if args.layer not in pl.SHADOW_LAYERS:
+        return
+    for ver, payload in pairs:
+        if not (payload.get("versions") or {}):
+            continue
+        old_path = (per_version_file(args.reports_dir, args.module, args.layer, ver)
+                    if args.per_version else canonical_out)
+        try:
+            old = json.loads(Path(old_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        sh = pl.shadow_for_payload(old, [ver], args.layer, layers_fp, layers_manifest,
+                                   args.reports_dir, mod_name, classes)
+        if not (sh and sh["would_reuse"]):
+            continue
+        before, after = shadow_verdict(args.layer, old, ver), shadow_verdict(args.layer,
+                                                                             payload, ver)
+        if not (before["conclusive"] and after["conclusive"]):
+            outcome = "inconclusive"
+        else:
+            outcome = "match" if before == after else "miss"
+        event = {"at": datetime.now(timezone.utc).isoformat(), "session": args.session,
+                 "layer": args.layer, "version": ver, "classes": sh["classes"],
+                 "changed": sh["changed"], "changed_count": sh["changed_count"],
+                 "from_fingerprint": sh["from_fingerprint"], "to_fingerprint": layers_fp,
+                 "outcome": outcome, "before": before, "after": after,
+                 "run_seconds": round(run_seconds, 1)}
+        pl.append_record(pl.shadow_log_path(args.reports_dir, mod_name), event)
+        log(f"bayangan {args.layer} {ver}: {outcome} (kelas {', '.join(sh['classes'])})")
+
+
 def main(argv=None):
     # allow_abbrev=False: `--scenarios …` yang diketik SEBELUM `--` (mestinya passthrough) akan
     # diam-diam menyalakan `--scenarios-from-failed` lewat singkatan awalan. Flag skrip ini
@@ -3021,11 +3073,15 @@ def main(argv=None):
     # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
     # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
     pl = plan_layers()
+    mod_name = Path(args.module).resolve().name
     try:
-        layers_fp = pl.source_fingerprint(args.module, args.reports_dir, scope="layers")
+        layers_fp, layers_manifest = pl.file_manifest(args.module, args.reports_dir,
+                                                      scope="layers")
+        change_classes = pl.load_change_classes()
     except pl.PlanInputError as e:
         log(f"error: {e}")
         return 2
+    pl.save_manifest(args.reports_dir, mod_name, layers_fp, layers_manifest)
 
     # Direktori bukti dibuat manual, bukan lewat context manager: pada kegagalan pasca-spawn
     # ia SENGAJA dipertahankan. Run empat lapis bisa berarti puluhan menit boot Docker, dan
@@ -3062,6 +3118,13 @@ def main(argv=None):
 
         for _v, payload in pairs:
             pl.stamp_versions(payload, layers_fp, args.session)
+        # Mode bayangan: SEBELUM bukti lama ditimpa, bandingkan dgn bukti yang plan akan pakai
+        # ulang seandainya kelas perubahannya dinyalakan. Gagal tulis log tak fatal.
+        try:
+            record_shadow_events(pl, args, mod_name, pairs, output, layers_fp, layers_manifest,
+                                 change_classes, time.time() - started, log)
+        except pl.PlanInputError as e:
+            log(f"peringatan: log bayangan tak tertulis ({e})")
         payloads = [p for _v, p in pairs]
         try:
             result = merge_toplevel(payloads, merge_versions_field(payloads))

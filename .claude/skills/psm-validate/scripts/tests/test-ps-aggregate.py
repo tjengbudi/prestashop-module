@@ -1529,6 +1529,23 @@ def main():
         ok &= check("rilis: cap sesi ini tapi isi module lain -> ready False",
                     out is not None and out["ready"] is False)
 
+    # Mode bayangan: shadow_summary dari <module>-shadow.jsonl (tak menggerbang ready).
+    with tempfile.TemporaryDirectory() as td:
+        env = Env(td, versions="9.1")
+        env.seed_all()
+        rc, err, out = env.run()
+        ok &= check("bayangan: tanpa log -> shadow_summary absen",
+                    out is not None and "shadow_summary" not in out)
+        for oc in ("match", "miss"):
+            pl.append_record(pl.shadow_log_path(env.rep, "mymod"),
+                             {"classes": ["tpl"], "outcome": oc, "run_seconds": 100})
+        rc, err, out = env.run()
+        sm = (out or {}).get("shadow_summary", {}).get("tpl", {})
+        ok &= check("bayangan: log ada -> shadow_summary per kelas, ready tak terpengaruh",
+                    sm.get("match") == 1 and sm.get("miss") == 1
+                    and sm.get("ready_to_enable") is False and sm.get("enabled") is False
+                    and out["ready"] is True)
+
     # CAP-1 Aggregate: versions[ver].reached dgn --session (cell-contract.md > Aggregate).
     other = "zyxwvutsrq987654"
 

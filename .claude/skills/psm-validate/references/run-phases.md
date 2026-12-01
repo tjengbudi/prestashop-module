@@ -56,6 +56,30 @@ sesi ini (jadi tier dimulai lagi dari canary) — dan agregat `--release --sessi
 `release_grade`. Mode harian tak pernah mengklaim `release_grade`; vonis yang akan dikapalkan ke
 toko orang lewat mode rilis.
 
+### Mode bayangan (kelas perubahan)
+
+File yang hanya menyentuh tampilan — kelas di `assets/change-classes.json`: `css-js`
+(`views/css|js|img/`) dan `tpl` (`views/templates/**/*.tpl`) — kemungkinan besar tak mengubah
+hasil Lapis 2 (install + phpstan) dan Lapis 5 (skenario kondisi-rusak). "Kemungkinan besar"
+bukan bukti, jadi kelas diuji dulu sebelum boleh melewati rerun:
+
+1. Tiap produsen bukti (plan, ps-static-scan, ps-run-layer) menyimpan manifest fingerprint
+   "layers"-nya (`<psm_reports_dir>/manifests/<module>-<fp>.json`, 40 terbaru per module).
+2. Plan: entri Lapis 2/5 yang rerun karena isi berubah membawa `shadow` — `would_reuse`,
+   `classes`, `changed`, `blocking` (file yang memaksa rerun). Lapis 1 dan 4 selalu diulang.
+3. ps-run-layer Lapis 2/5: sebelum bukti lama ditimpa, bila bayangannya `would_reuse`, vonis
+   run penuh dibandingkan dgn bukti lama lewat fungsi lapis agregat (konklusif, jumlah error,
+   temuan pemblokir) → satu event per versi di `<module>-shadow.jsonl`: `match` (reuse akan
+   aman), `miss` (reuse akan menyembunyikan perubahan), `inconclusive` (tak dihitung).
+4. Agregat memancarkan `shadow_summary` per kelas (`events`, `match`, `miss`, `inconclusive`,
+   `run_seconds_median`, `enabled`, `ready_to_enable` = ≥ 10 event konklusif dan nol `miss`).
+   Tak pernah menggerbang `ready`.
+5. Kelas baru benar-benar melewati rerun setelah Budi menyalakannya:
+   `psm_incremental_classes: tpl` (dipisah koma) di config psm. Plan lalu memakai ulang Lapis
+   2/5 bila **semua** file yang berubah ada di kelas yang menyala (`incremental: true`, alasan
+   menyebut kelasnya). Mode rilis tak pernah memakainya. Satu `miss` sesudah menyala → laporkan
+   dan tawarkan mematikan kelas itu.
+
 ## Pantau run Docker (anti-macet)
 
 Skrip lapis Docker (flashlight/e2e/scenario) menulis satu baris per kejadian ke log kemajuan.

@@ -1321,6 +1321,129 @@ def test_evidence_and_release():
     return ok
 
 
+def test_shadow_plan():
+    """Mode bayangan sisi plan: manifest, kelas perubahan, keputusan bayangan, penyalaan."""
+    print("\n== mode bayangan (plan) ==")
+    ok = True
+    classes = mod.load_change_classes()
+    ok &= check("kelas bawaan: css-js & tpl, stale memuat static",
+                [c["id"] for c in classes] == ["css-js", "tpl"]
+                and all("static" in c["stale"] for c in classes))
+    ok &= check("classify: css/js/tpl masuk kelasnya; php di views/templates & tpl di luar "
+                "views -> di luar kelas",
+                mod.classify_file("views/css/front.css", classes) == "css-js"
+                and mod.classify_file("views/js/a.JS", classes) == "css-js"
+                and mod.classify_file("views/templates/hook/p.tpl", classes) == "tpl"
+                and mod.classify_file("views/templates/hook/p.php", classes) is None
+                and mod.classify_file("mails/en/x.tpl", classes) is None)
+    d = mod.shadow_decision("flashlight", {"a.php": "f:1", "views/templates/x.tpl": "f:1"},
+                            {"a.php": "f:1", "views/templates/x.tpl": "f:2"}, classes)
+    ok &= check("decision: hanya tpl berubah -> flashlight would_reuse",
+                d["would_reuse"] is True and d["classes"] == ["tpl"] and d["blocking"] == [])
+    d = mod.shadow_decision("static", {"views/templates/x.tpl": "f:1"},
+                            {"views/templates/x.tpl": "f:2"}, classes)
+    ok &= check("decision: static selalu basi utk kelas apa pun",
+                d["would_reuse"] is False and d["blocking"] == ["views/templates/x.tpl"])
+    d = mod.shadow_decision("scenario", {"a.php": "f:1"},
+                            {"a.php": "f:2", "views/css/new.css": "f:9"}, classes)
+    ok &= check("decision: PHP ikut berubah -> tak would_reuse, PHP di blocking",
+                d["would_reuse"] is False and d["blocking"] == ["a.php"]
+                and d["classes"] == ["css-js"] and d["changed_count"] == 2)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        bad = root / "c.json"
+        for name, cls in (("id tak sah", {"id": "A B", "prefixes": ["v/"], "suffixes": [".x"],
+                                           "stale": ["static"]}),
+                          ("stale tanpa static", {"id": "a", "prefixes": ["v/"],
+                                                  "suffixes": [".x"], "stale": ["flashlight"]}),
+                          ("prefix tanpa '/'", {"id": "a", "prefixes": ["v"],
+                                                "suffixes": [".x"], "stale": ["static"]})):
+            bad.write_text(json.dumps({"classes": [cls]}), encoding="utf-8")
+            ok &= check(f"kelas perubahan: {name} -> PlanInputError",
+                        _raises(lambda: mod.load_change_classes(bad)))
+        cfg = root / "cfg.json"
+        cfg.write_text(json.dumps({"psm_incremental_classes": "TPL, css-js"}), encoding="utf-8")
+        ok &= check("config: psm_incremental_classes dinormalisasi",
+                    mod.configured_incremental_classes(cfg, classes) == {"tpl", "css-js"})
+        cfg.write_text(json.dumps({"psm_incremental_classes": "php"}), encoding="utf-8")
+        ok &= check("config: kelas tak dikenal -> PlanInputError",
+                    _raises(lambda: mod.configured_incremental_classes(cfg, classes), "php"))
+
+        # manifest: simpan/muat + pangkas
+        rep = root / "rep"
+        for i in range(mod.MANIFEST_KEEP + 3):
+            mod.save_manifest(rep, "mymod", f"{i:064x}", {"a": f"f:{i}"})
+        ok &= check("manifest: simpan/muat & dipangkas ke MANIFEST_KEEP",
+                    mod.load_manifest(rep, "mymod", f"{mod.MANIFEST_KEEP + 2:064x}")
+                    == {"a": f"f:{mod.MANIFEST_KEEP + 2}"}
+                    and len(list(mod.manifest_dir(rep).glob("mymod-*.json")))
+                    == mod.MANIFEST_KEEP)
+
+        # ringkasan
+        evs = ([{"classes": ["tpl"], "outcome": "match", "run_seconds": 300}] * 10
+               + [{"classes": ["css-js"], "outcome": "match"},
+                  {"classes": ["css-js"], "outcome": "miss"},
+                  {"classes": ["css-js"], "outcome": "inconclusive"}])
+        sm = mod.shadow_summary(evs, {"css-js"})
+        ok &= check("ringkasan: tpl 10 match -> ready_to_enable; css-js miss -> tidak",
+                    sm["tpl"]["ready_to_enable"] is True and sm["tpl"]["match"] == 10
+                    and sm["tpl"]["run_seconds_median"] == 300.0
+                    and sm["css-js"]["ready_to_enable"] is False
+                    and sm["css-js"]["inconclusive"] == 1 and sm["css-js"]["enabled"] is True)
+
+        # CLI end-to-end: bukti flashlight 9.1 bercap fingerprint lama + manifest tersimpan
+        m = _module(root)
+        tpl = m / "views" / "templates" / "hook" / "a.tpl"
+        tpl.parent.mkdir(parents=True)
+        tpl.write_text("{* v1 *}", encoding="utf-8")
+        reports = root / "reports"
+        reports.mkdir()
+        fp0, man0 = mod.file_manifest(m, reports)
+        ok &= check("file_manifest: fingerprint == source_fingerprint(scope=layers)",
+                    fp0 == mod.source_fingerprint(m, reports, scope="layers"))
+        mod.save_manifest(reports, "mymod", fp0, man0)
+        tag = mod.fl.resolve_tag(mod.fl.parse_tag_map(None, None), "9.1")
+        lay = {"versions": {"9.1": {"pass": True, "tag": tag}}}
+        mod.stamp_versions(lay, fp0, SESSION)
+        (reports / "mymod-flashlight-9.1.json").write_text(json.dumps(lay), encoding="utf-8")
+        tpl.write_text("{* v2 *}", encoding="utf-8")
+
+        def _fl(*extra, cfg_extra=None):
+            c = root / "pcfg.json"
+            c.write_text(json.dumps({"psm_target_versions": "1.7.8,8.1,9.1",
+                                     "psm_e2e_browsers": "chromium,firefox",
+                                     **(cfg_extra or {})}), encoding="utf-8")
+            r, plan = _plan(m, reports, "--versions", "9.1", "--per-version", "--config",
+                            str(c), *extra)
+            return r, plan, (plan or {}).get("per_version", {}).get("9.1", {}).get(
+                "layers", {}).get("flashlight", {})
+
+        r, plan, e = _fl()
+        ok &= check("CLI: hanya tpl berubah -> flashlight rerun + shadow would_reuse [tpl]",
+                    e.get("reuse") is False and (e.get("shadow") or {}).get("would_reuse")
+                    is True and e["shadow"]["classes"] == ["tpl"]
+                    and plan["incremental_classes"] == [])
+        r, plan, e = _fl(cfg_extra={"psm_incremental_classes": "tpl"})
+        ok &= check("CLI: kelas tpl dinyalakan -> flashlight reuse incremental",
+                    e.get("reuse") is True and e.get("incremental") is True
+                    and "flashlight" not in plan["per_version"]["9.1"]["rerun"]
+                    and "static" in plan["per_version"]["9.1"]["rerun"]
+                    and plan["incremental_classes"] == ["tpl"])
+        r, plan, e = _fl("--release", cfg_extra={"psm_incremental_classes": "tpl"})
+        ok &= check("CLI --release: kelas menyala pun tak dipakai ulang, tanpa shadow",
+                    e.get("reuse") is False and "shadow" not in e)
+        r, plan, e = _fl(cfg_extra={"psm_incremental_classes": "nope"})
+        ok &= check("CLI: psm_incremental_classes tak dikenal -> exit 2",
+                    r.returncode == 2 and "nope" in r.stderr)
+        (m / "mymod.php").write_text("<?php // ubah", encoding="utf-8")
+        r, plan, e = _fl(cfg_extra={"psm_incremental_classes": "tpl"})
+        ok &= check("CLI: PHP ikut berubah -> rerun walau tpl menyala, shadow blocking PHP",
+                    e.get("reuse") is False and e["shadow"]["would_reuse"] is False
+                    and "mymod.php" in e["shadow"]["blocking"])
+    return ok
+
+
 def main():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -1730,6 +1853,7 @@ def main():
     ok &= test_session_cli()
     ok &= test_require_config_cli()
     ok &= test_evidence_and_release()
+    ok &= test_shadow_plan()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

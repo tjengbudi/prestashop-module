@@ -60,6 +60,11 @@ PSM_DEFAULTS = {
     # Menit idle sebelum keeper container warm (CAP-5, fix-loop interaktif) membongkar dirinya.
     # Bilangan bulat >= 1; dipetakan ps-run-layer ke --warm-ttl keeper (selaras DEFAULT_E2E_WARM_TTL).
     "psm_e2e_warm_ttl": "60",
+    # Kelas perubahan (psm-validate assets/change-classes.json: css-js, tpl) yang boleh
+    # melewati rerun Lapis 2/5 di mode harian. Kosong = mode bayangan saja (plan mencatat apa
+    # yang AKAN dipakai ulang, run tetap penuh). Nyalakan per kelas setelah shadow_summary
+    # agregat menunjukkan ready_to_enable. Tak pernah berlaku di mode rilis.
+    "psm_incremental_classes": "",
     "psm_modules_dir": "{project-root}/modules",
     "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",
 }

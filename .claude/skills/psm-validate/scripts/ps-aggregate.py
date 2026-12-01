@@ -1096,10 +1096,15 @@ def main():
             layers_fp = (pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
                          if args.release else None)
             current_notes = pl._e2e_scenario_notes(module_dir)
+            shadow_events = pl.read_shadow_log(args.reports_dir, module_dir.name)
+            enabled_classes = (pl.configured_incremental_classes(args.config,
+                                                                 pl.load_change_classes())
+                               if shadow_events else set())
             cells = evaluate_e2e_cells(args.reports_dir, module_dir.name, target_versions,
                                        cfg_browsers, fingerprint, tag_map, current_notes,
                                        release_session=args.session if args.release else None)
         else:
+            shadow_events, enabled_classes = [], set()
             cells = evaluate_e2e_cells(None, None, target_versions, cfg_browsers, None,
                                        tag_map, None)
     except pl.PlanInputError as e:
@@ -1207,6 +1212,9 @@ def main():
             result["ready"] = False
         # release_grade = ready di bawah gerbang rilis: semua bukti dari sesi ini, dari nol.
         result["release_grade"] = result["ready"]
+    # Mode bayangan: bukti per kelas perubahan apakah reuse L2/L5 aman (tak menggerbang).
+    if shadow_events:
+        result["shadow_summary"] = pl.shadow_summary(shadow_events, enabled_classes)
     # Spec E2E authored yang dilewati di-echo top-level supaya TAK hilang walau semua versi tak
     # konklusif — dari record terpilih (bukan dari module sekarang).
     if e2e["e2e_scenario_notes"]:
