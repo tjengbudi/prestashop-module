@@ -272,6 +272,8 @@ Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tida
 /psm-validate ps_banner --versions 1.7.8,8.1,9.1
 ```
 
+**Dua mode.** *Harian* (default) memakai ulang bukti yang dibuat atas **isi** module yang sama — menyentuh file tanpa mengubahnya tak membuang apa pun, menyunting dokumentasi (`.md`/`.rst`) tak membasikan lapis mana pun, dan menyunting spec `tests/e2e/` hanya mengulang uji browser. Jadi perbaikan kecil tak mengulang semuanya dari nol. *Rilis* (dipilih saat skill menawarkan cakupan uji) memvalidasi **dari nol**: hanya bukti sesi itu yang dihitung, dan hanya mode ini yang menghasilkan `release_grade: true` — pakai sebelum module dikapalkan.
+
 > **Sebut versi minor.** Sejak 2026-07-30 aturan bisa khas-minor (mis. theme di-hardcode = error di 9.1 karena instalasi baru 9.1 default ke Hummingbird). Aturan itu hanya menyala bila target menyebut minornya: pakai `9.1`, bukan `9`. Target telanjang melewatinya dan melaporkannya sebagai `minor_rules_skipped` → Lapis 1 tak konklusif → `ready` jatuh.
 
 **Hasil:** JSON per versi di `psm_reports_dir` + ringkasan yang bisa ditindaklanjuti. Dipanggil otomatis sebagai gerbang mutu oleh scaffold, develop, cross-version, dan optimize.

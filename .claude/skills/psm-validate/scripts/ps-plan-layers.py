@@ -10,9 +10,14 @@ cakupan versi yang diminta SEKARANG?
 
 Sebuah file lapis boleh dipakai ulang HANYA bila ketiganya benar:
   1. file itu ada dan terbaca sebagai JSON,
-  2. mtime-nya LEBIH BARU dari file termuda di source module (vendor/ diabaikan),
+  2. ISI module sama dgn saat bukti diproduksi: tiap versi bercap `evidence.source_fingerprint`
+     == fingerprint cakupan "layers" sekarang (dokumentasi & tests/e2e/ tak dihitung). File
+     lapis tanpa cap (lama, atau adversarial) jatuh ke aturan mtime lama: mtime-nya LEBIH BARU
+     dari file termuda di source module (vendor/ diabaikan),
   3. cakupan versinya memuat semua versi yang diminta.
-Selain itu -> rerun, dengan alasan yang bisa dibaca manusia.
+Selain itu -> rerun, dengan alasan yang bisa dibaca manusia. `--release` (gerbang rilis, dari
+nol) menambah syarat ke-4: bukti diproduksi di `--session` ini (release_gate_reason), dan sel
+E2E hanya dinilai dari record sesi ini (release_view).
 
 Lapis 4 (E2E) TIDAK lagi dinilai lewat file lapis: buktinya histori append-only per SEL
 (versi, browser) `<reports>/<module>-e2e-<ver>-<browser>.jsonl`, dinilai per sel atas
@@ -161,19 +166,55 @@ def newest_source_mtime(module_dir, reports_dir=None):
     return newest, where
 
 
-def source_fingerprint(module_dir, reports_dir=None):
-    """SHA-256 (hex) atas daftar terurut (path relatif, size, mtime_ns) tiap file module.
+# Cakupan fingerprint (cell-contract.md > Fresh). Satu fungsi, dua cakupan:
+#   "e2e"    — bukti Lapis 4 (histori sel), ps-run-layer & agregat: semua file yang di-install,
+#              termasuk spec tests/e2e (spec = apa yang diuji Lapis 4).
+#   "layers" — cap bukti Lapis 1/2/5 (`evidence` per versi): sama, MINUS tests/e2e/ — spec E2E
+#              tak pernah dimuat PHP, scanner, phpstan maupun skenario kondisi-rusak.
+# Dokumentasi (DOC_SUFFIXES, di folder mana pun) keluar dari KEDUANYA: PrestaShop tak pernah
+# memuatnya, jadi menyunting README tak boleh membuang bukti apa pun.
+FINGERPRINT_SCOPES = ("e2e", "layers")
+DOC_SUFFIXES = (".md", ".markdown", ".rst")
+E2E_SPEC_DIR = "tests/e2e"
 
-    Satu-satunya definisi "source sama" untuk bukti E2E — plan, runner, agregat memanggil ini.
-    Akar diresolve realpath, lalu di-walk dengan lstat tanpa pernah mengikuti symlink di
-    bawahnya (symlink dicatat sbg entri, tak dimasuki). Dikecualikan: `.git` top-level, file
-    catatan top-level (is_bookkeeping_name), dan `reports_dir` bila tegas di dalam module.
-    vendor/, node_modules/, tests/e2e TERMASUK (install menyalin seluruh folder). Menambah,
-    menghapus, me-rename atau menyentuh file mana pun mengubah fingerprint.
 
-    Entri yang lenyap selama walk dilewati; error stat lain -> PlanInputError (exit 2) yang
+def is_doc_file(name):
+    """True bila nama file = dokumentasi yang tak pernah dimuat PrestaShop (DOC_SUFFIXES)."""
+    return name.lower().endswith(DOC_SUFFIXES)
+
+
+def _file_digest(path):
+    """SHA-256 isi file. Lenyap -> None (dilewati pemanggil); error baca lain -> PlanInputError."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise PlanInputError(f"file module tak terbaca: {path} ({e})") from None
+    return h.hexdigest()
+
+
+def source_fingerprint(module_dir, reports_dir=None, scope="e2e"):
+    """SHA-256 (hex) atas daftar terurut (path relatif, jenis, hash ISI) tiap file module.
+
+    Satu-satunya definisi "source sama" — plan, runner, agregat dan ps-static-scan memanggil
+    ini. ISI, bukan (size, mtime): menyentuh file tanpa mengubahnya (git checkout, editor yang
+    menyimpan ulang, cp) tak membasikan bukti; mengubah satu byte, menambah, menghapus atau
+    me-rename file selalu membasikan. Akar diresolve realpath, lalu di-walk dengan lstat tanpa
+    pernah mengikuti symlink di bawahnya (symlink dicatat dgn target `readlink`-nya, tak
+    dimasuki). Dikecualikan: `.git` top-level, file catatan top-level (is_bookkeeping_name),
+    `reports_dir` bila tegas di dalam module, dan dokumentasi (is_doc_file) di mana pun.
+    vendor/, node_modules/ TERMASUK (install menyalin seluruh folder). `scope` (lihat
+    FINGERPRINT_SCOPES): "layers" juga mengecualikan `tests/e2e/`.
+
+    Entri yang lenyap selama walk dilewati; error stat/baca lain -> PlanInputError (exit 2) yang
     menyebut path-nya. `reports_dir` == akar module juga PlanInputError.
     """
+    if scope not in FINGERPRINT_SCOPES:
+        raise ValueError(f"scope fingerprint tak dikenal: {scope!r}")
     root = os.path.realpath(module_dir)
     try:
         st_root = os.lstat(root)
@@ -185,6 +226,9 @@ def source_fingerprint(module_dir, reports_dir=None):
     if skip_rel == "":
         raise PlanInputError(f"folder laporan sama dengan akar module: {root} — "
                              "psm_reports_dir harus di luar module atau di sub-foldernya")
+    skip_dirs = {skip_rel} if skip_rel else set()
+    if scope == "layers":
+        skip_dirs.add(E2E_SPEC_DIR)
     entries = []
     stack = [(root, "")]
     while stack:
@@ -209,14 +253,49 @@ def source_fingerprint(module_dir, reports_dir=None):
             except OSError as e:
                 raise PlanInputError(f"file module tak bisa di-stat: {ent.path} ({e})") from None
             if stat.S_ISDIR(st.st_mode):
-                if rel != skip_rel:
+                if rel not in skip_dirs:
                     stack.append((ent.path, rel))
                 continue
             if not rel_dir and is_bookkeeping_name(ent.name):
                 continue
-            entries.append([rel, st.st_size, st.st_mtime_ns])
+            if is_doc_file(ent.name):
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                try:
+                    entries.append([rel, "l", os.readlink(ent.path)])
+                except FileNotFoundError:
+                    continue
+                except OSError as e:
+                    raise PlanInputError(f"symlink module tak terbaca: {ent.path} ({e})") from None
+            elif stat.S_ISREG(st.st_mode):
+                digest = _file_digest(ent.path)
+                if digest is not None:
+                    entries.append([rel, "f", digest])
+            else:
+                entries.append([rel, "o", stat.S_IFMT(st.st_mode)])
     payload = json.dumps(sorted(entries), separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def evidence_stamp(fingerprint, session):
+    """Cap bukti satu versi di file lapis 1/2/5: `versions[ver].evidence`.
+
+    `source_fingerprint` = fingerprint cakupan "layers" yang dihitung SEBELUM lapis jalan;
+    `session` = token sesi validasi (None bila dipanggil di luar psm-validate). Dibaca plan_layer
+    (kesegaran berbasis isi) dan gerbang rilis (sesi).
+    """
+    return {"source_fingerprint": fingerprint, "session": session}
+
+
+def stamp_versions(payload, fingerprint, session):
+    """Pasang evidence_stamp di tiap entri `versions` payload (in place). Payload tanpa versi:
+    tak ada yang dicap (lapis skipped)."""
+    vers = payload.get("versions") if isinstance(payload, dict) else None
+    if isinstance(vers, dict):
+        for entry in vers.values():
+            if isinstance(entry, dict):
+                entry["evidence"] = evidence_stamp(fingerprint, session)
+    return payload
 
 
 # --- Histori bukti E2E per sel (cell-contract.md > Evidence record) ------------------
@@ -542,6 +621,20 @@ def read_e2e_histories(reports_dir, module_name, versions, browsers):
             for v in versions for b in browsers}
 
 
+def release_view(histories, session):
+    """Histori sel yang dilihat gerbang rilis: HANYA record sesi `session`.
+
+    Gerbang rilis = dari nol: bukti sesi lain (lulus atau gagal) tak dihitung, jadi plan
+    menurunkan tier dari awal (canary, lalu gate) dan agregat hanya mengkredit sel yang
+    dibuktikan sesi ini. `corrupt_tail` dipertahankan apa adanya.
+    """
+    out = {}
+    for key, entry in histories.items():
+        records, corrupt_tail = _history_entry(entry)
+        out[key] = ([r for r in records if r.get("session") == session], corrupt_tail)
+    return out
+
+
 def plan_e2e_cells(reports_dir, module_name, versions, browsers, fingerprint, tag_map,
                    current_notes, histories=None):
     """Vonis tiap sel terkonfigurasi -> {ver: {browser: {reuse, reason, path}}}.
@@ -837,7 +930,60 @@ def layer_versions(payload):
     return None
 
 
-def plan_layer(path, requested, src_mtime, src_path, provenance=None):
+def _layer_stamps(payload, requested):
+    """[(ver, evidence)] untuk tiap versi diminta yang ADA di file lapis, atau None.
+
+    None = tak bisa dinilai berbasis isi: file lapis berbentuk list-versi (adversarial), tak
+    satu pun versi diminta ada di dalamnya, atau ada entri tanpa cap `evidence` (file lapis
+    lama) — pemanggil lalu jatuh ke gerbang mtime lama.
+    """
+    vers = payload.get("versions")
+    if not isinstance(vers, dict):
+        return None
+    out = []
+    for ver in requested:
+        entry = vers.get(ver)
+        if not isinstance(entry, dict):
+            continue
+        ev = entry.get("evidence")
+        if not (isinstance(ev, dict) and ev.get("source_fingerprint")):
+            return None
+        out.append((ver, ev))
+    return out or None
+
+
+def release_gate_reason(payload, requested, session, current):
+    """Alasan file lapis TAK sah untuk gerbang rilis, atau None bila sah.
+
+    Gerbang rilis = run dari nol: tiap bukti diproduksi di sesi `session` ini atas isi module
+    sekarang. Lapis per-versi (1/2/5): tiap versi diminta yang ada di file wajib bercap
+    `evidence.session` == `session` dan `evidence.source_fingerprint` == `current` (cakupan
+    "layers"). Adversarial (Lapis 3, `versions` list): `reviewed.session` == `session` —
+    stempel yang ditulis orkestrator saat menggabung lensa (adversarial-lens.md > Gabung).
+    Versi yang absen dari file dibiarkan ke gerbang cakupan (alasan yang lebih tepat).
+    """
+    vers = payload.get("versions")
+    if isinstance(vers, list):
+        reviewed = payload.get("reviewed")
+        if not (isinstance(reviewed, dict) and reviewed.get("session") == session):
+            return "gerbang rilis: review Lapis 3 bukan dari sesi ini"
+        return None
+    if not isinstance(vers, dict):
+        return "gerbang rilis: bentuk file lapis tak bercap"
+    for ver in requested:
+        entry = vers.get(ver)
+        if not isinstance(entry, dict):
+            continue
+        ev = entry.get("evidence")
+        if not isinstance(ev, dict) or ev.get("session") != session:
+            return f"gerbang rilis: bukti {ver} bukan dari sesi ini"
+        if current is not None and ev.get("source_fingerprint") != current:
+            return f"gerbang rilis: bukti {ver} atas isi module yang lain"
+    return None
+
+
+def plan_layer(path, requested, src_mtime, src_path, provenance=None, *, current=None,
+               release_session=None):
     """Putuskan reuse/rerun satu file lapis + alasannya.
 
     `provenance` = INPUT KEDUA lapis ini (selain source module), bila punya. Tiap lapis punya
@@ -851,6 +997,12 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None):
     ditulisnya berlaku sama persis untuk Lapis 2/4, yang bahkan SUDAH mencatat tag/image-nya dan
     tak dibaca siapa pun. Bentuk umum ini supaya input kedua Lapis 3 (kontrak lensa adversarial)
     punya rumah kalau nanti dipasang, bukan jadi korban berikutnya.
+
+    Kesegaran atas source: bila `current` (fingerprint cakupan "layers") diberi DAN tiap versi
+    diminta di file bercap `evidence` (_layer_stamps), yang dinilai ISI — cap == `current` ->
+    segar, berapa pun mtime-nya; beda -> rerun. File tanpa cap (lama, adversarial) -> gerbang
+    mtime lama (`src_mtime`). `release_session` (gerbang rilis, --release): bukti wajib dari
+    sesi itu (release_gate_reason) sebelum aturan lain dinilai.
     """
     p = Path(path)
     if not p.is_file():
@@ -859,13 +1011,27 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None):
         payload = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         return {"reuse": False, "reason": f"file lapis tak terbaca ({str(e)[:60]})", "path": str(p)}
-    try:
-        age = p.stat().st_mtime
-    except OSError:
-        return {"reuse": False, "reason": "mtime file lapis tak terbaca", "path": str(p)}
-    if age <= src_mtime:
-        where = f" ({src_path})" if src_path else ""
-        return {"reuse": False, "reason": f"module lebih baru dari file lapis{where}", "path": str(p)}
+    is_obj = isinstance(payload, dict)
+    if release_session is not None:
+        why = (release_gate_reason(payload, requested, release_session, current) if is_obj
+               else "gerbang rilis: file lapis bukan JSON object")
+        if why:
+            return {"reuse": False, "reason": why, "path": str(p)}
+    stamps = _layer_stamps(payload, requested) if (current is not None and is_obj) else None
+    if stamps is not None:
+        changed = [ver for ver, ev in stamps if ev.get("source_fingerprint") != current]
+        if changed:
+            return {"reuse": False, "path": str(p),
+                    "reason": f"isi module berubah sejak bukti ({', '.join(changed)})"}
+    else:
+        try:
+            age = p.stat().st_mtime
+        except OSError:
+            return {"reuse": False, "reason": "mtime file lapis tak terbaca", "path": str(p)}
+        if age <= src_mtime:
+            where = f" ({src_path})" if src_path else ""
+            return {"reuse": False, "reason": f"module lebih baru dari file lapis{where}",
+                    "path": str(p)}
     kind = (provenance or {}).get("kind")
     if kind == "ruleset":
         recorded = payload.get("ruleset")
@@ -907,6 +1073,9 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None):
     missing = sorted(set(requested) - covered)
     if missing:
         return {"reuse": False, "reason": f"cakupan kurang: {', '.join(missing)}", "path": str(p)}
+    if stamps is not None:
+        return {"reuse": True, "reason": "isi module sama dgn saat bukti & cakupan versi cocok",
+                "path": str(p)}
     return {"reuse": True, "reason": "lebih baru dari module & cakupan versi cocok", "path": str(p)}
 
 
@@ -939,7 +1108,7 @@ def prov_for(layer, versions, ruleset, tag_map):
 
 
 def plan_per_version(reports_dir, module_name, requested, src_mtime, rel, ruleset, tag_map, *,
-                     e2e_cells):
+                     e2e_cells, current=None, release_session=None):
     """Vonis reuse/rerun tiap (lapis, versi) atas file per-versi, tiap versi DINILAI SENDIRI.
 
     Inti siklus version-first: file per-versi 9.1 yang basi tak menyeret file 8.1 yang segar ke
@@ -961,7 +1130,8 @@ def plan_per_version(reports_dir, module_name, requested, src_mtime, rel, rulese
                 continue
             path = per_version_path(reports_dir, module_name, layer, ver)
             layers[layer] = plan_layer(path, [ver], src_mtime, rel,
-                                       provenance=prov_for(layer, [ver], ruleset, tag_map))
+                                       provenance=prov_for(layer, [ver], ruleset, tag_map),
+                                       current=current, release_session=release_session)
         out[ver] = {"layers": layers, "rerun": _rerun_list(layers)}
     return out
 
@@ -1183,6 +1353,11 @@ def main(argv=None):
                     help="Vonis file lapis PER-VERSI `<module>-<lapis>-<versi>.json` (tiap versi "
                          "dinilai sendiri) alih-alih file kanonik. Untuk siklus konvergensi "
                          "version-first: patch demi satu versi tak menyeret versi lain ke rerun.")
+    ap.add_argument("--release", action="store_true",
+                    help="Gerbang rilis (validasi DARI NOL): tak ada bukti yang dipakai ulang "
+                         "kecuali diproduksi di --session ini atas isi module sekarang — Lapis "
+                         "1/2/5 lewat cap `evidence`, Lapis 3 lewat `reviewed.session`, sel E2E "
+                         "hanya dari record sesi ini. Teruskan juga ke ps-aggregate.py.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
     args = ap.parse_args(argv)
 
@@ -1268,9 +1443,11 @@ def main(argv=None):
 
     try:
         fingerprint = source_fingerprint(module_dir, args.reports_dir)
+        layers_fp = source_fingerprint(module_dir, args.reports_dir, scope="layers")
     except PlanInputError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    release_session = args.session if args.release else None
     src_mtime, src_path = newest_source_mtime(module_dir, args.reports_dir)
     rel = str(src_path.relative_to(module_dir)) if src_path else None
 
@@ -1293,6 +1470,8 @@ def main(argv=None):
     try:
         histories = read_e2e_histories(args.reports_dir, module_dir.name, cfg_versions,
                                        cfg_browsers)
+        if release_session:
+            histories = release_view(histories, release_session)
         e2e_cells = plan_e2e_cells(args.reports_dir, module_dir.name, cfg_versions, cfg_browsers,
                                    fingerprint, tag_map, notes, histories=histories)
     except PlanInputError as e:
@@ -1304,7 +1483,8 @@ def main(argv=None):
 
     if args.per_version:
         pv = plan_per_version(args.reports_dir, module_dir.name, requested,
-                              src_mtime, rel, ruleset, tag_map, e2e_cells=e2e_cells)
+                              src_mtime, rel, ruleset, tag_map, e2e_cells=e2e_cells,
+                              current=layers_fp, release_session=release_session)
         # phase1_reuse per versi = tak ada lapis selain e2e/adversarial yang rerun; clean hanya
         # dimuat bila phase1_reuse V true (file Lapis 1/2/5 V lewat fungsi lapis ps-aggregate).
         try:
@@ -1317,6 +1497,7 @@ def main(argv=None):
             return 2
         result = {"module": module_dir.name, "versions": requested,
                   "newest_source": rel, "source_fingerprint": fingerprint,
+                  "layers_fingerprint": layers_fp, "release": bool(args.release),
                   "mode": "per-version", "per_version": pv,
                   **per_version_rollup(pv, e2e_cells),
                   "phase1_reuse": all(e["phase1_reuse"] for e in pv.values()),
@@ -1329,12 +1510,14 @@ def main(argv=None):
                 continue
             path = Path(args.reports_dir) / f"{module_dir.name}-{layer}.json"
             plans[layer] = plan_layer(path, requested, src_mtime, rel,
-                                      provenance=prov_for(layer, requested, ruleset, tag_map))
+                                      provenance=prov_for(layer, requested, ruleset, tag_map),
+                                      current=layers_fp, release_session=release_session)
         rerun = [l for l in LAYERS if l != "e2e" and not plans[l]["reuse"]]
         if any(not c["reuse"] for row in e2e_cells.values() for c in row.values()):
             rerun = sorted(rerun + ["e2e"], key=LAYERS.index)
         result = {"module": module_dir.name, "versions": requested,
                   "newest_source": rel, "source_fingerprint": fingerprint,
+                  "layers_fingerprint": layers_fp, "release": bool(args.release),
                   "layers": plans, "rerun": rerun,
                   "phase1_reuse": phase1_reuse_of(rerun), **tier}
 

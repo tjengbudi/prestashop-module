@@ -93,7 +93,11 @@ terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` 
    `session: <t>`, `source_fingerprint: <plan terakhir>` (cacat visual Lapis 4 sesi ini di-read-merge
    **sesudah** gabungan ini, SKILL.md > Lapis 4).
 4. `versions` top-level = **union** cakupan keempat peninjau + cakupan lama **hanya bila** ada
-   temuan visual yang dipertahankan; tulis balik sebagai JSON utuh.
+   temuan visual yang dipertahankan.
+5. Cap top-level `reviewed: {"session": "<t>", "source_fingerprint": "<plan terakhir>"}` —
+   menandai review ini dikerjakan di sesi ini; mode rilis (`run-phases.md` > Kesegaran bukti &
+   mode rilis) hanya menerima file adversarial ber-`reviewed.session` sesi ini. Tulis balik
+   sebagai JSON utuh.
 
 Plan kanonik me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan.
 Jangan menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu

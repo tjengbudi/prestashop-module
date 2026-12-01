@@ -728,6 +728,16 @@ def test_per_version_persist():
         # gerbang kesegaran ps-plan-layers per-versi menyala benar.
         ok &= check("per-version: mtime file = saat run mulai (untuk gerbang kesegaran)",
                     abs(pv91.stat().st_mtime - started) < 5)
+        pl = mod.plan_layers()
+        ev = json.loads(pv91.read_text())["versions"]["9.1"].get("evidence") or {}
+        ok &= check("per-version: tiap versi dicap evidence (fingerprint layers, session null)",
+                    ev.get("source_fingerprint") == pl.source_fingerprint(m, rep, scope="layers")
+                    and ev.get("session") is None)
+        rc, _ = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                           "--reports-dir", rep, "--per-version", "--session", SESSION], fake)
+        ev = json.loads(pv91.read_text())["versions"]["9.1"].get("evidence") or {}
+        ok &= check("per-version --session: cap evidence.session = token sesi",
+                    rc == 0 and ev.get("session") == SESSION)
 
     # Satu versi tanpa bukti: file itu TAK ditulis (tak dikarang), exit 1, disebut.
     with tempfile.TemporaryDirectory() as tmp:
@@ -1145,9 +1155,13 @@ def test_e2e_input_errors():
             ("--cells dgn lapis flashlight", ["--layer", "flashlight", "--module", m,
                                                "--reports-dir", rep, "--versions", "9.1",
                                                "--cells", "9.1:chromium"]),
-            ("--session dgn lapis scenario", ["--layer", "scenario", "--module", m,
-                                               "--reports-dir", rep, "--versions", "9.1",
-                                               "--session", SESSION]),
+            ("--session salah bentuk dgn lapis scenario", ["--layer", "scenario", "--module", m,
+                                                           "--reports-dir", rep, "--versions",
+                                                           "9.1", "--session", "BAD"]),
+            ("--session dgn --merge-only lapis flashlight", ["--layer", "flashlight", "--module",
+                                                             m, "--reports-dir", rep,
+                                                             "--versions", "9.1", "--merge-only",
+                                                             "--session", SESSION]),
         ]
         for name, argv in cases:
             fake = E2EChild()

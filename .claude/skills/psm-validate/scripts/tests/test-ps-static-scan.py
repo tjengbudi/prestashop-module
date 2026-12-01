@@ -636,6 +636,28 @@ def main():
         got2 = json.loads((rep / "derivmod-static.json").read_text())
         ok &= check("--versions eksplisit MENANG atas --config",
                     rp2.returncode in (0, 1) and list(got2["versions"]) == ["9.1"])
+        ev = got2["versions"]["9.1"].get("evidence") or {}
+        ok &= check("cap evidence: fingerprint isi (64 hex), session null tanpa --session",
+                    len(ev.get("source_fingerprint") or "") == 64 and ev.get("session") is None)
+        sess = "abcdefghij012345"
+        rp3 = subprocess.run(["uv", "run", str(SCAN), str(m), "--reports-dir", str(rep),
+                              "--versions", "9.1", "--session", sess],
+                             capture_output=True, text=True)
+        got3 = json.loads((rep / "derivmod-static.json").read_text())
+        ok &= check("--session -> evidence.session = token, fingerprint sama",
+                    rp3.returncode in (0, 1)
+                    and got3["versions"]["9.1"]["evidence"] == {
+                        "source_fingerprint": ev.get("source_fingerprint"), "session": sess})
+        (m / "README.md").write_text("# doc", encoding="utf-8")
+        rp4 = subprocess.run(["uv", "run", str(SCAN), str(m), "--reports-dir", str(rep),
+                              "--versions", "9.1"], capture_output=True, text=True)
+        got4 = json.loads((rep / "derivmod-static.json").read_text())
+        ok &= check("README baru tak mengubah fingerprint cap",
+                    got4["versions"]["9.1"]["evidence"]["source_fingerprint"]
+                    == ev.get("source_fingerprint"))
+        rp5 = subprocess.run(["uv", "run", str(SCAN), str(m), "--versions", "9.1",
+                              "--session", "BAD"], capture_output=True, text=True)
+        ok &= check("--session salah bentuk -> exit 2", rp5.returncode == 2)
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1

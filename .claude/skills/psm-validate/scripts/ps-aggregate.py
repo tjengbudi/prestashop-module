@@ -453,11 +453,12 @@ def _missing_cell():
 
 
 def evaluate_e2e_cells(reports_dir, module_name, versions, browsers, fingerprint, tag_map,
-                       current_notes):
+                       current_notes, release_session=None):
     """Semua sel terkonfigurasi -> {ver: {browser: info evaluate_cell}}.
 
     Tanpa `reports_dir` (tanpa --reports-dir + --module) tiap sel `missing`. Error OS saat
-    membaca histori -> pl.PlanInputError (CLI: exit 2 menyebut path-nya).
+    membaca histori -> pl.PlanInputError (CLI: exit 2 menyebut path-nya). `release_session`
+    (gerbang rilis): hanya record sesi itu yang dinilai (pl.release_view).
     """
     out = {}
     for ver in versions:
@@ -469,6 +470,9 @@ def evaluate_e2e_cells(reports_dir, module_name, versions, browsers, fingerprint
                 continue
             records, corrupt = pl.read_history(pl.history_path(reports_dir, module_name, ver, b),
                                                ver, b)
+            if release_session:
+                records, corrupt = pl.release_view({"c": (records, corrupt)},
+                                                   release_session)["c"]
             row[b] = evaluate_cell(records, corrupt, fingerprint, tag, current_notes)
         out[ver] = row
     return out
@@ -895,6 +899,33 @@ def version_reached(row, browsers, session):
     return bool(infos) and all(i["passing"] for i in infos)
 
 
+RELEASE_LAYERS = ("static", "flashlight", "adversarial", "scenario")
+
+
+def release_gate_notes(payloads, required, versions, session, layers_fp):
+    """Gerbang rilis atas file lapis 1/2/3/5 -> {ver: [catatan]} (versi lolos = list kosong).
+
+    Hanya lapis WAJIB (`required`) yang dinilai. Lapis wajib tanpa file sudah menjatuhkan
+    `ready` lewat kanal biasa; di sini ia juga dicatat supaya laporan rilis lengkap. Aturan
+    per file = pl.release_gate_reason (sama persis dengan plan --release).
+    """
+    out = {}
+    for ver in versions:
+        notes = []
+        for layer in RELEASE_LAYERS:
+            if layer not in required:
+                continue
+            payload = payloads.get(layer)
+            if not isinstance(payload, dict):
+                notes.append(f"{layer}: file lapis tak ada")
+                continue
+            why = pl.release_gate_reason(payload, [ver], session, layers_fp)
+            if why:
+                notes.append(f"{layer}: {why}")
+        out[ver] = notes
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description="Satukan empat lapis validasi jadi vonis terstruktur.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -921,6 +952,11 @@ def main():
     ap.add_argument("--session", help="Token sesi validasi (opsional; [a-z0-9]{16}, salah bentuk "
                                       "= exit 2). Bila diberi, tiap versi membawa "
                                       "versions[ver].reached")
+    ap.add_argument("--release", action="store_true",
+                    help="Gerbang rilis (validasi DARI NOL; butuh --session): E2E hanya dinilai "
+                         "dari record sesi ini, dan tiap lapis wajib 1/2/3/5 harus bercap sesi ini "
+                         "atas isi module sekarang. Gagal -> `ready` false + `release_notes`. "
+                         "Memancarkan `release` dan `release_grade`.")
     ap.add_argument("--versions", help="Opsional, harus SAMA (sebagai himpunan) dengan "
                                        "psm_target_versions dari --config; beda = exit 2")
     ap.add_argument("--require", help="Lapis yang WAJIB tuntas agar `ready` true, dipisah koma "
@@ -941,6 +977,9 @@ def main():
     if args.session is not None and not pl.valid_session(args.session):
         return _input_error(f"--session tak valid: {args.session!r} — harus [a-z0-9]{{16}} "
                             "(dari ps-plan-layers.py --new-session)")
+    if args.release and args.session is None:
+        return _input_error("--release butuh --session — gerbang rilis menerima hanya bukti "
+                            "sesi validasi ini")
     if args.session is not None and not (args.reports_dir and args.module):
         # `reached` dibaca dari histori sel; tanpa folder laporan semua versi akan palsu
         # "not reached".
@@ -1054,9 +1093,12 @@ def main():
         if args.reports_dir:
             module_dir = Path(args.module).resolve()
             fingerprint = pl.source_fingerprint(module_dir, args.reports_dir)
+            layers_fp = (pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
+                         if args.release else None)
             current_notes = pl._e2e_scenario_notes(module_dir)
             cells = evaluate_e2e_cells(args.reports_dir, module_dir.name, target_versions,
-                                       cfg_browsers, fingerprint, tag_map, current_notes)
+                                       cfg_browsers, fingerprint, tag_map, current_notes,
+                                       release_session=args.session if args.release else None)
         else:
             cells = evaluate_e2e_cells(None, None, target_versions, cfg_browsers, None,
                                        tag_map, None)
@@ -1121,6 +1163,15 @@ def main():
     # layers.e2e versinya, jadi `ready` jatuh lewat kanal yang sama (sel tak-gradeable juga).
     for m in versions.values():
         m["ready"] = version_ready(m, required)
+    release_notes = {}
+    if args.release:
+        release_notes = release_gate_notes(
+            {"static": static, "flashlight": flash, "adversarial": adversarial,
+             "scenario": scen}, required, target_versions, args.session, layers_fp)
+        for ver, notes in release_notes.items():
+            if notes:
+                versions[ver]["ready"] = False
+                versions[ver]["release_notes"] = notes
 
     result = {
         "module": static.get("module", ""),
@@ -1129,6 +1180,7 @@ def main():
         "pass": overall_pass,
         "ready": compute_ready(versions, required),
         "required_layers": required,
+        "release": bool(args.release),
         "flashlight_conclusive": all_conclusive,
         "e2e_conclusive": all_e2e_conclusive,
         "scenario_conclusive": all(m["layers"]["scenario"]["conclusive"] for m in versions.values()),
@@ -1150,6 +1202,11 @@ def main():
         "e2e_browsers_run": e2e["e2e_browsers_run"],
         "e2e_phase_durations": e2e["e2e_phase_durations"],
     }
+    if args.release:
+        if any(release_notes.values()):
+            result["ready"] = False
+        # release_grade = ready di bawah gerbang rilis: semua bukti dari sesi ini, dari nol.
+        result["release_grade"] = result["ready"]
     # Spec E2E authored yang dilewati di-echo top-level supaya TAK hilang walau semua versi tak
     # konklusif — dari record terpilih (bukan dari module sekarang).
     if e2e["e2e_scenario_notes"]:

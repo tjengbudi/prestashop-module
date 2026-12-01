@@ -1496,6 +1496,39 @@ def main():
                     out is not None and out["target_versions"] == TV and out["ready"] is False
                     and out["e2e_cells"]["8.1"]["chromium"]["reason"] == "missing")
 
+    # Gerbang rilis (--release): E2E hanya record sesi ini; lapis wajib 1/2/3/5 bercap sesi ini.
+    with tempfile.TemporaryDirectory() as td:
+        env = Env(td, versions="9.1")
+        env.seed_all()
+        rc, err, out = env.run("--release")
+        ok &= check("--release tanpa --session -> exit 2", rc == 2 and "--session" in err)
+        rc, err, out = env.run("--session", SESSION)
+        ok &= check("non-rilis: static tanpa cap tetap ready True, release False",
+                    out is not None and out["ready"] is True and out["release"] is False
+                    and "release_grade" not in out)
+        rc, err, out = env.run("--session", SESSION, "--release")
+        ok &= check("rilis: static tanpa cap evidence -> ready False + release_notes static",
+                    out is not None and out["ready"] is False and out["release_grade"] is False
+                    and any(n.startswith("static:")
+                            for n in out["versions"]["9.1"].get("release_notes", [])))
+        st = json.loads(env.static.read_text())
+        layers_fp = pl.source_fingerprint(env.m, env.rep, scope="layers")
+        env.static.write_text(json.dumps(pl.stamp_versions(st, layers_fp, SESSION)),
+                              encoding="utf-8")
+        rc, err, out = env.run("--session", SESSION, "--release")
+        ok &= check("rilis: static bercap sesi ini + E2E sesi ini -> ready & release_grade True",
+                    out is not None and out["ready"] is True and out["release_grade"] is True
+                    and "release_notes" not in out["versions"]["9.1"])
+        other_s = "zyxwvutsrq987654"
+        rc, err, out = env.run("--session", other_s, "--release")
+        ok &= check("rilis: bukti dari sesi LAIN -> ready False (E2E & static tak dihitung)",
+                    out is not None and out["ready"] is False and out["release_grade"] is False)
+        env.static.write_text(json.dumps(pl.stamp_versions(st, "isi-lain", SESSION)),
+                              encoding="utf-8")
+        rc, err, out = env.run("--session", SESSION, "--release")
+        ok &= check("rilis: cap sesi ini tapi isi module lain -> ready False",
+                    out is not None and out["ready"] is False)
+
     # CAP-1 Aggregate: versions[ver].reached dgn --session (cell-contract.md > Aggregate).
     other = "zyxwvutsrq987654"
 

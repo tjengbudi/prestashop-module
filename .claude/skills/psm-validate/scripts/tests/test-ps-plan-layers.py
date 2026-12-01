@@ -279,9 +279,44 @@ def test_e2e_cells():
         (m / "index.php").unlink()  # BUKAN file termuda: gerbang mtime takkan melihatnya
     ok &= check("fresh: hapus file yang bukan termuda -> SEMUA sel stale",
                 _fresh_case(_del) == ["stale-source"] * 6)
-    ok &= check("fresh: sentuh vendor/x -> SEMUA sel stale (vendor ikut fingerprint)",
+    ok &= check("fresh: sentuh vendor/x TANPA ubah isi -> semua sel tetap segar (hash isi)",
                 _fresh_case(lambda m, _r: os.utime(m / "vendor" / "x.php", (5000, 5000)))
-                == ["stale-source"] * 6)
+                == [None] * 6)
+
+    def _edit_vendor(m, _r):
+        f = m / "vendor" / "x.php"
+        f.write_text(f.read_text(encoding="utf-8") + "\n// ubah", encoding="utf-8")
+    ok &= check("fresh: ubah ISI vendor/x -> SEMUA sel stale (vendor ikut fingerprint)",
+                _fresh_case(_edit_vendor) == ["stale-source"] * 6)
+
+    def _edit_docs(m, _r):
+        (m / "README.md").write_text("# baru", encoding="utf-8")
+        (m / "docs").mkdir(exist_ok=True)
+        (m / "docs" / "Guide.RST").write_text("x", encoding="utf-8")
+    ok &= check("fresh: tambah/ubah dokumentasi (.md/.rst) -> semua sel tetap segar",
+                _fresh_case(_edit_docs) == [None] * 6)
+
+    def _edit_spec(m, _r):
+        (m / "tests" / "e2e").mkdir(parents=True, exist_ok=True)
+        (m / "tests" / "e2e" / "a.json").write_text('{"name": "a", "steps": []}',
+                                                     encoding="utf-8")
+    ok &= check("fresh: spec tests/e2e baru -> SEMUA sel stale (spec = yang diuji Lapis 4)",
+                _fresh_case(_edit_spec) == ["stale-source"] * 6)
+
+    with tempfile.TemporaryDirectory() as td:
+        m = _module(Path(td))
+        e2e0 = mod.source_fingerprint(m)
+        lay0 = mod.source_fingerprint(m, scope="layers")
+        _edit_spec(m, None)
+        ok &= check("scope layers: spec tests/e2e tak mengubah fingerprint layers, e2e berubah",
+                    mod.source_fingerprint(m, scope="layers") == lay0
+                    and mod.source_fingerprint(m) != e2e0)
+        (m / "tests" / "scenarios").mkdir(parents=True)
+        (m / "tests" / "scenarios" / "s.json").write_text("{}", encoding="utf-8")
+        ok &= check("scope layers: tests/scenarios (input Lapis 5) TETAP dihitung",
+                    mod.source_fingerprint(m, scope="layers") != lay0)
+        ok &= check("scope tak dikenal -> ValueError",
+                    _raises(lambda: mod.source_fingerprint(m, scope="x"), exc=ValueError))
 
     def _edit_bookkeeping(m, _r):
         (m / ".psm-develop-plan.json").write_text('{"ubah": 1}', encoding="utf-8")
@@ -1187,12 +1222,103 @@ def test_tier_cli():
     return ok
 
 
-def _raises(fn, needle=None):
+def _raises(fn, needle=None, exc=None):
     try:
         fn()
-    except mod.PlanInputError as e:
+    except (exc or mod.PlanInputError) as e:
         return needle is None or needle in str(e)
     return False
+
+
+def test_evidence_and_release():
+    """Cap `evidence` (kesegaran berbasis isi Lapis 1/2/5) + gerbang rilis + release_view."""
+    print("\n== evidence stamp & gerbang rilis ==")
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        reports = root / "reports"
+        reports.mkdir()
+        fp = mod.source_fingerprint(m, reports, scope="layers")
+
+        def _stamped(name, fpv, session, mtime=1.0, vers=("9.1",)):
+            payload = {"versions": {v: {"pass": True} for v in vers}}
+            mod.stamp_versions(payload, fpv, session)
+            path = reports / name
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            os.utime(path, (mtime, mtime))
+            return path
+
+        # mtime file lapis JAUH lebih tua dari source: aturan mtime lama -> rerun; cap isi -> reuse
+        lay = _stamped("mymod-flashlight-9.1.json", fp, SESSION)
+        r = mod.plan_layer(lay, ["9.1"], 1000, "mymod.php", current=fp)
+        ok &= check("stamp: isi sama -> reuse walau mtime file lapis < source",
+                    r["reuse"] is True and "isi module sama" in r["reason"])
+        r = mod.plan_layer(lay, ["9.1"], 1000, "mymod.php", current="lain")
+        ok &= check("stamp: isi beda -> rerun menyebut versi",
+                    r["reuse"] is False and "isi module berubah" in r["reason"]
+                    and "9.1" in r["reason"])
+        legacy = reports / "mymod-static-9.1.json"
+        _layer(legacy, ["9.1"], 1.0)
+        r = mod.plan_layer(legacy, ["9.1"], 1000, "mymod.php", current=fp)
+        ok &= check("tanpa cap (file lama) -> aturan mtime lama tetap berlaku",
+                    r["reuse"] is False and "module lebih baru" in r["reason"])
+        _layer(legacy, ["9.1"], 9e9)
+        ok &= check("tanpa cap & lebih baru dari source -> reuse (perilaku lama)",
+                    mod.plan_layer(legacy, ["9.1"], 1000, "x", current=fp)["reuse"] is True)
+
+        # gerbang rilis
+        other = "b" * 16
+        r = mod.plan_layer(lay, ["9.1"], 1000, "x", current=fp, release_session=other)
+        ok &= check("rilis: bukti sesi lain -> rerun",
+                    r["reuse"] is False and "gerbang rilis" in r["reason"])
+        ok &= check("rilis: bukti sesi ini & isi sama -> reuse",
+                    mod.plan_layer(lay, ["9.1"], 1000, "x", current=fp,
+                                   release_session=SESSION)["reuse"] is True)
+        lay_other_fp = _stamped("mymod-scenario-9.1.json", "lain", SESSION)
+        r = mod.plan_layer(lay_other_fp, ["9.1"], 1000, "x", current=fp, release_session=SESSION)
+        ok &= check("rilis: sesi ini tapi isi module lain -> rerun",
+                    r["reuse"] is False and "isi module yang lain" in r["reason"])
+        _layer(legacy, ["9.1"], 9e9)
+        r = mod.plan_layer(legacy, ["9.1"], 1000, "x", current=fp, release_session=SESSION)
+        ok &= check("rilis: file tanpa cap -> rerun (tak pernah dipakai ulang)",
+                    r["reuse"] is False and "gerbang rilis" in r["reason"])
+        adv = reports / "mymod-adversarial.json"
+        adv.write_text(json.dumps({"versions": ["9.1"], "findings": []}), encoding="utf-8")
+        os.utime(adv, (9e9, 9e9))
+        r = mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp, release_session=SESSION)
+        ok &= check("rilis: adversarial tanpa reviewed.session -> rerun",
+                    r["reuse"] is False and "Lapis 3" in r["reason"])
+        adv.write_text(json.dumps({"versions": ["9.1"], "findings": [],
+                                   "reviewed": {"session": SESSION}}), encoding="utf-8")
+        os.utime(adv, (9e9, 9e9))
+        ok &= check("rilis: adversarial reviewed.session sesi ini -> reuse",
+                    mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp,
+                                   release_session=SESSION)["reuse"] is True)
+        ok &= check("non-rilis: adversarial tetap aturan mtime (tanpa cap per versi)",
+                    mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp)["reuse"] is True)
+
+        # release_view: hanya record sesi ini, corrupt_tail apa adanya
+        recs = [_rec("9.1", "chromium", "fp", session=SESSION),
+                _rec("9.1", "chromium", "fp", session=other)]
+        view = mod.release_view({"9.1:chromium": (recs, True)}, SESSION)
+        got, corrupt = view["9.1:chromium"]
+        ok &= check("release_view: hanya record sesi ini, corrupt_tail dipertahankan",
+                    [r["session"] for r in got] == [SESSION] and corrupt is True)
+
+        # CLI: --release memancarkan release + layers_fingerprint; sel E2E sesi lain tak dihitung
+        cfg = _cfg(root)
+        efp = mod.source_fingerprint(m, reports)
+        _seed(reports, m, efp, ALL6, session=other)
+        r_norm, plan_norm = _plan(m, reports, "--config", str(cfg))
+        r_rel, plan_rel = _plan(m, reports, "--config", str(cfg), "--release")
+        ok &= check("CLI: layers_fingerprint & release dipancarkan",
+                    plan_norm is not None and plan_norm["layers_fingerprint"] == fp
+                    and plan_norm["release"] is False
+                    and plan_rel is not None and plan_rel["release"] is True)
+        ok &= check("CLI --release: bukti E2E sesi lain tak dihitung -> langkah bukan done",
+                    plan_norm["e2e_step"] == "done" and plan_rel["e2e_step"] != "done")
+    return ok
 
 
 def main():
@@ -1603,6 +1729,7 @@ def main():
     ok &= test_tier_cli()
     ok &= test_session_cli()
     ok &= test_require_config_cli()
+    ok &= test_evidence_and_release()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

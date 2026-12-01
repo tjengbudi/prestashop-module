@@ -2841,8 +2841,10 @@ def main(argv=None):
                                        "e2e: versi itu x semua browser terkonfigurasi)")
     ap.add_argument("--cells", help="Lapis e2e saja: <ver>:<browser>[+<browser>],... — sel yang "
                                     "dijalankan (eksklusif dgn --versions)")
-    ap.add_argument("--session", help="Lapis e2e saja (WAJIB): token sesi validasi [a-z0-9]{16} "
-                                      "dari ps-plan-layers.py --new-session")
+    ap.add_argument("--session", help="Token sesi validasi [a-z0-9]{16} dari ps-plan-layers.py "
+                                      "--new-session. Lapis e2e: WAJIB. Lapis 2/5: opsional, "
+                                      "dicap di `versions[ver].evidence.session` tiap bukti "
+                                      "(gerbang rilis hanya menerima bukti sesinya sendiri)")
     ap.add_argument("--tier", help="Lapis e2e saja (WAJIB kecuali --merge-only): 0|1 = `e2e_tier` "
                                    "dari ps-plan-layers.py; distempel di tiap rekaman histori")
     ap.add_argument("--scenarios-from-failed", action="store_true",
@@ -2902,7 +2904,7 @@ def main(argv=None):
         log(f"error: lapis '{args.layer}' tak dikenal; pilih: {', '.join(PARALLEL_LAYERS)}")
         return 2
     if args.layer != "e2e":
-        for flag, val in (("--cells", args.cells), ("--session", args.session),
+        for flag, val in (("--cells", args.cells),
                           ("--slots", args.slots), ("--tier", args.tier),
                           ("--scenarios-from-failed", args.scenarios_from_failed or None),
                           ("--warm", args.warm or None)):
@@ -2916,6 +2918,15 @@ def main(argv=None):
             return 2
         if args.slots is not None and args.merge_only:
             log("error: --slots tak berlaku dengan --merge-only (tak ada yang di-boot)")
+            return 2
+    if args.layer != "e2e" and args.session is not None:
+        if args.merge_only:
+            log("error: --session tak berlaku dengan --merge-only — merge mempertahankan cap "
+                "`evidence` tiap file per-versi apa adanya")
+            return 2
+        if not plan_layers().valid_session(args.session):
+            log(f"error: --session tak valid: {args.session!r} — harus [a-z0-9]{{16}} "
+                "(dari ps-plan-layers.py --new-session)")
             return 2
     if args.jobs is not None and args.jobs < 1:
         log(f"error: --jobs harus >= 1 (diberi {args.jobs})")
@@ -3007,6 +3018,15 @@ def main(argv=None):
 
     output = layer_file(args.reports_dir, args.module, args.layer)
 
+    # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
+    # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
+    pl = plan_layers()
+    try:
+        layers_fp = pl.source_fingerprint(args.module, args.reports_dir, scope="layers")
+    except pl.PlanInputError as e:
+        log(f"error: {e}")
+        return 2
+
     # Direktori bukti dibuat manual, bukan lewat context manager: pada kegagalan pasca-spawn
     # ia SENGAJA dipertahankan. Run empat lapis bisa berarti puluhan menit boot Docker, dan
     # membuang seluruhnya karena satu anak menulis payload cacat membuat kegagalan itu tak
@@ -3040,6 +3060,8 @@ def main(argv=None):
                 keep = True
                 return 2
 
+        for _v, payload in pairs:
+            pl.stamp_versions(payload, layers_fp, args.session)
         payloads = [p for _v, p in pairs]
         try:
             result = merge_toplevel(payloads, merge_versions_field(payloads))

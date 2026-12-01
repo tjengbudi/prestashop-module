@@ -23,10 +23,38 @@ sendiri untuk tiap lapis — **bukan** sesudah `--` (`--config`/`--browsers`/`--
 passthrough = exit 2). Plan, run E2E, dan agregat **menolak (exit 2)** bila `<psm_reports_dir>/psm-config.json`
 ada tapi `--config` tak diberikan — tanpanya himpunan sel wajib jatuh ke default skrip dan
 menyempit diam-diam. `--session <t>` (SKILL.md > On Activation) wajib di **tiap** panggilan
-plan dan tiap run E2E, `--tier <e2e_tier>` di tiap run E2E (keduanya tidak di `--merge-only`). `--tag-map`/`--extra-tag-map` bila dipakai:
+plan, tiap run E2E, dan tiap run Lapis 1/2/5 (ia dicap di bukti — lihat Kesegaran bukti),
+`--tier <e2e_tier>` di tiap run E2E (keduanya tidak di `--merge-only`). Mode rilis: `--release`
+di tiap panggilan plan dan di agregat (Mode rilis, di bawah). `--tag-map`/`--extra-tag-map` bila dipakai:
 identik ke tiap plan, `ps-run-layer.py` (sesudah `--`) dan agregat; `--extra-rules` yang sama
 ke Lapis 1 dan plan — plan yang tak melihat tag yang berlaku membaca bukti dari image lain
 sebagai segar.
+
+## Kesegaran bukti & mode rilis
+
+Bukti dinilai dari **isi** module, bukan mtime: menyentuh file tanpa mengubahnya (git checkout,
+editor, `cp`) tak membuang bukti apa pun. Dua cakupan fingerprint (`ps-plan-layers.py`
+`source_fingerprint`), sama-sama tanpa dokumentasi (`.md`/`.markdown`/`.rst` di folder mana pun):
+
+| Yang berubah | Lapis 1/2/5 | Lapis 4 (E2E) |
+| --- | --- | --- |
+| Dokumentasi (`README.md`, `docs/*.md`, …) | segar | segar |
+| Spec `tests/e2e/*.json` | segar | **basi** |
+| File lain (PHP, template, aset, `config.xml`, `tests/scenarios/`, `vendor/`…) | **basi** | **basi** |
+
+Lapis 1/2/5 bercap `versions[ver].evidence` `{source_fingerprint, session}` saat ditulis (plan:
+`layers_fingerprint`); file lapis lama tanpa cap masih dinilai lewat mtime sampai lapisnya
+jalan lagi. Lapis 3 tetap ikut plan (`layers.adversarial`).
+
+**Mode harian** (default) memakai ulang semua bukti yang isinya sama — inilah yang membuat
+perbaikan kecil tak mengulang semuanya. **Mode rilis** (`--release`, interaktif ditawarkan di
+On Activation; headless lewat input `release`) adalah validasi **dari nol**: plan hanya memakai
+ulang bukti yang diproduksi di `--session` ini — Lapis 1/2/5 lewat cap `evidence.session`,
+Lapis 3 lewat `reviewed.session` (adversarial-lens.md > Gabung), sel E2E hanya dari record
+sesi ini (jadi tier dimulai lagi dari canary) — dan agregat `--release --session <t>` menjatuhkan
+`ready` bila satu lapis wajib tak memenuhinya (`versions[ver].release_notes`), lalu memancarkan
+`release_grade`. Mode harian tak pernah mengklaim `release_grade`; vonis yang akan dikapalkan ke
+toko orang lewat mode rilis.
 
 ## Pantau run Docker (anti-macet)
 
@@ -312,13 +340,14 @@ pertama, lalu loop tiap versi cakupan lain. Satu iterasi loop V:
 
 ```bash
 uv run scripts/ps-plan-layers.py <module-path> --reports-dir <psm_reports_dir> \
-  --versions V --per-version --session <t> --config <cfg>
+  --versions V --per-version --session <t> --config <cfg> [--release]
 ```
 
 1. Jalankan lapis di `per_version[V].rerun` selain `adversarial` dan `e2e` (Lapis 1:
    `ps-static-scan.py <module-path> --versions V --reports-dir <psm_reports_dir> --per-version
-   --config <cfg>`; Lapis 2/5: `ps-run-layer.py --layer <flashlight|scenario> --module
-   <module-path> --versions V --reports-dir <psm_reports_dir> --per-version --config <cfg>`).
+   --session <t> --config <cfg>`; Lapis 2/5: `ps-run-layer.py --layer <flashlight|scenario>
+   --module <module-path> --versions V --reports-dir <psm_reports_dir> --per-version
+   --session <t> --config <cfg>`).
 2. V tak bersih → patch temuan pemblokir (atau stop konvergensi), ulangi dari plan.
 3. Hanya loop tuan rumah, begitu V bersih: plan cakupan-run; langkah tier 0 (`focus`,
    `cold-version`, `cold-canary`) dengan `e2e_cells_arg` tak null →
@@ -444,9 +473,9 @@ Sesudah loop tier 1 keluar (atau stop konvergensi), sekali, **tanpa** gerbang `a
    ```
 
 5. Pindai Lapis 1 lintas-versi ke `<module>-static.json`: `ps-static-scan.py <module-path>
-   --versions <semua terkonfigurasi> --reports-dir <psm_reports_dir> --config <cfg>`.
+   --versions <semua terkonfigurasi> --reports-dir <psm_reports_dir> --session <t> --config <cfg>`.
 6. `ps-aggregate.py --reports-dir <psm_reports_dir> --module <module-path> --config <cfg>`
-   (headless: `+ --session <t>`; SKILL.md > Vonis). Laporan menyebut tiap sel terkonfigurasi tanpa
+   (headless: `+ --session <t>`; mode rilis: `+ --session <t> --release`; SKILL.md > Vonis). Laporan menyebut tiap sel terkonfigurasi tanpa
    bukti lulus gate-grade sebagai tak terbukti, dan loop E2E yang berakhir beserta sebabnya.
 
 **Read-merge wajib pada file adversarial.** `<psm_reports_dir>/<module>-adversarial.json`
