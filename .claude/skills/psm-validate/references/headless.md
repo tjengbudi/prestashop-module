@@ -16,8 +16,14 @@ bila argumen tak menyebutnya.
 `<psm_reports_dir>/<module>-psm-config.headless.<t>.json`, hanya menimpa `psm_target_versions`
 dan `psm_e2e_browsers` dengan versi dan browser pemanggil sebagai string dipisah koma (default
 resolver bila pemanggil tak menyebutnya). Salinan itu = `<cfg>`: teruskan sebagai `--config` ke
-tiap plan, `ps-run-layer.py`, dan agregat, dan `--session <t>` ke tiap plan dan run E2E — jadi
-`ready` dan `versions` mencakup persis sel pemanggil. Cakupan run = semua sel di salinan itu.
+tiap plan, `ps-run-layer.py`, dan agregat, dan `--session <t>` ke tiap plan, run E2E dan run
+Lapis 1/2/5 — jadi `ready` dan `versions` mencakup persis sel pemanggil. Cakupan run = semua sel
+di salinan itu.
+
+**Mode rilis.** Input `release: true` dari pemanggil (gerbang sebelum module dikapalkan) →
+`--release` di tiap plan dan `--release --session <t>` di agregat (`references/run-phases.md` >
+Kesegaran bukti & mode rilis). Tanpa input itu: mode harian — bukti yang isinya sama dipakai
+ulang, dan kembalian tak pernah membawa `release_grade: true`.
 
 **Canary di salinan.** Aturan tangan (tak ada mode skrip): bila `psm_e2e_canary` berbentuk sah —
 di-trim, tepat satu `:`, dua bagian tak kosong — dan, dinormalisasi (versi di-trim; browser
@@ -64,6 +70,7 @@ Objek JSON kecil, bukan prosa: `status` (`complete`|`blocked`), path laporan, pa
 `ready`, `pass`, dan konklusivitas (`flashlight_conclusive`, `e2e_conclusive`, `layers_run`,
 plus `e2e_smoke_only` bila E2E jalan), plus:
 
+- `release` dan, mode rilis, `release_grade` (disalin dari agregat).
 - `versions: {<ver>: {e2e_state, reason}}` dan `not_run_cells`, disalin dari agregat ber-`--session
   <t>`; versi ber-`reached: false` mempertahankan `e2e_state`-nya dan, kecuali `fail`, mendapat
   `reason` `not reached: stopped at <step>`.

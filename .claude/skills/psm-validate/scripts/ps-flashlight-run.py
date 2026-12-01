@@ -1504,8 +1504,12 @@ def _teardown(session):
     with phase("teardown", None, session.get("mode", "")) as ph:
         if session.get("mode") == "compose":
             if session.get("compose_file"):
+                # `-t 0`: container + DB-nya dibuang utuh (`-v`), jadi tenggat stop yang sopan
+                # (default 10 dtk per container) cuma menunggu shutdown yang hasilnya tak
+                # dipakai siapa pun — ±20 dtk di jalur kritis tiap boot. Jalur manual sudah
+                # setara (`docker rm -f -v`, SIGKILL langsung).
                 _teardown_cmd(["docker", "compose", "-f", session["compose_file"],
-                               "-p", session["project"], "down", "-v"], ph)
+                               "-p", session["project"], "down", "-v", "-t", "0"], ph)
             if session.get("tmpdir"):
                 shutil.rmtree(session["tmpdir"], ignore_errors=True)
         else:

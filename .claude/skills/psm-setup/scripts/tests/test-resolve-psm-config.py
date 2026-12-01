@@ -100,6 +100,8 @@ def test_missing_psm_keys_get_defaults():
           data["psm_e2e_slots"] == "6", res.stdout)
     check("default: e2e_warm_ttl kanonik (selaras DEFAULT_E2E_WARM_TTL ps-run-layer)",
           data["psm_e2e_warm_ttl"] == "60", res.stdout)
+    check("default: incremental_classes kosong (mode bayangan saja)",
+          data["psm_incremental_classes"] == "", res.stdout)
     check("default: e2e_canary kosong (= versi terbaru x chromium, dinormalisasi skrip)",
           data["psm_e2e_canary"] == "", res.stdout)
     check("default: reports_dir kanonik (diekspansi)",

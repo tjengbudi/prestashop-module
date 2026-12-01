@@ -482,6 +482,10 @@ def main():
     ap.add_argument("--per-version", action="store_true",
                     help="Dengan --reports-dir: tulis file lapis PER-VERSI. Butuh --versions "
                          "tepat satu versi — file per-versi bercakupan persis satu versi.")
+    ap.add_argument("--session", help="Token sesi validasi [a-z0-9]{16} (ps-plan-layers.py "
+                                      "--new-session). Dicap di `versions[ver].evidence.session` "
+                                      "— gerbang rilis (`--release`) hanya menerima bukti sesinya "
+                                      "sendiri. Absen = null (bukti tetap dicap fingerprint isi).")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -515,6 +519,32 @@ def main():
     if not module_dir.is_dir():
         print(f"error: bukan folder: {module_dir}", file=sys.stderr)
         return 2
+    # Cap bukti (evidence): fingerprint ISI cakupan "layers" dihitung SEBELUM pindai, lewat
+    # pemiliknya ps-plan-layers (dimuat malas — ia sendiri memuat skrip ini). Plan memakai cap
+    # ini untuk kesegaran berbasis isi; gerbang rilis memakai `session`-nya.
+    _pl_path = Path(__file__).resolve().parent / "ps-plan-layers.py"
+    try:
+        _spec = importlib.util.spec_from_file_location("ps_plan_layers", _pl_path)
+        if not (_spec and _spec.loader):
+            raise ImportError(f"spec tak terbentuk untuk {_pl_path}")
+        _pl = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_pl)
+    except (OSError, ImportError, SyntaxError) as e:
+        print(f"error: skrip sibling {_pl_path.name} tak bisa dimuat ({e}) — salin folder "
+              "scripts/ utuh", file=sys.stderr)
+        return 2
+    if args.session is not None and not _pl.valid_session(args.session):
+        print(f"error: --session tak valid: {args.session!r} — harus [a-z0-9]{{16}} "
+              "(dari ps-plan-layers.py --new-session)", file=sys.stderr)
+        return 2
+    try:
+        layers_fp, layers_manifest = _pl.file_manifest(module_dir, args.reports_dir,
+                                                       scope="layers")
+    except _pl.PlanInputError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    # Manifest fingerprint ini untuk mode bayangan (file mana berubah sejak bukti ini).
+    _pl.save_manifest(args.reports_dir, module_dir.name, layers_fp, layers_manifest)
     try:
         rules = json.loads(Path(args.rules).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
@@ -645,6 +675,7 @@ def main():
         }
 
     result["pass"] = overall_errors == 0
+    _pl.stamp_versions(result, layers_fp, args.session)
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")

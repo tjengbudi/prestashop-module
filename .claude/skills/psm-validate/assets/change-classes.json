@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "description": "Change classes for psm-validate shadow mode (run-phases.md > Shadow mode). A changed file belongs to a class only when its path starts with one of the class prefixes AND ends with one of its suffixes (case-insensitive). Any changed file outside every class makes every layer rerun. `stale` = the layers a change of this class always reruns; Layers 2 (flashlight) and 5 (scenario) left out of `stale` are the reuse candidates the shadow tests. Layer 1 (static) must always be in `stale` (cheap, and its smarty/JS rules read these files). Layer 4 (E2E) always reruns: its fingerprint covers every non-doc file. A class only skips a rerun after Budi enables it in psm_incremental_classes; until then the plan only prints what it would have reused and the run stays full.",
+    "schema": {
+      "classes": "list of {id: [a-z0-9-]+, description, prefixes: [path prefix ending in '/'], suffixes: ['.ext'], stale: subset of static|flashlight|scenario, must include static}"
+    }
+  },
+  "classes": [
+    {
+      "id": "css-js",
+      "description": "Front/back-office stylesheets, scripts and images under views/. Never loaded by PHP, the module installer, phpstan or the broken-state scenarios.",
+      "prefixes": ["views/css/", "views/js/", "views/img/"],
+      "suffixes": [".css", ".js", ".mjs", ".map", ".scss", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"],
+      "stale": ["static"]
+    },
+    {
+      "id": "tpl",
+      "description": "Smarty templates under views/templates/. Rendered by hooks and controllers (Layer 4), scanned by the smarty rules (Layer 1). Riskier than css-js: an installer that copies templates, or a scenario that overrides a core template, can depend on them — which is what the shadow measures.",
+      "prefixes": ["views/templates/"],
+      "suffixes": [".tpl"],
+      "stale": ["static"]
+    }
+  ]
+}

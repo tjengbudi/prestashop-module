@@ -2826,6 +2826,58 @@ def merge_only_e2e(args, log):
     return 0
 
 
+def shadow_verdict(layer, payload, ver):
+    """Vonis satu (lapis, versi) yang dibandingkan mode bayangan — dihitung fungsi lapis
+    ps-aggregate yang SAMA dengan vonis: (konklusif, jumlah error, temuan pemblokir)."""
+    agg = aggregate()
+    fn = agg.flashlight_layer if layer == "flashlight" else agg.scenario_layer
+    res = fn(payload, ver)
+    blocking = sorted({str(f.get("id") or f.get("message", ""))[:120]
+                       for f in res.get("findings") or []
+                       if isinstance(f, dict) and f.get("severity") == agg.ERROR})
+    return {"conclusive": bool(res.get("conclusive")), "errors": res.get("errors", 0),
+            "blocking": blocking}
+
+
+def record_shadow_events(pl, args, mod_name, pairs, canonical_out, layers_fp, layers_manifest,
+                         classes, run_seconds, log):
+    """Satu event per versi yang bayangannya would_reuse: hasil run penuh ini vs bukti lama.
+
+    outcome: `match` (vonis sama — reuse akan aman), `miss` (beda — reuse akan
+    menyembunyikannya), `inconclusive` (salah satu sisi tak konklusif; tak dihitung).
+    Ditulis ke `<module>-shadow.jsonl` (run-phases.md > Mode bayangan).
+    """
+    if args.layer not in pl.SHADOW_LAYERS:
+        return
+    for ver, payload in pairs:
+        if not (payload.get("versions") or {}):
+            continue
+        old_path = (per_version_file(args.reports_dir, args.module, args.layer, ver)
+                    if args.per_version else canonical_out)
+        try:
+            old = json.loads(Path(old_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        sh = pl.shadow_for_payload(old, [ver], args.layer, layers_fp, layers_manifest,
+                                   args.reports_dir, mod_name, classes)
+        if not (sh and sh["would_reuse"]):
+            continue
+        before, after = shadow_verdict(args.layer, old, ver), shadow_verdict(args.layer,
+                                                                             payload, ver)
+        if not (before["conclusive"] and after["conclusive"]):
+            outcome = "inconclusive"
+        else:
+            outcome = "match" if before == after else "miss"
+        event = {"at": datetime.now(timezone.utc).isoformat(), "session": args.session,
+                 "layer": args.layer, "version": ver, "classes": sh["classes"],
+                 "changed": sh["changed"], "changed_count": sh["changed_count"],
+                 "from_fingerprint": sh["from_fingerprint"], "to_fingerprint": layers_fp,
+                 "outcome": outcome, "before": before, "after": after,
+                 "run_seconds": round(run_seconds, 1)}
+        pl.append_record(pl.shadow_log_path(args.reports_dir, mod_name), event)
+        log(f"bayangan {args.layer} {ver}: {outcome} (kelas {', '.join(sh['classes'])})")
+
+
 def main(argv=None):
     # allow_abbrev=False: `--scenarios …` yang diketik SEBELUM `--` (mestinya passthrough) akan
     # diam-diam menyalakan `--scenarios-from-failed` lewat singkatan awalan. Flag skrip ini
@@ -2841,8 +2893,10 @@ def main(argv=None):
                                        "e2e: versi itu x semua browser terkonfigurasi)")
     ap.add_argument("--cells", help="Lapis e2e saja: <ver>:<browser>[+<browser>],... — sel yang "
                                     "dijalankan (eksklusif dgn --versions)")
-    ap.add_argument("--session", help="Lapis e2e saja (WAJIB): token sesi validasi [a-z0-9]{16} "
-                                      "dari ps-plan-layers.py --new-session")
+    ap.add_argument("--session", help="Token sesi validasi [a-z0-9]{16} dari ps-plan-layers.py "
+                                      "--new-session. Lapis e2e: WAJIB. Lapis 2/5: opsional, "
+                                      "dicap di `versions[ver].evidence.session` tiap bukti "
+                                      "(gerbang rilis hanya menerima bukti sesinya sendiri)")
     ap.add_argument("--tier", help="Lapis e2e saja (WAJIB kecuali --merge-only): 0|1 = `e2e_tier` "
                                    "dari ps-plan-layers.py; distempel di tiap rekaman histori")
     ap.add_argument("--scenarios-from-failed", action="store_true",
@@ -2902,7 +2956,7 @@ def main(argv=None):
         log(f"error: lapis '{args.layer}' tak dikenal; pilih: {', '.join(PARALLEL_LAYERS)}")
         return 2
     if args.layer != "e2e":
-        for flag, val in (("--cells", args.cells), ("--session", args.session),
+        for flag, val in (("--cells", args.cells),
                           ("--slots", args.slots), ("--tier", args.tier),
                           ("--scenarios-from-failed", args.scenarios_from_failed or None),
                           ("--warm", args.warm or None)):
@@ -2916,6 +2970,15 @@ def main(argv=None):
             return 2
         if args.slots is not None and args.merge_only:
             log("error: --slots tak berlaku dengan --merge-only (tak ada yang di-boot)")
+            return 2
+    if args.layer != "e2e" and args.session is not None:
+        if args.merge_only:
+            log("error: --session tak berlaku dengan --merge-only — merge mempertahankan cap "
+                "`evidence` tiap file per-versi apa adanya")
+            return 2
+        if not plan_layers().valid_session(args.session):
+            log(f"error: --session tak valid: {args.session!r} — harus [a-z0-9]{{16}} "
+                "(dari ps-plan-layers.py --new-session)")
             return 2
     if args.jobs is not None and args.jobs < 1:
         log(f"error: --jobs harus >= 1 (diberi {args.jobs})")
@@ -3007,6 +3070,19 @@ def main(argv=None):
 
     output = layer_file(args.reports_dir, args.module, args.layer)
 
+    # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
+    # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
+    pl = plan_layers()
+    mod_name = Path(args.module).resolve().name
+    try:
+        layers_fp, layers_manifest = pl.file_manifest(args.module, args.reports_dir,
+                                                      scope="layers")
+        change_classes = pl.load_change_classes()
+    except pl.PlanInputError as e:
+        log(f"error: {e}")
+        return 2
+    pl.save_manifest(args.reports_dir, mod_name, layers_fp, layers_manifest)
+
     # Direktori bukti dibuat manual, bukan lewat context manager: pada kegagalan pasca-spawn
     # ia SENGAJA dipertahankan. Run empat lapis bisa berarti puluhan menit boot Docker, dan
     # membuang seluruhnya karena satu anak menulis payload cacat membuat kegagalan itu tak
@@ -3040,6 +3116,15 @@ def main(argv=None):
                 keep = True
                 return 2
 
+        for _v, payload in pairs:
+            pl.stamp_versions(payload, layers_fp, args.session)
+        # Mode bayangan: SEBELUM bukti lama ditimpa, bandingkan dgn bukti yang plan akan pakai
+        # ulang seandainya kelas perubahannya dinyalakan. Gagal tulis log tak fatal.
+        try:
+            record_shadow_events(pl, args, mod_name, pairs, output, layers_fp, layers_manifest,
+                                 change_classes, time.time() - started, log)
+        except pl.PlanInputError as e:
+            log(f"peringatan: log bayangan tak tertulis ({e})")
         payloads = [p for _v, p in pairs]
         try:
             result = merge_toplevel(payloads, merge_versions_field(payloads))

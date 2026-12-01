@@ -10,9 +10,14 @@ cakupan versi yang diminta SEKARANG?
 
 Sebuah file lapis boleh dipakai ulang HANYA bila ketiganya benar:
   1. file itu ada dan terbaca sebagai JSON,
-  2. mtime-nya LEBIH BARU dari file termuda di source module (vendor/ diabaikan),
+  2. ISI module sama dgn saat bukti diproduksi: tiap versi bercap `evidence.source_fingerprint`
+     == fingerprint cakupan "layers" sekarang (dokumentasi & tests/e2e/ tak dihitung). File
+     lapis tanpa cap (lama, atau adversarial) jatuh ke aturan mtime lama: mtime-nya LEBIH BARU
+     dari file termuda di source module (vendor/ diabaikan),
   3. cakupan versinya memuat semua versi yang diminta.
-Selain itu -> rerun, dengan alasan yang bisa dibaca manusia.
+Selain itu -> rerun, dengan alasan yang bisa dibaca manusia. `--release` (gerbang rilis, dari
+nol) menambah syarat ke-4: bukti diproduksi di `--session` ini (release_gate_reason), dan sel
+E2E hanya dinilai dari record sesi ini (release_view).
 
 Lapis 4 (E2E) TIDAK lagi dinilai lewat file lapis: buktinya histori append-only per SEL
 (versi, browser) `<reports>/<module>-e2e-<ver>-<browser>.jsonl`, dinilai per sel atas
@@ -161,19 +166,75 @@ def newest_source_mtime(module_dir, reports_dir=None):
     return newest, where
 
 
-def source_fingerprint(module_dir, reports_dir=None):
-    """SHA-256 (hex) atas daftar terurut (path relatif, size, mtime_ns) tiap file module.
+# Cakupan fingerprint (cell-contract.md > Fresh). Satu fungsi, dua cakupan:
+#   "e2e"    — bukti Lapis 4 (histori sel), ps-run-layer & agregat: semua file yang di-install,
+#              termasuk spec tests/e2e (spec = apa yang diuji Lapis 4).
+#   "layers" — cap bukti Lapis 1/2/5 (`evidence` per versi): sama, MINUS tests/e2e/ — spec E2E
+#              tak pernah dimuat PHP, scanner, phpstan maupun skenario kondisi-rusak.
+# Dokumentasi (DOC_SUFFIXES, di folder mana pun) keluar dari KEDUANYA: PrestaShop tak pernah
+# memuatnya, jadi menyunting README tak boleh membuang bukti apa pun.
+FINGERPRINT_SCOPES = ("e2e", "layers")
+DOC_SUFFIXES = (".md", ".markdown", ".rst")
+E2E_SPEC_DIR = "tests/e2e"
 
-    Satu-satunya definisi "source sama" untuk bukti E2E — plan, runner, agregat memanggil ini.
-    Akar diresolve realpath, lalu di-walk dengan lstat tanpa pernah mengikuti symlink di
-    bawahnya (symlink dicatat sbg entri, tak dimasuki). Dikecualikan: `.git` top-level, file
-    catatan top-level (is_bookkeeping_name), dan `reports_dir` bila tegas di dalam module.
-    vendor/, node_modules/, tests/e2e TERMASUK (install menyalin seluruh folder). Menambah,
-    menghapus, me-rename atau menyentuh file mana pun mengubah fingerprint.
 
-    Entri yang lenyap selama walk dilewati; error stat lain -> PlanInputError (exit 2) yang
+def is_doc_file(name):
+    """True bila nama file = dokumentasi yang tak pernah dimuat PrestaShop (DOC_SUFFIXES)."""
+    return name.lower().endswith(DOC_SUFFIXES)
+
+
+def _file_digest(path):
+    """SHA-256 isi file. Lenyap -> None (dilewati pemanggil); error baca lain -> PlanInputError."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise PlanInputError(f"file module tak terbaca: {path} ({e})") from None
+    return h.hexdigest()
+
+
+def source_fingerprint(module_dir, reports_dir=None, scope="e2e"):
+    """Lihat _manifest_entries; fingerprint = SHA-256 atas daftar entri terurut."""
+    return _fingerprint_of(_manifest_entries(module_dir, reports_dir, scope))
+
+
+def _fingerprint_of(entries):
+    payload = json.dumps(sorted(entries), separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def file_manifest(module_dir, reports_dir=None, scope="layers"):
+    """(fingerprint, {path relatif: "<jenis>:<nilai>"}) — satu walk, dua hasil.
+
+    Manifest = isi yang SAMA dengan yang di-hash fingerprint, per file, supaya mode bayangan
+    tahu file MANA yang berubah sejak bukti diproduksi (bukan cuma "ada yang berubah").
+    """
+    entries = _manifest_entries(module_dir, reports_dir, scope)
+    return _fingerprint_of(entries), {rel: f"{kind}:{val}" for rel, kind, val in entries}
+
+
+def _manifest_entries(module_dir, reports_dir=None, scope="e2e"):
+    """SHA-256 (hex) atas daftar terurut (path relatif, jenis, hash ISI) tiap file module.
+
+    Satu-satunya definisi "source sama" — plan, runner, agregat dan ps-static-scan memanggil
+    ini. ISI, bukan (size, mtime): menyentuh file tanpa mengubahnya (git checkout, editor yang
+    menyimpan ulang, cp) tak membasikan bukti; mengubah satu byte, menambah, menghapus atau
+    me-rename file selalu membasikan. Akar diresolve realpath, lalu di-walk dengan lstat tanpa
+    pernah mengikuti symlink di bawahnya (symlink dicatat dgn target `readlink`-nya, tak
+    dimasuki). Dikecualikan: `.git` top-level, file catatan top-level (is_bookkeeping_name),
+    `reports_dir` bila tegas di dalam module, dan dokumentasi (is_doc_file) di mana pun.
+    vendor/, node_modules/ TERMASUK (install menyalin seluruh folder). `scope` (lihat
+    FINGERPRINT_SCOPES): "layers" juga mengecualikan `tests/e2e/`.
+
+    Entri yang lenyap selama walk dilewati; error stat/baca lain -> PlanInputError (exit 2) yang
     menyebut path-nya. `reports_dir` == akar module juga PlanInputError.
     """
+    if scope not in FINGERPRINT_SCOPES:
+        raise ValueError(f"scope fingerprint tak dikenal: {scope!r}")
     root = os.path.realpath(module_dir)
     try:
         st_root = os.lstat(root)
@@ -185,6 +246,9 @@ def source_fingerprint(module_dir, reports_dir=None):
     if skip_rel == "":
         raise PlanInputError(f"folder laporan sama dengan akar module: {root} — "
                              "psm_reports_dir harus di luar module atau di sub-foldernya")
+    skip_dirs = {skip_rel} if skip_rel else set()
+    if scope == "layers":
+        skip_dirs.add(E2E_SPEC_DIR)
     entries = []
     stack = [(root, "")]
     while stack:
@@ -209,14 +273,306 @@ def source_fingerprint(module_dir, reports_dir=None):
             except OSError as e:
                 raise PlanInputError(f"file module tak bisa di-stat: {ent.path} ({e})") from None
             if stat.S_ISDIR(st.st_mode):
-                if rel != skip_rel:
+                if rel not in skip_dirs:
                     stack.append((ent.path, rel))
                 continue
             if not rel_dir and is_bookkeeping_name(ent.name):
                 continue
-            entries.append([rel, st.st_size, st.st_mtime_ns])
-    payload = json.dumps(sorted(entries), separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+            if is_doc_file(ent.name):
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                try:
+                    entries.append([rel, "l", os.readlink(ent.path)])
+                except FileNotFoundError:
+                    continue
+                except OSError as e:
+                    raise PlanInputError(f"symlink module tak terbaca: {ent.path} ({e})") from None
+            elif stat.S_ISREG(st.st_mode):
+                digest = _file_digest(ent.path)
+                if digest is not None:
+                    entries.append([rel, "f", digest])
+            else:
+                entries.append([rel, "o", stat.S_IFMT(st.st_mode)])
+    return entries
+
+
+def evidence_stamp(fingerprint, session):
+    """Cap bukti satu versi di file lapis 1/2/5: `versions[ver].evidence`.
+
+    `source_fingerprint` = fingerprint cakupan "layers" yang dihitung SEBELUM lapis jalan;
+    `session` = token sesi validasi (None bila dipanggil di luar psm-validate). Dibaca plan_layer
+    (kesegaran berbasis isi) dan gerbang rilis (sesi).
+    """
+    return {"source_fingerprint": fingerprint, "session": session}
+
+
+def stamp_versions(payload, fingerprint, session):
+    """Pasang evidence_stamp di tiap entri `versions` payload (in place). Payload tanpa versi:
+    tak ada yang dicap (lapis skipped)."""
+    vers = payload.get("versions") if isinstance(payload, dict) else None
+    if isinstance(vers, dict):
+        for entry in vers.values():
+            if isinstance(entry, dict):
+                entry["evidence"] = evidence_stamp(fingerprint, session)
+    return payload
+
+
+# --- Mode bayangan (run-phases.md > Mode bayangan) -------------------------------------
+# Manifest tiap fingerprint "layers" yang pernah mencap bukti disimpan supaya plan bisa
+# menurunkan file yang berubah sejak bukti itu. Kelas perubahan (assets/change-classes.json)
+# menyatakan lapis mana yang AKAN dipakai ulang bila hanya kelas itu yang berubah; plan
+# mencetak keputusan itu (`shadow`), run tetap penuh, dan ps-run-layer mencatat apakah hasil
+# run penuh sama dgn bukti yang akan dipakai ulang (`<module>-shadow.jsonl`). Kelas baru
+# benar-benar melewati rerun setelah Budi menyalakannya di psm_incremental_classes.
+DEFAULT_CHANGE_CLASSES = Path(__file__).resolve().parent.parent / "assets" / "change-classes.json"
+CLASS_LAYERS = ("static", "flashlight", "scenario")
+SHADOW_LAYERS = ("flashlight", "scenario")
+MANIFEST_KEEP = 40
+SHADOW_MIN_EVENTS = 10
+_CLASS_ID = re.compile(r"^[a-z0-9-]+$")
+
+
+def manifest_dir(reports_dir):
+    return Path(reports_dir) / "manifests"
+
+
+def manifest_path(reports_dir, module_name, fingerprint):
+    return manifest_dir(reports_dir) / f"{module_name}-{fingerprint}.json"
+
+
+def save_manifest(reports_dir, module_name, fingerprint, manifest):
+    """Simpan manifest fingerprint ini (sekali; atomik), pangkas ke MANIFEST_KEEP terbaru per
+    module. Gagal tulis tak fatal: bayangan untuk bukti itu jadi tak diketahui. Return bool."""
+    if not reports_dir:
+        return False
+    path = manifest_path(reports_dir, module_name, fingerprint)
+    try:
+        if path.is_file():
+            os.utime(path)  # tetap "terbaru" saat dipangkas
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        mine = sorted(path.parent.glob(f"{module_name}-*.json"),
+                      key=lambda q: q.stat().st_mtime, reverse=True)
+        for old in mine[MANIFEST_KEEP:]:
+            old.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def load_manifest(reports_dir, module_name, fingerprint):
+    """Manifest tersimpan untuk fingerprint ini, atau None (tak ada / rusak)."""
+    if not (reports_dir and fingerprint):
+        return None
+    try:
+        data = json.loads(manifest_path(reports_dir, module_name, fingerprint)
+                          .read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def load_change_classes(path=None):
+    """Baca & validasi kelas perubahan. Bentuk salah -> PlanInputError (exit 2)."""
+    path = Path(path or DEFAULT_CHANGE_CLASSES)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise PlanInputError(f"kelas perubahan tak terbaca: {path} ({e})") from None
+    classes = data.get("classes") if isinstance(data, dict) else None
+    if not isinstance(classes, list):
+        raise PlanInputError(f"kelas perubahan: 'classes' harus list ({path})")
+    seen = set()
+    for i, c in enumerate(classes):
+        where = f"kelas perubahan[{i}] ({path})"
+        if not isinstance(c, dict):
+            raise PlanInputError(f"{where}: harus object")
+        cid = c.get("id")
+        if not (isinstance(cid, str) and _CLASS_ID.match(cid)) or cid in seen:
+            raise PlanInputError(f"{where}: id {cid!r} kosong/tak sah/duplikat")
+        seen.add(cid)
+        pre, suf, stale_ = c.get("prefixes"), c.get("suffixes"), c.get("stale")
+        if not (isinstance(pre, list) and pre
+                and all(isinstance(x, str) and x.endswith("/") and not x.startswith("/")
+                        for x in pre)):
+            raise PlanInputError(f"{where}: prefixes harus list path relatif berakhiran '/'")
+        if not (isinstance(suf, list) and suf
+                and all(isinstance(x, str) and x.startswith(".") for x in suf)):
+            raise PlanInputError(f"{where}: suffixes harus list ekstensi berawalan '.'")
+        if not (isinstance(stale_, list) and set(stale_) <= set(CLASS_LAYERS)
+                and "static" in stale_):
+            raise PlanInputError(f"{where}: stale harus subset {'|'.join(CLASS_LAYERS)} "
+                                 "dan memuat static")
+    return classes
+
+
+def classify_file(rel, classes):
+    """id kelas file ini, atau None (di luar semua kelas -> semua lapis diulang)."""
+    low = rel.lower()
+    for c in classes:
+        if (any(rel.startswith(p) for p in c["prefixes"])
+                and low.endswith(tuple(x.lower() for x in c["suffixes"]))):
+            return c["id"]
+    return None
+
+
+def changed_files(old, new):
+    """Path yang ditambah, dihapus, atau isinya berubah antara dua manifest (urut)."""
+    return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+
+
+def shadow_decision(layer, old_manifest, new_manifest, classes):
+    """Apakah `layer` AKAN dipakai ulang bila hanya file berubah ini yang berubah.
+
+    would_reuse = ada perubahan, dan tiap file berubah masuk kelas yang `stale`-nya tak memuat
+    `layer`. `blocking` = file yang memaksa rerun (di luar kelas, atau kelas yang menandai
+    lapis ini basi). Daftar dipotong 20 entri; hitungan penuh di `changed_count`.
+    """
+    changed = changed_files(old_manifest, new_manifest)
+    by_class, blocking = {}, []
+    stale_of = {c["id"]: c["stale"] for c in classes}
+    for rel in changed:
+        cid = classify_file(rel, classes)
+        if cid is None:
+            blocking.append(rel)
+            continue
+        by_class.setdefault(cid, []).append(rel)
+        if layer in stale_of[cid]:
+            blocking.append(rel)
+    return {"would_reuse": bool(changed) and not blocking, "classes": sorted(by_class),
+            "changed": changed[:20], "changed_count": len(changed), "blocking": blocking[:20]}
+
+
+def shadow_for_payload(payload, requested, layer, current_fp, current_manifest, reports_dir,
+                       module_name, classes):
+    """Keputusan bayangan atas file lapis ini, atau None bila tak bisa dinilai.
+
+    None: lapis bukan kandidat (SHADOW_LAYERS), file tanpa cap, versi diminta bercap
+    fingerprint berbeda-beda, cap == fingerprint sekarang (tak ada yang berubah), atau
+    manifest fingerprint lama tak tersimpan. Menambah `from_fingerprint`.
+    """
+    if layer not in SHADOW_LAYERS or not isinstance(payload, dict):
+        return None
+    stamps = _layer_stamps(payload, requested)
+    if not stamps:
+        return None
+    fps = {ev.get("source_fingerprint") for _v, ev in stamps}
+    if len(fps) != 1:
+        return None
+    old_fp = fps.pop()
+    if old_fp == current_fp:
+        return None
+    old = load_manifest(reports_dir, module_name, old_fp)
+    if old is None:
+        return None
+    out = shadow_decision(layer, old, current_manifest, classes)
+    out["from_fingerprint"] = old_fp
+    return out
+
+
+def shadow_log_path(reports_dir, module_name):
+    return Path(reports_dir) / f"{module_name}-shadow.jsonl"
+
+
+def read_shadow_log(reports_dir, module_name):
+    """Event bayangan (baris JSON rusak dilewati). Tak ada file -> []."""
+    path = shadow_log_path(reports_dir, module_name)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise PlanInputError(f"log bayangan tak terbaca: {path} ({e})") from None
+    out = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
+def shadow_summary(events, enabled=()):
+    """Ringkasan per kelas: {cls: {events, match, miss, inconclusive, run_seconds_median,
+    enabled, ready_to_enable}}. Event berkelas ganda dihitung di tiap kelasnya. ready_to_enable
+    = >= SHADOW_MIN_EVENTS event konklusif (match+miss) dan nol miss."""
+    out = {}
+    for ev in events:
+        for cls in ev.get("classes") or []:
+            row = out.setdefault(cls, {"events": 0, "match": 0, "miss": 0, "inconclusive": 0,
+                                       "_secs": []})
+            row["events"] += 1
+            outcome = ev.get("outcome")
+            if outcome in ("match", "miss", "inconclusive"):
+                row[outcome] += 1
+            secs = ev.get("run_seconds")
+            if isinstance(secs, (int, float)) and not isinstance(secs, bool):
+                row["_secs"].append(float(secs))
+    for cls, row in out.items():
+        secs = sorted(row.pop("_secs"))
+        row["run_seconds_median"] = round(secs[len(secs) // 2], 1) if secs else None
+        row["enabled"] = cls in enabled
+        row["ready_to_enable"] = (row["match"] + row["miss"] >= SHADOW_MIN_EVENTS
+                                  and row["miss"] == 0)
+    return out
+
+
+def configured_incremental_classes(config_path, classes):
+    """psm_incremental_classes dari --config -> set id kelas. Absen/kosong -> set().
+    Id di luar assets/change-classes.json -> PlanInputError (exit 2)."""
+    if not config_path:
+        return set()
+    try:
+        data = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise PlanInputError(f"--config tak terbaca: {config_path} ({e})") from None
+    raw = data.get("psm_incremental_classes") if isinstance(data, dict) else None
+    if raw is None or raw == "":
+        return set()
+    if not isinstance(raw, str):
+        raise PlanInputError("psm_incremental_classes harus string id kelas dipisah koma")
+    want = {x.strip().lower() for x in raw.split(",") if x.strip()}
+    known = {c["id"] for c in classes}
+    bad = sorted(want - known)
+    if bad:
+        raise PlanInputError(f"psm_incremental_classes memuat kelas tak dikenal: "
+                             f"{', '.join(bad)} — sah: {', '.join(sorted(known))}")
+    return want
+
+
+def apply_shadow(entry, path, layer, requested, ctx):
+    """Tempel keputusan bayangan ke entri plan lapis 2/5 yang rerun karena isi berubah.
+
+    Kelas yang dinyalakan (ctx enabled) dan bayangan would_reuse -> entri jadi reuse
+    (`incremental: true`), asal pemeriksaan lain plan_layer (image, cakupan) lolos atas cap
+    lama. Tak pernah di mode rilis (alasannya bukan "isi module berubah").
+    """
+    if (layer not in SHADOW_LAYERS or entry.get("reuse")
+            or not str(entry.get("reason") or "").startswith("isi module berubah")):
+        return entry
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return entry
+    sh = shadow_for_payload(payload, requested, layer, ctx["fp"], ctx["manifest"],
+                            ctx["reports_dir"], ctx["module"], ctx["classes"])
+    if sh is None:
+        return entry
+    entry = dict(entry, shadow=sh)
+    if sh["would_reuse"] and sh["classes"] and set(sh["classes"]) <= ctx["enabled"]:
+        again = plan_layer(path, requested, ctx["src_mtime"], ctx["rel"],
+                           provenance=ctx["prov"](layer, requested),
+                           current=sh["from_fingerprint"])
+        if again["reuse"]:
+            entry = {"reuse": True, "path": str(path), "shadow": sh, "incremental": True,
+                     "reason": f"hanya kelas {', '.join(sh['classes'])} berubah sejak bukti "
+                               "(psm_incremental_classes)"}
+    return entry
 
 
 # --- Histori bukti E2E per sel (cell-contract.md > Evidence record) ------------------
@@ -542,6 +898,20 @@ def read_e2e_histories(reports_dir, module_name, versions, browsers):
             for v in versions for b in browsers}
 
 
+def release_view(histories, session):
+    """Histori sel yang dilihat gerbang rilis: HANYA record sesi `session`.
+
+    Gerbang rilis = dari nol: bukti sesi lain (lulus atau gagal) tak dihitung, jadi plan
+    menurunkan tier dari awal (canary, lalu gate) dan agregat hanya mengkredit sel yang
+    dibuktikan sesi ini. `corrupt_tail` dipertahankan apa adanya.
+    """
+    out = {}
+    for key, entry in histories.items():
+        records, corrupt_tail = _history_entry(entry)
+        out[key] = ([r for r in records if r.get("session") == session], corrupt_tail)
+    return out
+
+
 def plan_e2e_cells(reports_dir, module_name, versions, browsers, fingerprint, tag_map,
                    current_notes, histories=None):
     """Vonis tiap sel terkonfigurasi -> {ver: {browser: {reuse, reason, path}}}.
@@ -837,7 +1207,60 @@ def layer_versions(payload):
     return None
 
 
-def plan_layer(path, requested, src_mtime, src_path, provenance=None):
+def _layer_stamps(payload, requested):
+    """[(ver, evidence)] untuk tiap versi diminta yang ADA di file lapis, atau None.
+
+    None = tak bisa dinilai berbasis isi: file lapis berbentuk list-versi (adversarial), tak
+    satu pun versi diminta ada di dalamnya, atau ada entri tanpa cap `evidence` (file lapis
+    lama) — pemanggil lalu jatuh ke gerbang mtime lama.
+    """
+    vers = payload.get("versions")
+    if not isinstance(vers, dict):
+        return None
+    out = []
+    for ver in requested:
+        entry = vers.get(ver)
+        if not isinstance(entry, dict):
+            continue
+        ev = entry.get("evidence")
+        if not (isinstance(ev, dict) and ev.get("source_fingerprint")):
+            return None
+        out.append((ver, ev))
+    return out or None
+
+
+def release_gate_reason(payload, requested, session, current):
+    """Alasan file lapis TAK sah untuk gerbang rilis, atau None bila sah.
+
+    Gerbang rilis = run dari nol: tiap bukti diproduksi di sesi `session` ini atas isi module
+    sekarang. Lapis per-versi (1/2/5): tiap versi diminta yang ada di file wajib bercap
+    `evidence.session` == `session` dan `evidence.source_fingerprint` == `current` (cakupan
+    "layers"). Adversarial (Lapis 3, `versions` list): `reviewed.session` == `session` —
+    stempel yang ditulis orkestrator saat menggabung lensa (adversarial-lens.md > Gabung).
+    Versi yang absen dari file dibiarkan ke gerbang cakupan (alasan yang lebih tepat).
+    """
+    vers = payload.get("versions")
+    if isinstance(vers, list):
+        reviewed = payload.get("reviewed")
+        if not (isinstance(reviewed, dict) and reviewed.get("session") == session):
+            return "gerbang rilis: review Lapis 3 bukan dari sesi ini"
+        return None
+    if not isinstance(vers, dict):
+        return "gerbang rilis: bentuk file lapis tak bercap"
+    for ver in requested:
+        entry = vers.get(ver)
+        if not isinstance(entry, dict):
+            continue
+        ev = entry.get("evidence")
+        if not isinstance(ev, dict) or ev.get("session") != session:
+            return f"gerbang rilis: bukti {ver} bukan dari sesi ini"
+        if current is not None and ev.get("source_fingerprint") != current:
+            return f"gerbang rilis: bukti {ver} atas isi module yang lain"
+    return None
+
+
+def plan_layer(path, requested, src_mtime, src_path, provenance=None, *, current=None,
+               release_session=None):
     """Putuskan reuse/rerun satu file lapis + alasannya.
 
     `provenance` = INPUT KEDUA lapis ini (selain source module), bila punya. Tiap lapis punya
@@ -851,6 +1274,12 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None):
     ditulisnya berlaku sama persis untuk Lapis 2/4, yang bahkan SUDAH mencatat tag/image-nya dan
     tak dibaca siapa pun. Bentuk umum ini supaya input kedua Lapis 3 (kontrak lensa adversarial)
     punya rumah kalau nanti dipasang, bukan jadi korban berikutnya.
+
+    Kesegaran atas source: bila `current` (fingerprint cakupan "layers") diberi DAN tiap versi
+    diminta di file bercap `evidence` (_layer_stamps), yang dinilai ISI — cap == `current` ->
+    segar, berapa pun mtime-nya; beda -> rerun. File tanpa cap (lama, adversarial) -> gerbang
+    mtime lama (`src_mtime`). `release_session` (gerbang rilis, --release): bukti wajib dari
+    sesi itu (release_gate_reason) sebelum aturan lain dinilai.
     """
     p = Path(path)
     if not p.is_file():
@@ -859,13 +1288,27 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None):
         payload = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         return {"reuse": False, "reason": f"file lapis tak terbaca ({str(e)[:60]})", "path": str(p)}
-    try:
-        age = p.stat().st_mtime
-    except OSError:
-        return {"reuse": False, "reason": "mtime file lapis tak terbaca", "path": str(p)}
-    if age <= src_mtime:
-        where = f" ({src_path})" if src_path else ""
-        return {"reuse": False, "reason": f"module lebih baru dari file lapis{where}", "path": str(p)}
+    is_obj = isinstance(payload, dict)
+    if release_session is not None:
+        why = (release_gate_reason(payload, requested, release_session, current) if is_obj
+               else "gerbang rilis: file lapis bukan JSON object")
+        if why:
+            return {"reuse": False, "reason": why, "path": str(p)}
+    stamps = _layer_stamps(payload, requested) if (current is not None and is_obj) else None
+    if stamps is not None:
+        changed = [ver for ver, ev in stamps if ev.get("source_fingerprint") != current]
+        if changed:
+            return {"reuse": False, "path": str(p),
+                    "reason": f"isi module berubah sejak bukti ({', '.join(changed)})"}
+    else:
+        try:
+            age = p.stat().st_mtime
+        except OSError:
+            return {"reuse": False, "reason": "mtime file lapis tak terbaca", "path": str(p)}
+        if age <= src_mtime:
+            where = f" ({src_path})" if src_path else ""
+            return {"reuse": False, "reason": f"module lebih baru dari file lapis{where}",
+                    "path": str(p)}
     kind = (provenance or {}).get("kind")
     if kind == "ruleset":
         recorded = payload.get("ruleset")
@@ -907,6 +1350,9 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None):
     missing = sorted(set(requested) - covered)
     if missing:
         return {"reuse": False, "reason": f"cakupan kurang: {', '.join(missing)}", "path": str(p)}
+    if stamps is not None:
+        return {"reuse": True, "reason": "isi module sama dgn saat bukti & cakupan versi cocok",
+                "path": str(p)}
     return {"reuse": True, "reason": "lebih baru dari module & cakupan versi cocok", "path": str(p)}
 
 
@@ -939,7 +1385,7 @@ def prov_for(layer, versions, ruleset, tag_map):
 
 
 def plan_per_version(reports_dir, module_name, requested, src_mtime, rel, ruleset, tag_map, *,
-                     e2e_cells):
+                     e2e_cells, current=None, release_session=None, shadow_ctx=None):
     """Vonis reuse/rerun tiap (lapis, versi) atas file per-versi, tiap versi DINILAI SENDIRI.
 
     Inti siklus version-first: file per-versi 9.1 yang basi tak menyeret file 8.1 yang segar ke
@@ -961,7 +1407,10 @@ def plan_per_version(reports_dir, module_name, requested, src_mtime, rel, rulese
                 continue
             path = per_version_path(reports_dir, module_name, layer, ver)
             layers[layer] = plan_layer(path, [ver], src_mtime, rel,
-                                       provenance=prov_for(layer, [ver], ruleset, tag_map))
+                                       provenance=prov_for(layer, [ver], ruleset, tag_map),
+                                       current=current, release_session=release_session)
+            if shadow_ctx is not None:
+                layers[layer] = apply_shadow(layers[layer], path, layer, [ver], shadow_ctx)
         out[ver] = {"layers": layers, "rerun": _rerun_list(layers)}
     return out
 
@@ -1183,6 +1632,11 @@ def main(argv=None):
                     help="Vonis file lapis PER-VERSI `<module>-<lapis>-<versi>.json` (tiap versi "
                          "dinilai sendiri) alih-alih file kanonik. Untuk siklus konvergensi "
                          "version-first: patch demi satu versi tak menyeret versi lain ke rerun.")
+    ap.add_argument("--release", action="store_true",
+                    help="Gerbang rilis (validasi DARI NOL): tak ada bukti yang dipakai ulang "
+                         "kecuali diproduksi di --session ini atas isi module sekarang — Lapis "
+                         "1/2/5 lewat cap `evidence`, Lapis 3 lewat `reviewed.session`, sel E2E "
+                         "hanya dari record sesi ini. Teruskan juga ke ps-aggregate.py.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
     args = ap.parse_args(argv)
 
@@ -1268,9 +1722,14 @@ def main(argv=None):
 
     try:
         fingerprint = source_fingerprint(module_dir, args.reports_dir)
+        layers_fp, layers_manifest = file_manifest(module_dir, args.reports_dir, scope="layers")
+        change_classes = load_change_classes()
+        enabled_classes = configured_incremental_classes(args.config, change_classes)
     except PlanInputError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    save_manifest(args.reports_dir, module_dir.name, layers_fp, layers_manifest)
+    release_session = args.session if args.release else None
     src_mtime, src_path = newest_source_mtime(module_dir, args.reports_dir)
     rel = str(src_path.relative_to(module_dir)) if src_path else None
 
@@ -1281,6 +1740,10 @@ def main(argv=None):
     # Input kedua tiap lapis dibangun oleh prov_for (satu pemilik) — mode kanonik & per-versi
     # memanggilnya sama persis, jadi vonis reuse keduanya tak bisa mendrift.
     tag_map = fl.parse_tag_map(args.tag_map, args.extra_tag_map)
+    shadow_ctx = {"fp": layers_fp, "manifest": layers_manifest, "reports_dir": args.reports_dir,
+                  "module": module_dir.name, "classes": change_classes,
+                  "enabled": enabled_classes, "src_mtime": src_mtime, "rel": rel,
+                  "prov": lambda layer, vers: prov_for(layer, vers, ruleset, tag_map)}
 
     # Spec E2E authored adalah satu-satunya input yang ditulis TANGAN, dan satu-satunya
     # yang mengangkat Lapis 4 di atas smoke-only. Validasinya murah, tapi dulu hanya
@@ -1293,6 +1756,8 @@ def main(argv=None):
     try:
         histories = read_e2e_histories(args.reports_dir, module_dir.name, cfg_versions,
                                        cfg_browsers)
+        if release_session:
+            histories = release_view(histories, release_session)
         e2e_cells = plan_e2e_cells(args.reports_dir, module_dir.name, cfg_versions, cfg_browsers,
                                    fingerprint, tag_map, notes, histories=histories)
     except PlanInputError as e:
@@ -1304,7 +1769,9 @@ def main(argv=None):
 
     if args.per_version:
         pv = plan_per_version(args.reports_dir, module_dir.name, requested,
-                              src_mtime, rel, ruleset, tag_map, e2e_cells=e2e_cells)
+                              src_mtime, rel, ruleset, tag_map, e2e_cells=e2e_cells,
+                              current=layers_fp, release_session=release_session,
+                              shadow_ctx=shadow_ctx)
         # phase1_reuse per versi = tak ada lapis selain e2e/adversarial yang rerun; clean hanya
         # dimuat bila phase1_reuse V true (file Lapis 1/2/5 V lewat fungsi lapis ps-aggregate).
         try:
@@ -1317,6 +1784,8 @@ def main(argv=None):
             return 2
         result = {"module": module_dir.name, "versions": requested,
                   "newest_source": rel, "source_fingerprint": fingerprint,
+                  "layers_fingerprint": layers_fp, "release": bool(args.release),
+                  "incremental_classes": sorted(enabled_classes),
                   "mode": "per-version", "per_version": pv,
                   **per_version_rollup(pv, e2e_cells),
                   "phase1_reuse": all(e["phase1_reuse"] for e in pv.values()),
@@ -1329,12 +1798,16 @@ def main(argv=None):
                 continue
             path = Path(args.reports_dir) / f"{module_dir.name}-{layer}.json"
             plans[layer] = plan_layer(path, requested, src_mtime, rel,
-                                      provenance=prov_for(layer, requested, ruleset, tag_map))
+                                      provenance=prov_for(layer, requested, ruleset, tag_map),
+                                      current=layers_fp, release_session=release_session)
+            plans[layer] = apply_shadow(plans[layer], path, layer, requested, shadow_ctx)
         rerun = [l for l in LAYERS if l != "e2e" and not plans[l]["reuse"]]
         if any(not c["reuse"] for row in e2e_cells.values() for c in row.values()):
             rerun = sorted(rerun + ["e2e"], key=LAYERS.index)
         result = {"module": module_dir.name, "versions": requested,
                   "newest_source": rel, "source_fingerprint": fingerprint,
+                  "layers_fingerprint": layers_fp, "release": bool(args.release),
+                  "incremental_classes": sorted(enabled_classes),
                   "layers": plans, "rerun": rerun,
                   "phase1_reuse": phase1_reuse_of(rerun), **tier}
 
