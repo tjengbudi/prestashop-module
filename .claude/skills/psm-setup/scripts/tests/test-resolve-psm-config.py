@@ -107,6 +107,8 @@ def test_missing_psm_keys_get_defaults():
     check("default: reports_dir kanonik (diekspansi)",
           data["psm_reports_dir"] == f"{proj}/_bmad-output/psm-validate", res.stdout)
     check("default: communication_language kanonik", data["communication_language"] == "Indonesia", res.stdout)
+    check("default: multistore_default kanonik tidak",
+          data.get("psm_multistore_default") == "tidak", res.stdout)
     # Invarian yang menutup KELASNYA: tak satu pun nilai boleh membawa token keluar dari
     # sini, apa pun key-nya — termasuk key path yang ditambahkan nanti.
     leaked = [k for k, v in data.items() if isinstance(v, str) and "{project-root}" in v]
@@ -191,6 +193,57 @@ def test_e2e_config_override():
     check("e2e override: browsers=chromium menang", data["psm_e2e_browsers"] == "chromium", res.stdout)
 
 
+def multistore_config(raw_value: str) -> str:
+    """config.yaml dengan psm_multistore_default bernilai literal YAML `raw_value`."""
+    return ("document_output_language: English\n"
+            "psm:\n"
+            "  name: PrestaShop Module Builder\n"
+            f"  psm_multistore_default: {raw_value}\n")
+
+
+def test_multistore_default_normalized():
+    """psm_multistore_default dinormalisasi ke ya|tidak; resolver satu-satunya penjaga
+    (merge-config menyimpan jawaban setup sebagai string ber-kutip apa adanya)."""
+    cases = (
+        ("ya", "ya", False),
+        ("Ya", "ya", False),
+        ("' TIDAK '", "tidak", False),
+        ("true", "ya", False),       # bool YAML
+        ("false", "tidak", False),   # bool YAML
+        ("'yes'", "ya", False),      # string ber-kutip
+        ("'no'", "tidak", False),
+        ("'Ya.'", "ya", False),      # tanda baca di ujung dibuang (aturan jawaban skill)
+        ("nggak", "tidak", False),   # kosakata jawaban skill
+        ("gak", "tidak", False),
+        ("maybe", "tidak", True),    # tak dikenal -> tidak + satu peringatan stderr
+    )
+    for raw, expected, warns in cases:
+        proj = make_project(multistore_config(raw))
+        res = run(proj)
+        check(f"multistore {raw}: exit 0", res.returncode == 0, res.stderr)
+        try:
+            value = json.loads(res.stdout).get("psm_multistore_default")
+        except json.JSONDecodeError:
+            value = None
+        check(f"multistore {raw} -> {expected}", value == expected, res.stdout)
+        warn_lines = [ln for ln in res.stderr.splitlines() if "psm_multistore_default" in ln]
+        check(f"multistore {raw}: peringatan stderr {'satu' if warns else 'tak ada'}",
+              len(warn_lines) == (1 if warns else 0), res.stderr)
+        res_key = run(proj, "--key", "psm_multistore_default")
+        check(f"multistore {raw} via --key: exit 0", res_key.returncode == 0, res_key.stderr)
+        check(f"multistore {raw} via --key -> {expected}",
+              res_key.stdout.strip() == expected, res_key.stdout)
+        key_warns = [ln for ln in res_key.stderr.splitlines() if "psm_multistore_default" in ln]
+        check(f"multistore {raw} via --key: peringatan stderr {'satu' if warns else 'tak ada'}",
+              len(key_warns) == (1 if warns else 0), res_key.stderr)
+    res = run(make_project(multistore_config("maybe")), "--key", "psm_target_versions")
+    check("multistore tak dikenal: --key key lain tanpa peringatan",
+          res.returncode == 0 and "psm_multistore_default" not in res.stderr, res.stderr)
+    res = run(make_project(BARE_CONFIG), "--key", "psm_multistore_default")
+    check("multistore absen via --key -> tidak",
+          res.returncode == 0 and res.stdout.strip() == "tidak", res.stdout + res.stderr)
+
+
 def test_defaults_sync_module_yaml():
     """Anti-drift: default bersama PSM_DEFAULTS harus identik dengan assets/module.yaml.
 
@@ -227,6 +280,7 @@ def main():
         test_graceful_missing_config,
         test_graceful_present_config,
         test_e2e_config_override,
+        test_multistore_default_normalized,
         test_defaults_sync_module_yaml,
     ):
         print(f"{test.__name__}:")

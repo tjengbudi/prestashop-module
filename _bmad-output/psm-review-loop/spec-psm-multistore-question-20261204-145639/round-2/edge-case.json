@@ -1,0 +1,44 @@
+[
+  {
+    "location": "Tasks > psm-scaffold 'Bangkitkan kerangka' (init rc=2 with the file present = reused, continue)",
+    "issue": "The generator succeeds, but `ps-module-context.py init` fails some other way: a non-zero rc that is not rc=2 with the file present. Examples: an argparse usage error (also rc=2, file absent), a traceback, or a permission error.",
+    "implementation_impact": "Only the reused case is defined. The module already exists, but the explicit answer, the skip note, or the headless caller argument has nowhere defined to go. It may be dropped silently, so the question returns next run with no trace. Or the line may be hand-written into a file that does not exist.",
+    "suggestion": "Add: any other init failure -> no decision line or note is written; report the error and the unrecorded answer to Budi (headless: log it in the memlog and return the unrecorded value in the result). Generation itself still counts as done."
+  },
+  {
+    "location": "Boundaries > Reading ('The latest date wins (same date: last line)') vs Decision line ('appended as the last line')",
+    "issue": "An existing `multistore=` line has a date later than today, for example a typo in a hand-curated line or clock skew. A new answer appended today has an earlier date.",
+    "implementation_impact": "The freshly appended decision never becomes effective. The old value keeps winning silently on every run, and curation may not edit or remove that line. Budi's explicit answer looks recorded but has no effect.",
+    "suggestion": "Writers stamp max(today, latest existing date), or readers use the last counted line. Alternatively, warn when a counted line is dated after today."
+  },
+  {
+    "location": "Tasks > psm-scaffold #2 ('always ask ... even if everything else is clear'); develop/plan 'no decision -> ask once'",
+    "issue": "The invoking request already states multistore explicitly, for example 'bikin module ps_x untuk multistore' or 'tambah harga per toko'.",
+    "implementation_impact": "The spec does not say whether that statement counts as the explicit answer. One implementer re-asks and treats a reply that ignores the question as a skip, so no line is written despite a clear intent. Another records it without asking. The two produce different keputusan state.",
+    "suggestion": "State: an explicit ya/tidak statement in the invoking request, parsed by Answer parsing, counts as the run's answer, and the question is not asked (or is asked only to confirm)."
+  },
+  {
+    "location": "Tasks > develop/plan plan line + 'Asked at most once per run'; existing approval-gate revision rule and psm-review-loop in-place fixes",
+    "issue": "After the ask, the multistore scope changes. Budi asks at the approval gate to make items per-shop or not, or psm-review-loop edits the `Multistore:` line or the shop scoping while fixing a finding.",
+    "implementation_impact": "The plan design or plan line then diverges from the effective value and from psm:keputusan, with no decision line written. On the next resume, the value comparison may misfire. A malformed rewrite by the loop counts as missing, which turns into a pre-feature or conflict path.",
+    "suggestion": "Add: a gate revision that flips shop scope counts as an explicit answer (append the line, rewrite the plan line, substantive revision). psm-review-loop must not change the `Multistore:` line or the scope it implies; it escalates instead."
+  },
+  {
+    "location": "Tasks > develop/plan existing-data conflict ('unscoped is judged from install SQL/$definition and Configuration call sites')",
+    "issue": "A retrofit item was applied through `upgrade/` scripts (ALTER TABLE, config migration), but the install SQL or the legacy call sites still look unscoped. Alternatively, the retrofit item was marked `diterapkan` and is no longer `direncanakan`.",
+    "implementation_impact": "The evidence list ignores `upgrade/` and treats only `direncanakan` retrofit items as cover, so the conflict re-fires on every `ya` run after a completed retrofit. Headless then returns `butuh intervensi` indefinitely.",
+    "suggestion": "Count a `diterapkan` retrofit item, or `upgrade/` migration evidence, as cover. Alternatively, require the retrofit item to also update install SQL and `$definition` so the judgment sees scoped data."
+  },
+  {
+    "location": "Tasks > develop/plan design rule ('ya -> data and config keyed per shop') and the conflict trigger ('config written without shop context')",
+    "issue": "Under `ya`, the module has data or config that is global by intent: API credentials via `updateGlobalValue`, shop-independent log/queue tables, or license keys.",
+    "implementation_impact": "The rule leaves no room for intentional global data. Either deliberately global keys trigger the conflict (forcing a per-shop retrofit of credentials or recording `tidak`), or new global settings get keyed per shop, so the merchant must re-enter credentials for every shop.",
+    "suggestion": "Clarify: explicit global intent (`updateGlobalValue`/`getGlobalValue`, tables documented as shop-independent in psm:konvensi) counts as scoped, not unscoped. Under `ya`, only data that is meaningfully per shop is keyed per shop."
+  },
+  {
+    "location": "Boundaries > Never ('Asking in psm-cross-version, psm-optimize, or psm-ideate')",
+    "issue": "psm-optimize adds caches or config, psm-cross-version rewrites Configuration/ObjectModel call sites, or psm-ideate proposes per-shop features, on a module with a recorded decision.",
+    "implementation_impact": "The spec forbids asking but does not say whether these skills read and honor the effective value. They may add id_shop-keyed caches or config to a `tidak` module, or drop shop context while porting a `ya` module, and the decision is then silently contradicted.",
+    "suggestion": "State whether these skills read the decision (read-only, no ask, no write) and preserve the existing shop scoping, or explicitly ignore it until a follow-up spec."
+  }
+]

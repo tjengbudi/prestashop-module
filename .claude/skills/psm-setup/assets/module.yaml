@@ -21,6 +21,11 @@ psm_target_versions:
   default: "1.7.8,8.1,9.1"
   result: "{value}"
 
+psm_multistore_default:
+  prompt: "Default dukungan multistore untuk module yang belum punya keputusan? (ya/tidak)"
+  default: "tidak"
+  result: "{value}"
+
 psm_flashlight_tag_map:
   prompt: "Pemetaan versi ke tag image prestashop-flashlight?"
   default: "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx"

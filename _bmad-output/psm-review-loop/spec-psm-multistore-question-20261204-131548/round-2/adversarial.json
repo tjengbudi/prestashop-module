@@ -1,0 +1,80 @@
+[
+ {
+  "location": "I/O Matrix 'validate L3, multistore=ya' + Tasks > adversarial-lens.md (ya rule) + Acceptance (fixture modules 'writing a Configuration value without id_shop')",
+  "issue": "The spec equates 'Configuration written without id_shop' with missing shop scoping. In PrestaShop 1.7/8/9, Configuration::updateValue/get with a null id_shop already resolve Shop::getContextShopID(true)/getContextShopGroupID(true), so a plain Configuration::updateValue('X', $v) in a shop-context request IS shop-scoped. The real defects are writes made in all-shops context (install(), BO 'All shops'), CLI/cron/AJAX without a shop context, and hand-written SQL tables without id_shop. adversarial-checks.md line 38 carries the same misconception.",
+  "implementation_impact": "Under multistore=ya every module that uses the idiomatic implicit-context Configuration API gets an `error` and ready=false (false positive that blocks release); the acceptance criterion itself requires this false positive, so an implementer who writes a correct lens rule fails the AC.",
+  "suggestion": "Define shop scoping for Configuration as 'value resolved for the intended shop': flag explicit global writes (id_shop 0/null forced, Shop::CONTEXT_ALL), writes in install()/upgrade without per-shop loop, and reads/writes in contexts without a shop (cron, CLI, front AJAX bootstrapping core). Keep explicit id_shop columns as the rule for custom tables. Rewrite the fixture AC to use a custom table without id_shop (or a Configuration write in install() under all-shop context), and correct adversarial-checks.md line 38 accordingly."
+ },
+ {
+  "location": "Tasks > resolve-psm-config.py normalization + test cases",
+  "issue": "merge-config.py applies `result: \"{value}\"` via str(value) and writes with yaml.dump, so a setup answer of `yes`, `y`, `true` or `True` is stored as a quoted STRING, never a YAML boolean. The resolver rule 'strings trimmed and lowercased; anything else -> tidak + warning' therefore turns an explicit English 'yes' into `tidak`. The YAML-boolean branch the tests cover is reachable only by hand-editing config.yaml unquoted.",
+  "implementation_impact": "An operator who answers the setup prompt with 'yes' (natural when communication_language is English) silently gets global default `tidak`; only a stderr warning, which skills reading JSON never surface. The tests pass while the real setup path is untested.",
+  "suggestion": "Either map common affirmative/negative strings (`yes`/`y`/`true`/`1` -> ya; `no`/`n`/`false`/`0` -> tidak) in the resolver, or validate the answer in psm-setup before merge (re-ask on anything but ya/tidak). Add a test that round-trips the answer through merge-config.py (answers JSON `\"yes\"` -> config.yaml -> resolver)."
+ },
+ {
+  "location": "Tasks > psm-scaffold > Mode headless ('Not given' branch)",
+  "issue": "The 'Given' branch is ordered after generator success and init, but the 'Not given' branch has no ordering. `memlog.py init --path <module-path>/.memlog.md` runs `path.parent.mkdir(parents=True)`, and ps-scaffold.py refuses when the module folder exists (line 127). If the assumption is logged before generation, memlog creates `<module-path>/` and the generator then refuses. If the folder already existed (butuh intervensi path), the assumption is written into someone else's module memlog.",
+  "implementation_impact": "A headless scaffold without the argument can self-sabotage into 'folder already exists' -> butuh intervensi on every run, or pollute an existing module's memlog with a 'no decision recorded' entry for a scaffold that never happened.",
+  "suggestion": "State that the 'Not given' memlog entry is written only after the generator succeeded (same ordering as the 'Given' branch), and nothing is written when scaffold stops before generation (folder exists / generator error), mirroring the interactive rule."
+ },
+ {
+  "location": "Tasks > adversarial-lens.md ('the only decision-derived value a reviewer receives') vs existing 'Isi prompt tiap subagent' line 71",
+  "issue": "The existing prompt whitelist already hands every reviewer `projects/<module>.md`, which contains the raw `multistore=` lines (possibly several, possibly malformed like `multistore=yes`) and journal notes such as 'multistore skipped, default tidak used'. So the orchestrator line is not the only decision-derived input, and the spec gives no precedence rule when the reviewer's own reading of the file disagrees.",
+  "implementation_impact": "A reviewer can read an older line, a malformed `multistore=yes`, or the skip note and apply `ya`/`tidak` rules while the orchestrator line says `none` (or vice versa), producing severities and waivers that contradict the stamped `reviewed.multistore`; the fixture AC becomes flaky.",
+  "suggestion": "Add to the lens contract: the `multistore:` prompt line is authoritative; `multistore=` text and journal notes in the projects file must be ignored for shop-scoping judgment. Alternatively pass the projects file with the instruction explicitly, or drop the claim 'only decision-derived value'."
+ },
+ {
+  "location": "Tasks > adversarial-lens.md (rules defined for 'the cart/order/stock lens') + adversarial-checks.md line 17 placement",
+  "issue": "Severity, waiver (`tidak`) and cap (`none`) rules are defined only for the cart/order/stock lens, yet the `multistore:` line goes to all four lenses, and the `id_shop` check on line 17 sits under the unlabeled 'Data & skala' heading next to query/index checks, which the orchestrator may route to the performance lens. Rule 3 also lets any lens log out-of-lens defects as `warning`.",
+  "implementation_impact": "Under `tidak`, the perf or sec lens can still raise missing-id_shop findings (the waiver does not bind them); under `none`, another lens can raise one at `error` with no cap. The `tidak` fixture AC ('no missing-shop-scoping finding') can fail through a different lens.",
+  "suggestion": "Make the multistore rule lens-independent ('any lens'), or state that shop scoping is judged only by the cart lens and other lenses must not report it. Tag line 17 with `(cart)` like the 2026-11-18 additions so routing is deterministic."
+ },
+ {
+  "location": "Tasks > adversarial-lens.md (`none` cap at warning) vs 'Gabung' ('Jangan ... menurunkan severity')",
+  "issue": "The cap is the reviewer's job only. The merge step forbids the orchestrator to lower severity, the aggregator has no notion of a shop-scoping finding, and there is no id convention to identify one. A reviewer that ignores the cap and returns `error` blocks `ready`, and nobody may correct it. The ACs ('gets one at warning whose message asks to record a decision') also need a way to identify these findings.",
+  "implementation_impact": "The 'capped at warning' guarantee and the `tidak` waiver are best-effort prose with no enforcement or check. Undecided legacy modules (bankwire, whatsappchat) can still be blocked by a shop-scoping `error`, which is the regression the round-1 decision was meant to avoid.",
+  "suggestion": "Reserve an id prefix for shop-scoping findings (e.g. `adv-cart-shopscope-`) and let the orchestrator, as an explicit exception in Gabung, clamp those to `warning` under `none` and drop them under `tidak` when they flag absence, noting the clamp in the summary. Alternatively keep the reviewer cap but make the AC check by prefix."
+ },
+ {
+  "location": "Code Map / Tasks > psm-validate (reuse override in SKILL.md and lens 'Delegasi' only)",
+  "issue": "The operational spawn-or-reuse rule lives in references/run-phases.md > Fase 2 step 2 ('spawn ... kecuali plan kanonik menunjukkan layers.adversarial.reuse true'). SKILL.md says to read that file 'sebelum menjalankan lapis mana pun' for the exact commands. The spec edits SKILL.md's Lapis 3 paragraph and the lens Delegasi sentence but leaves run-phases.md out of the Code Map, so it still states unconditional reuse.",
+  "implementation_impact": "Two sources disagree. An orchestrator that follows run-phases.md (the procedural source) reuses a stale adversarial result after the decision changed, and the 'decision changed -> re-spawn' AC fails intermittently.",
+  "suggestion": "Add run-phases.md (Fase 2 step 2, and the Delegasi cross-reference at adversarial-lens.md line 56-58) to the Code Map with the mismatch clause, or make run-phases.md the single owner and have SKILL.md and lens point to it."
+ },
+ {
+  "location": "Tasks > psm-develop/psm-plan ('ya' on non-shop-scoped existing data -> choice: retrofit vs shop scoping for new data only)",
+  "issue": "If Budi picks 'shop scoping for new data only', that choice is recorded nowhere psm-validate reads. Under `multistore=ya`, Lapis 3 must flag every legacy unscoped write as `error`.",
+  "implementation_impact": "The module can never reach ready=true without the retrofit Budi explicitly declined. Each validate run re-raises the same errors, and develop's 3-attempt verify cap gets burned on a known, accepted limitation.",
+  "suggestion": "Persist the choice as a dated keputusan line (e.g. a second decision naming the legacy tables/keys exempted) and pass it to the lens with the `multistore:` line (e.g. `multistore: ya (legacy exempt: <list>)`), or state that legacy exemptions downgrade to `warning`. Otherwise drop the 'new data only' option."
+ },
+ {
+  "location": "Tasks > psm-develop/psm-plan (skip folded into 'the run's single end-of-run journal note')",
+  "issue": "psm-develop writes its journal note only at the end of Verifikasi (after validate), and psm-plan only after approval in 'Konfirmasi & berhenti'. Runs that end at the approval gate, at `butuh intervensi`, at the verify cap, or when Budi abandons never reach that note. Both notes are also `--type decision`, so a skip would be journaled under a 'decision' tag.",
+  "implementation_impact": "The 'Budi skips' AC ('journal carries multistore skipped, default <x> used') fails on every non-happy path. Where it is logged, the `(decision by psm-develop)` tag labels an unconsidered default as a decision, which is the confusion the skip rule exists to avoid.",
+  "suggestion": "Either write the skip as its own `--type note` journal entry right after the skip (accepting a second entry, as scaffold does), or require the end-of-run note on every exit path including early stops. Scope the AC to the paths where it applies."
+ },
+ {
+  "location": "Boundaries > 'Reading the decision'",
+  "issue": "The reading rule never says where the token must sit. A line whose reason mentions the other value ('- 2026-12-05 — multistore=ya: was multistore=tidak until the second shop opened') contains both tokens. Undated lines, lines with a hyphen instead of the em-dash, and a mistyped future date (2062) are not covered. Under 'latest-dated wins', a future-dated typo overrides every later correction.",
+  "implementation_impact": "Four skills (develop, plan, validate, and scaffold through init rc=2 files) apply this rule by LLM judgment. Ambiguous lines resolve differently per skill, so validate may enforce `ya` while develop designs for `tidak`. A typo'd date silently freezes the decision.",
+  "suggestion": "Anchor the token: a decision line matches `^- \\d{4}-\\d{2}-\\d{2} — multistore=(ya|tidak):` and only the token in that position counts. Lines not matching are ignored. Since lines are append-only, consider 'last matching line wins' instead of date ordering, or reject dates later than today."
+ },
+ {
+  "location": "Tasks > psm-develop resume ('resuming a plan when there is still no decision asks again'; plan records value + source)",
+  "issue": "Resume handling covers only 'still no decision' and 'answer differs'. Three cases are missing. (a) The decision changed out-of-band between plan and develop (manual entry via psm-module-context, a `--force` re-scaffold, another develop run): the plan assumed X, keputusan now says Y, and no rule triggers a revision. (b) On resume of an approved plan, develop may go straight to Terapkan and never reach the 'start of Rancang' ask point. (c) The source values enumerate only `keputusan` and `default, skipped`; a headless psm-plan produces a plan whose source is the headless default, and that value is not enumerated.",
+  "implementation_impact": "psm-develop can apply a plan designed without shop scoping to a module now decided `ya` (or the reverse), and validate then fails it. A headless-made plan has an undefined source value.",
+  "suggestion": "On resume, compare the plan's recorded multistore value with the current effective decision before Terapkan; a mismatch is a substantive revision. State where the ask happens on resume (right after the resume reconcile). Add `default, headless` as a source value."
+ },
+ {
+  "location": "Tasks > psm-scaffold (no change to 'Tawarkan fungsi e-commerce') / psm-develop #5 override note",
+  "issue": "psm-scaffold implements accepted e-commerce functions in the same run, right after recording the decision, using the same catalogs whose `id_shop` lines (ecommerce-function-catalog.md 15/87, function-catalog.md 15) the spec says the module decision overrides. That override and the 'effective value governs design' rule are added only to psm-develop/psm-plan. The Never-rationale ('bare skeleton has no data layer, pattern belongs to psm-develop') ignores this scaffold step.",
+  "implementation_impact": "A module scaffolded with `multistore=tidak` can still get per-shop tables from the catalog's 'selalu simpan id_shop' line, and one scaffolded with `ya` can get unscoped data. Validate then flags the scaffold's own output, contradicting the decision just recorded.",
+  "suggestion": "Add to the psm-scaffold task: functions implemented in 'Tawarkan fungsi e-commerce' follow the effective value (`ya` -> per-shop per [[persistence]], `tidak` -> no shop dimension; skip -> the resolved default), and the module decision overrides the catalogs' unconditional `id_shop` lines."
+ },
+ {
+  "location": "Acceptance Criteria / Verification",
+  "issue": "Every behavioral criterion (scaffold, develop/plan ask/skip/headless, target gate, Lapis 3 severities, reuse override) is a 'manual check'. The reading rule (latest-dated, exact token, legacy heading, malformed = none) is reimplemented in prose in four skills, with no shared helper or test. One AC, 'The only script commands the edited prose cites are ...', cannot be checked, because the edited SKILL.md files already cite ps-module-inventory, ps-static-scan, ps-plan-layers and others.",
+  "implementation_impact": "Regressions in the parts most likely to diverge (reader rule, cap and waiver, reuse) go unnoticed. The reviewer of the implementation cannot tell pass from fail on the command-citation AC.",
+  "suggestion": "Reword the citation AC to 'the newly added prose cites only ...' and give a concrete diff-based check. Consider (under Ask First) a read-only `ps-module-context.py decision --key multistore` subcommand with unit tests for the reading rule, so the skills consume one verdict. Otherwise list the manual checks as a single scripted fixture walkthrough."
+ }
+]

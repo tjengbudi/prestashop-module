@@ -1,0 +1,80 @@
+[
+  {
+    "location": "Acceptance Criteria #3 (git diff -U0 ... grep -oE 'uv run [^ ]*\\.py( [a-z]+)?')",
+    "issue": "This check will fail on a correct implementation. The task adds `multistore=ya|tidak` to the machine-token list in psm-validate On Activation #1. That item is one physical line (.claude/skills/psm-validate/SKILL.md:20), and it also contains `uv run scripts/ps-plan-layers.py --new-session`. Under `git diff -U0` the whole edited line shows as a `+` line, so the pipeline prints `ps-plan-layers.py`, which is not on the allowed list (`ps-module-context.py init|note|reconcile`, `memlog.py init|append`, `resolve-psm-config.py`). Any other one-line paragraph that gets edited and already cites a script fails the same way.",
+    "implementation_impact": "The implementer either fails an acceptance criterion they cannot meet, or splits or reflows unrelated prose just to satisfy the grep.",
+    "suggestion": "Add `ps-plan-layers.py` to the allowed list, or limit the check to commands that are not present on main (compare the sorted command sets of main and HEAD instead of diff lines)."
+  },
+  {
+    "location": "Tasks > adversarial-lens.md (definition: 'a runtime `Configuration::updateGlobalValue` ... is missing shop scoping')",
+    "issue": "The definition counts every runtime global write as missing shop scoping, so under `ya` it is an `error`. Some values must be global by design. Example: modules/bankwire/bankwire.php:467-470 `syncOrderStateCache()` deliberately deletes the shop-scoped rows and writes `updateGlobalValue(OS_CONFIG_KEY, ...)`. It is reached at runtime from `getContent()` -> `ensureOrderState()` (bankwire.php:813). OrderState is a global core entity, and the plan records that shop-scoped copies of this key caused a duplicate OrderState. Under `multistore=ya` this correct code becomes a blocking error. The only exits the spec allows are a 'retrofit', which would bring the bug back, or recording `multistore=tidak`, which waives shop scoping for the module's genuinely per-shop bank-account data as well.",
+    "implementation_impact": "False blocking errors make `ready` unreachable for correct multistore modules that keep pointers to global entities. Lens authors have no rule for telling global-by-design values apart from defects.",
+    "suggestion": "In the definition, exclude values that identify a global core entity (OrderState, Tab, a module-wide secret or ID) from 'missing shop scoping', or exclude values whose global scope the module documents in `psm:konvensi`. This does not touch the settled 'no new-data-only exception' rule, which concerns legacy data that lacks shop scoping."
+  },
+  {
+    "location": "Tasks > adversarial-lens.md (definition: 'Missing shop scoping: a custom table without `id_shop`')",
+    "issue": "A custom table whose rows are keyed to an entity that already belongs to one shop (`id_order`, `id_cart`, an order-state or order-detail child) is shop-scoped through that key. Adding `id_shop` would be redundant and could even contradict the parent row. The definition still classes such a table as missing shop scoping, so under `ya` every runtime write to it is an `error`.",
+    "implementation_impact": "Common per-order or per-cart extension tables (notes, payment references, tracking) get false blocking errors. Fixing them adds redundant columns and an upgrade script for no benefit.",
+    "suggestion": "Count rows keyed by a foreign key to a shop-bound core entity (orders, carts, order details) as shop-scoped. Limit the 'custom table without `id_shop`' case to tables whose rows are not reachable from such an entity."
+  },
+  {
+    "location": "Tasks > adversarial-lens.md (definition: 'Configuration access in a path without a shop context (cron, CLI, a front AJAX entry that bootstraps core itself)')",
+    "issue": "The front-AJAX example is technically wrong. A legacy front entry that bootstraps core includes `config/config.inc.php`, which runs `Shop::initialize()` and resolves the shop from the request host. Configuration calls with null shop arguments then use that shop, which by the spec's own definition is shop-scoped. The case that really is defective is CLI or cron, where no host is present and the context falls back to the default shop, plus explicit `Shop::setContext(Shop::CONTEXT_ALL)` at runtime.",
+    "implementation_impact": "Reviewers following the contract raise false `error` findings under `ya` on correct front AJAX endpoints, such as whatsappchat-style widgets.",
+    "suggestion": "Drop 'a front AJAX entry that bootstraps core itself' from the list. Describe the defect as 'a path whose shop context is not the request's shop: CLI/cron, which falls back to the default shop, or a runtime `Shop::setContext(Shop::CONTEXT_ALL)`'."
+  },
+  {
+    "location": "Tasks > psm-develop/psm-plan (decision written at start of 'Rancang' vs the existing-data conflict rule)",
+    "issue": "The `ya` line is appended at the start of 'Rancang', but the existing-data conflict (`ya` on unscoped legacy tables/config) surfaces later, during design and validate-plan. If the run ends there (Budi abandons it, rejects the plan, or does not resolve the choice), `multistore=ya` stays recorded on a module that was never retrofitted. Every later psm-validate then raises blocking errors on the legacy writes, and every later develop raises the conflict again. If Budi instead picks 'record multistore=tidak', the section holds a `ya` line and a `tidak` line from the same day, and the second contradicts the answer he just gave.",
+    "implementation_impact": "An interrupted run can leave a module stuck as not `ready`, with a decision that no completed run ever acted on. The keputusan history also records contradictory same-day lines.",
+    "suggestion": "When the answer is `ya`, check the inventory (tables, Configuration keys) for existing data without shop scoping before writing the line. If there is any, put the retrofit-vs-`tidak` choice inside the same question and write only the resolved value. Otherwise, defer the append until the conflict is resolved."
+  },
+  {
+    "location": "Tasks > psm-develop/psm-plan Resume ('a plan without that line, is a substantive revision')",
+    "issue": "Every plan written before this feature lacks the `Multistore:` line. modules/bankwire/.psm-develop-plan.md is one: every item in it is `diterapkan`. Under the rule, any resume of such a plan forces re-validation, a psm-review-loop pass (about 1M tokens per round, according to the skills) and an approval gate, even when nothing remains to apply. The clause 'items already `diterapkan` under the old value' is also undefined when no old value was recorded.",
+    "implementation_impact": "A large one-time cost hits every legacy plan, and the implementer has no rule for how applied items with no recorded value should be treated.",
+    "suggestion": "If the line is missing, stamp it with the current effective value as a wording-only revision when no `direncanakan` item stores data or config. Treat applied items with no recorded value through the existing-data conflict rule only when the current value is `ya`."
+  },
+  {
+    "location": "Tasks > psm-develop/psm-plan (plan narrative line `Multistore: <ya|tidak> (source: keputusan|default, skipped|default, headless)`)",
+    "issue": "Resume reads this line as a machine marker, but three things are missing. (1) It is not in any machine-token list, so a non-English `document_output_language` may translate `Multistore:`, `source`, `skipped` or `headless`. (2) psm-review-loop edits the plan pair in place and is not told that the line is a marker, so a reviewer may reword or delete it. The `no_markers` backfill also regenerates the .md from the narrative. (3) The grammar mixes `|` and `,`, so it is unclear whether the legal forms are exactly `source: keputusan`, `source: default, skipped` and `source: default, headless`.",
+    "implementation_impact": "The resume comparison can silently see 'no line' and trigger a substantive revision, or misread the value, after a translation, a review-loop edit or a backfill.",
+    "suggestion": "List the three literal forms explicitly. Add the `Multistore:` line to the machine-token lists of psm-develop and psm-plan. State in the plan contract that review-loop fixes and backfills keep the line verbatim."
+  },
+  {
+    "location": "Tasks > psm-develop/psm-plan ('`init` ... (rc=2 = exists, continue)')",
+    "issue": "The scaffold task was tightened so that rc=2 counts as 'exists' only when `projects/<nama>.md` is present, because rc=2 also signals invocation errors. The develop/plan task kept the loose 'rc=2 = exists, continue'. If `--memory-dir` or `--module` is wrong, init exits 2, the run continues, and the decision line is then hand-appended to a file that does not exist. The model either creates that file by hand without the skeleton or markers, or fails in a way the spec does not describe.",
+    "implementation_impact": "The same failure mode is handled one way in scaffold and another way in develop/plan, and develop/plan can end up with a context file that is not a valid skeleton.",
+    "suggestion": "Use the scaffold rule in develop/plan as well: rc=2 with `projects/<module>.md` present = continue; rc=2 without the file = error, and the decision is not written."
+  },
+  {
+    "location": "Tasks > module.yaml (prompt 'Default dukungan multistore untuk module baru? (ya/tidak)')",
+    "issue": "The prompt says the default applies to new modules. It actually governs every module without a decision, legacy ones included, whenever a develop/plan run is skipped or headless. Because the `ya` conflict rule applies 'whatever its source', a default of `ya` makes every headless psm-develop or psm-plan on bankwire or whatsappchat return `butuh intervensi`. Budi sets the default without being told any of this.",
+    "implementation_impact": "An operator who picks `ya` for new work unknowingly blocks headless pipelines on all existing modules.",
+    "suggestion": "Reword the prompt to cover modules without a recorded decision, for example 'Default multistore untuk module yang belum punya keputusan (ya/tidak)?'. Have setup mention once that `ya` turns unscoped legacy data into a conflict until a module decision is recorded."
+  },
+  {
+    "location": "Tasks > psm-develop/psm-plan Mode headless (no caller argument) vs psm-scaffold headless `multistore=` argument",
+    "issue": "Only headless psm-scaffold can receive an explicit decision from its caller. A caller that drives headless psm-develop or psm-plan on an existing module has no way to pass one. Each such run uses the global default with a memlog assumption. With a default of `ya` on any legacy module it always ends `butuh intervensi`, and only an interactive human run can clear it.",
+    "implementation_impact": "Automated callers cannot resolve the question headlessly, so pipelines over existing modules stall even when the caller knows the answer.",
+    "suggestion": "Give headless psm-develop and psm-plan the same exact skill argument `multistore=ya|tidak`, with the same fixed-reason write (naming the skill) and the same no-argument fallback. Alternatively, state explicitly that headless develop/plan never record decisions and that callers must run psm-module-context or psm-scaffold first."
+  },
+  {
+    "location": "Boundaries > Always (answer vocabulary) vs Tasks > resolve-psm-config.py (normalization table)",
+    "issue": "The spec defines two different yes/no synonym tables. The resolver accepts `y`, `true`, `n` and `false` but not `nggak` or `gak`. Interactive answers accept `nggak` and `gak` but not `y` or `n`. Any other config value becomes `tidak` with a single warning on stderr. Skills call the resolver with `uv run` and consume only the stdout JSON (psm-validate even saves stdout to psm-config.json), so that warning is never shown to Budi. A setup typo such as `yaa` therefore turns silently into `tidak`.",
+    "implementation_impact": "The same reply means different things at setup and at the skill prompts, and a misconfigured default goes unnoticed.",
+    "suggestion": "Define one synonym table and reference it from both places. Have setup reject an answer outside the table at prompt time, or have skills surface any resolver stderr warning to the operator."
+  },
+  {
+    "location": "Acceptance Criteria #1 ('Given a `psm-setup` run of any install type ... source `default`')",
+    "issue": "Once the key exists in config.yaml, which is after the first setup run that writes it, an update run's `--show-defaults` reports `source: existing` (merge-config.py:245), not `default`. A legacy install can report `legacy`. 'Any install type' is therefore false.",
+    "implementation_impact": "The criterion fails on correct behavior whenever it is checked against an already updated project, which includes this repo after the first setup run.",
+    "suggestion": "Limit the criterion to a config where `psm_multistore_default` is absent (fresh install, or an update from a config without the key). Expect `existing` when the key is already set."
+  },
+  {
+    "location": "Boundaries > Always (reading rule: exact form `- YYYY-MM-DD — multistore=...`)",
+    "issue": "The exact form requires an em dash (U+2014). A line written with `-` or `–` by Budi, psm-agent-expert curation or a model is ignored without notice. Budi sees a decision recorded in `psm:keputusan`, yet every develop/plan run asks again, and Lapis 3 caps findings at `warning` with a message telling him to 'record a multistore decision'. Nothing points him to the malformed line.",
+    "implementation_impact": "This produces a confusing loop of repeated questions and 'record a decision' messages for a module whose decision looks recorded. The cause can only be found by inspecting each character.",
+    "suggestion": "Keep the strict reading, but when the section contains a line mentioning `multistore` and none of them is valid, have the asking skill and the Lapis 3 message name that line as unrecognized. Alternatively, accept the three dash variants in the date separator."
+  }
+]

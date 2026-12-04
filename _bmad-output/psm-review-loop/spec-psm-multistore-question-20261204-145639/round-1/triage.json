@@ -1,0 +1,19 @@
+{"round": 1, "critical_high": 16, "fixed": 16, "escalated": 0, "dropped": 1, "code_defects": 0,
+ "questions_for_budi": [],
+ "medium_low": [
+  {"location": "Tasks > psm-scaffold #2 pre-fill (adversarial-4, edge-case-4, implementer-3)", "issue": "When the name is unknown before asking, the displayed default can differ from the reused decision a skip keeps; behavior is defined (skip uses the effective value), only the display/notice is polish."},
+  {"location": "Boundaries > Answer parsing (adversarial-6, implementer-12)", "issue": "Explicit 'pakai default'/'default saja' counts as a skip under 'anything else'; reviewers suggest treating it as an answer (design change)."},
+  {"location": "Tasks > develop/plan design rule (adversarial-10)", "issue": "No API-level guidance (updateGlobalValue for tidak, all-shops/group context for ya); [[persistence]] covers it."},
+  {"location": "Acceptance Criteria (adversarial-14, implementer-14)", "issue": "No manual AC for develop/plan answer path, plan line, resume revision, headless assumption, or conflict prompt."},
+  {"location": "Boundaries > Headless argument (adversarial-15, implementer-17)", "issue": "Synonyms (yes/true) for the multistore= argument are malformed by the literal ya|tidak rule; raw malformed value not logged."},
+  {"location": "Tasks > _budi-prefs.md (adversarial-16)", "issue": "Pref line hardcodes default tidak, may go stale after setup re-run."},
+  {"location": "Matrix > scaffold reused name (edge-case-5)", "issue": "Explicit answer equal to the existing decision appends a redundant dated line."},
+  {"location": "Boundaries > Decision line (edge-case-6)", "issue": "Hand-edited artifact with no keputusan marker/heading; load_doc restores missing sections."},
+  {"location": "Tasks > develop/plan conflict (edge-case-8)", "issue": "Unanswered conflict prompt handled by the existing conflict gate; not restated."},
+  {"location": "Tasks > develop/plan design rule (edge-case-10)", "issue": "tidak on already shop-scoped existing data: new unscoped data next to scoped legacy data (scope expansion)."},
+  {"location": "Tasks > resolver (edge-case-13)", "issue": "Non-string, non-bool YAML values (int, list) should be stringified/handled before strip/lower."},
+  {"location": "Tasks > resolver vs Answer parsing (edge-case-14)", "issue": "Resolver vocabulary lacks nggak/gak, so such setup answers warn on every load (still map to tidak)."},
+  {"location": "Tasks > develop/plan resume ya->tidak (implementer-7)", "issue": "Options for applied per-shop items after a change to tidak are left to the generic existing conflict rule."},
+  {"location": "Tasks > develop/plan question wording (implementer-11)", "issue": "No fixed question string for develop/plan; scaffold string could be reused."},
+  {"location": "Acceptance Criteria 2/4 (implementer-13)", "issue": "Manual scaffold ACs run the full validate gate and leave throwaway artifacts; no early-stop or cleanup step."}
+ ]}

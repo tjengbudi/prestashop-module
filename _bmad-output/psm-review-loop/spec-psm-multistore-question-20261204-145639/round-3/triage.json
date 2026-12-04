@@ -1,0 +1,16 @@
+{"round": 3, "critical_high": 9, "fixed": 7, "escalated": 2, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [
+  {"id": "20261204-145639.r3-q1", "finding": "Pengecualian 'revisi kata-kata saja' untuk baris Multistore: di plan hanya melewati review loop di run itu: hash plan berubah, jadi resume berikutnya tetap menjalankan satu ronde penuh (~1M token). Spec juga tak bilang bagaimana skill tahu plan sudah bersih sebelum baris ditulis.", "options": ["Jalankan `reviewed` sebelum menulis baris; bila bersih dan hanya baris itu yang berubah, tambahkan baris hasil `selesai` (carried over) dengan sha256 baru ke memlog module", "Jalankan `reviewed` sebelum menulis; lewati hanya di run itu (resume berikutnya boleh menjalankan ronde)", "Hapus pengecualian; review loop dipanggil seperti biasa"], "recommended": "Jalankan `reviewed` sebelum menulis + baris hasil carried over", "oscillation": false},
+  {"id": "20261204-145639.r3-q2", "finding": "Aturan parsing jawaban (blok beku): kata pertama dengan tanda baca menempel (`ya,`, `tidak.`) dan `y`/`n` tak terdefinisi, padahal resolver menerima y/n.", "options": ["Abaikan tanda baca di akhir kata pertama dan terima y/n", "Abaikan tanda baca saja; y/n tetap skip", "Biarkan apa adanya"], "recommended": "Abaikan tanda baca di akhir kata pertama dan terima y/n", "oscillation": false}
+ ],
+ "medium_low": [
+  {"location": "Boundaries > Reason", "issue": "Filler after the leading word (tidak perlu, ya dong) gets recorded as the reason."},
+  {"location": "Boundaries > Decision line", "issue": "A multi-line reason is not collapsed to one line before appending."},
+  {"location": "Boundaries > Headless", "issue": "Not stated what headless psm-develop/psm-plan do with a multistore= argument."},
+  {"location": "Boundaries > Answer parsing", "issue": "Cancel intents or clarifying questions at the multistore question count as a skip."},
+  {"location": "Tasks > develop/plan deliberately global data", "issue": "No tie-break when a global key/table fits neither category clearly."},
+  {"location": "Verification > --multistore grep", "issue": "A prohibition guard containing the literal would fail the check; not stated that the string must not appear at all."},
+  {"location": "Verification > multistore= token grep", "issue": "No presence check that each SKILL/reference edit landed."},
+  {"location": "Acceptance Criteria 1", "issue": "Not marked manual and no verification command or test exercises it."},
+  {"location": "Tasks > resolve-psm-config.py", "issue": "Claim that merge-config stores the answer as a quoted string is inaccurate (yaml.dump writes ya/tidak unquoted; hand edits can be YAML bools); conclusion still holds."}
+ ]}

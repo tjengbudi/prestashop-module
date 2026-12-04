@@ -1,0 +1,6 @@
+{"round": 4, "critical_high": 7, "fixed": 6, "escalated": 1, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [{"id": "20261204-145639.r4-q1", "finding": "Argumen headless psm-scaffold `multistore=<nilai>`: 'malformed' tak didefinisikan, jadi `multistore=yes`, `y`, `Ya`, atau `tidak.` bisa dinormalisasi atau dianggap malformed (jatuh ke default + asumsi memlog). Lokasinya di blok frozen (Boundaries + matrix).", "options": ["Parse dengan aturan jawaban yang sama; hasil skip = malformed = tanpa argumen", "Hanya `ya`/`tidak` persis yang sah; selain itu malformed"], "recommended": "Parse dengan aturan jawaban yang sama; hasil skip = malformed = tanpa argumen", "oscillation": false}],
+ "medium_low": [
+  {"location": "Boundaries > Answer parsing / Asked at most once; Tasks > psm-scaffold #2", "issue": "Nilai multistore yang Budi sebut sendiri (di permintaan awal atau di gerbang persetujuan) tidak didefinisikan sebagai jawaban; scaffold akan tetap bertanya, perubahan di gerbang tanpa konflik fungsi tak punya jalur (implementer-4)."},
+  {"location": "I/O matrix 'scaffold, reused name' + Tasks > psm-scaffold #2", "issue": "Bila nama belum diketahui saat bertanya, pertanyaan menampilkan default global; bila nama ternyata reused dengan keputusan berbeda, skip mempertahankan keputusan lama tanpa pemberitahuan (implementer-5)."}
+ ]}

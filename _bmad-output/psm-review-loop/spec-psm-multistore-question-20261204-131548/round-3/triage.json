@@ -1,0 +1,25 @@
+{"round": 3, "critical_high": 19, "fixed": 18, "escalated": 1, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [
+  {"id": "20261204-131548.r3-q1",
+   "finding": "Plan lama sebelum fitur ini (mis. modules/bankwire, semua item diterapkan) tak punya baris `Multistore:`. Aturan ronde 2 menjadikan baris hilang = revisi substantif, jadi tiap resume plan lama memaksa validasi ulang + review loop + gerbang persetujuan, walau tak ada yang tersisa untuk diterapkan. Mengubahnya membalik fix ronde 2.",
+   "options": ["Tetap: baris hilang = revisi substantif", "Cap baris sebagai revisi kata-kata saja bila tak ada item direncanakan yang menyimpan data/config; item diterapkan tanpa nilai tercatat masuk aturan konflik hanya bila nilai kini ya"],
+   "recommended": "Cap baris sebagai revisi kata-kata saja (opsi 2)",
+   "oscillation": true}
+ ],
+ "medium_low": [
+  {"location": "Tasks > develop/plan start of Rancang (adversarial-5)", "issue": "ya line appended before the existing-data conflict is resolved; an abandoned run leaves ya recorded, a later tidak adds a same-day line (reading rule already resolves it)."},
+  {"location": "Tasks > develop/plan init (adversarial-8)", "issue": "develop/plan keep loose 'rc=2 = exists, continue' while scaffold requires the file to exist; invocation-error path only."},
+  {"location": "Tasks > module.yaml prompt (adversarial-9)", "issue": "Prompt says 'untuk module baru' though the default also governs undecided existing modules."},
+  {"location": "Tasks > develop/plan Mode headless (adversarial-10, edge-case-12)", "issue": "No caller argument for headless develop/plan; behavior when one is passed unstated (Boundary says default). Scope expansion."},
+  {"location": "Resolver normalization vs Boundaries answer vocabulary (adversarial-11, implementer-16, edge-case-13)", "issue": "Two synonym tables differ (nggak/gak vs y/n/true/false); resolver stderr warning never surfaced to Budi."},
+  {"location": "Boundaries reading rule (adversarial-13)", "issue": "Strict em-dash form silently ignores near-miss lines; suggestion to name unrecognized lines (frozen block, enhancement)."},
+  {"location": "Tasks > scaffold/develop/plan write step (edge-case-4)", "issue": "Failure handling for init/claim errors other than rc=2 unspecified."},
+  {"location": "Tasks > develop/plan append (edge-case-5, implementer-14)", "issue": "Existing projects/<module>.md whose psm:keputusan section was hand-deleted has no restore step before the append."},
+  {"location": "Tasks > scaffold folder-exists branch (edge-case-6)", "issue": "A Budi-confirmed --force run appends ya without the existing-data conflict rule."},
+  {"location": "Tasks > adversarial-lens.md definition (edge-case-7)", "issue": "Shop::CONTEXT_GROUP / id_shop_group writes not classified."},
+  {"location": "Tasks > develop/plan plan line (edge-case-11)", "issue": "Same value with different source; malformed line (partly covered by the round-3 rewrite rule)."},
+  {"location": "Boundaries reason rule (edge-case-14)", "issue": "No rule to collapse a multi-line reason onto one line."},
+  {"location": "Hand-appended decision line (edge-case-15)", "issue": "Possible lost update against a concurrent session's note/claim write."},
+  {"location": "Acceptance Criteria Lapis 3 fixtures (implementer-12)", "issue": "No fixture location or cleanup step; full validate runs needed."},
+  {"location": "Tasks > test-resolve-psm-config.py (implementer-17)", "issue": "No TDD case for the --key path normalization."}
+ ]}

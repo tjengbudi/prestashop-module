@@ -1,0 +1,68 @@
+[
+ {
+  "location": "Tasks > psm-develop/psm-plan resume ('wording-only revision (the Review loop call is skipped for that edit alone ...)') vs psm-develop/psm-plan 'Review loop' paragraph + psm-review-loop step 5",
+  "issue": "Both SKILL.md files call psm-review-loop on every pass, including resume, and say 'jangan cek sendiri'. The loop's only skip test is `review-round.py reviewed`, which compares the doc's sha256 with the last clean result. The Multistore line is added or rewritten at the start of 'Rancang', before that call, so the hash has already changed when the call is reached. To skip the call 'for that edit alone', the skill has to know the plan was clean just before the edit. The spec does not say how to find that out (for example, by running `reviewed` before writing the line). It also does not say what happens when other edits share the run.",
+  "implementation_impact": "Option 1: the implementer leaves the call unconditional, and every pre-feature or source-only resume costs a full review loop (~1M tokens). That is the cost the rule was written to avoid. Option 2: the implementer invents a way to detect the change, such as diffing or hashing the file, which goes against 'jangan cek sendiri'.",
+  "suggestion": "State the mechanism. Run `uv run <skills-dir>/psm-review-loop/scripts/review-round.py reviewed --doc <plan.md> --memlog <module-path>/.memlog.md` before writing the line. If it returns `clean` and the Multistore line is the only change this pass, skip the call. Otherwise call the loop as usual."
+ },
+ {
+  "location": "Acceptance Criteria 3 vs Tasks > develop/plan existing-data conflict ('appended when it differs from the latest decision or none exists')",
+  "issue": "AC3 says that after a skip in develop/plan on a module with no decision, the run ends with no new `multistore=` line. Take a global default of `ya` and a legacy module with unscoped data. The skip makes the effective value `ya`, so the existing-data conflict fires. Its choice is then appended because no decision exists. The run ends with a new line and also a journal note saying 'multistore skipped, default ya used'.",
+  "implementation_impact": "A correct implementation fails AC3 in this scenario, or the implementer suppresses the conflict append after a skip to make AC3 pass, which breaks the conflict rule.",
+  "suggestion": "Add a precondition to AC3: 'and no existing-data conflict choice was made in the run (for example, effective value `tidak`)'. Optionally, say the skip note stays even when a conflict choice follows."
+ },
+ {
+  "location": "Tasks > develop/plan resume ('already-diterapkan items going to the existing conflict rule'; 'diterapkan items without a recorded value enter the conflict rule only when the value is ya') vs Existing-data conflict (matrix)",
+  "issue": "When the value becomes `ya`, applied items that created unscoped tables or config are now existing unscoped data. Two rules cover them: the generic existing conflict rule ('Pengubah cakupan / menyentuh data existing', which has no defined options) and the matrix existing-data conflict (retrofit per shop vs record `tidak`). The spec does not say whether these are one gate or two, or which options Budi sees.",
+  "implementation_impact": "Budi may get two prompts about the same tables in one run, or the implementer chooses one of the gates without guidance. In headless mode both rules end in `butuh intervensi`, but the one-line reason given to the caller differs.",
+  "suggestion": "Say that under `ya`, applied items with unscoped data go only through the existing-data conflict gate (retrofit vs record `tidak`). The generic existing conflict rule then covers only a change to `tidak` over per-shop applied items."
+ },
+ {
+  "location": "Tasks > develop/plan design rule ('tidak → no shop dimension') vs the conflict classification ('plain updateValue follows the shop context = scoped')",
+  "issue": "The spec defines plain `Configuration::updateValue` as shop-scoped. Under that definition, new config written with plain `updateValue` in a `tidak` module has a shop dimension. To have 'no shop dimension', config would need `updateGlobalValue` or explicit `0` shop/group arguments. The spec does not say which API the `tidak` rule requires, and its own classification makes the obvious reading wrong.",
+  "implementation_impact": "Different implementers will write different guidance into psm-develop/psm-plan. Some designs under `tidak` will store per-shop config values that silently differ between shops once multistore is turned on.",
+  "suggestion": "Add a clause to the design rule: '`tidak` → tables without id_shop; config via `Configuration::updateGlobalValue`/`getGlobalValue` (or explicit global ids)'."
+ },
+ {
+  "location": "Tasks > develop/plan existing-data conflict ('a table without id_shop, _shop association or shop-bound key like id_order')",
+  "issue": "The list of shop-bound keys is open-ended ('like `id_order`'). It does not say whether `id_cart`, `id_customer` (customers can be shared across a shop group), `id_address`, `id_product` (shop-shared through `product_shop`) or `id_category` make a table count as scoped.",
+  "implementation_impact": "The same module can pass the conflict check or trigger it depending on the guess. In headless runs that decides whether the run returns `butuh intervensi`. A table keyed only by `id_product` is the common case.",
+  "suggestion": "Give a closed list, for example 'a key to an entity that carries id_shop: id_order, id_cart'. State that id_product, id_category and id_customer do not count."
+ },
+ {
+  "location": "Tasks > develop/plan design rule + conflict ('deliberately global data (design rule) counting as scoped')",
+  "issue": "The categories are decided (credentials, licence keys, shop-independent logs and queues are global; data meaningful per shop must be keyed per shop). There is no tie-break when an `updateGlobalValue` key or a table without a shop column fits neither category clearly, for example `MYMOD_ENABLED`, `MYMOD_TEMPLATE` or a generic settings table. By syntax, every `updateGlobalValue` call is deliberately global, so classification depends only on the key's meaning.",
+  "implementation_impact": "The implementer has to choose a default for unclear items, either counting them as scoped (the conflict never fires) or as unscoped (more prompts, and `butuh intervensi` in headless runs). The SKILL.md files will diverge.",
+  "suggestion": "Add one clause: 'when intent is unclear, treat as per-shop-meaningful (unscoped)', or the reverse. Interactively, the unclear items can be listed in the conflict prompt."
+ },
+ {
+  "location": "Tasks > psm-scaffold 'Tawarkan fungsi e-commerce' ('functions follow the effective value')",
+  "issue": "The design rule exists only in the develop/plan task: `ya` keys per-shop data, deliberately global data stays global, `tidak` means no shop dimension, and the effective value overrides the unconditional `id_shop` advice in the KB (tech/persistence.md:19, ecommerce/function-catalog.md:15). psm-scaffold reads the same KB catalog and version-safe-patterns. 'Follow the effective value' does not say whether the full rule, including the override and the global-data exception, must be copied into psm-scaffold/SKILL.md, or referenced and from where.",
+  "implementation_impact": "A minimal edit leaves scaffold following 'always store id_shop' from the KB under `tidak`. A full copy duplicates the rule in three SKILL files that can drift apart.",
+  "suggestion": "Name one owner for the design rule (for example psm-develop/SKILL.md, or a line in psm-module-context) and tell psm-scaffold to apply it by reference, including the KB override."
+ },
+ {
+  "location": "Verification > `grep -rn -- '--multistore' .claude/skills/` (no output)",
+  "issue": "The 'Never' list ('A `--multistore` generator flag') can naturally be carried into psm-scaffold/SKILL.md as a guard, for example 'tak ada flag `--multistore`'. That text makes this check fail, and the spec does not say the string must not appear even in negative guidance.",
+  "implementation_impact": "The implementer either deletes a useful guard or gets a false failure in verification.",
+  "suggestion": "State that the literal `--multistore` must not appear anywhere under .claude/skills/, including in prohibitions. Alternatively, narrow the grep to `ps-scaffold.py`."
+ },
+ {
+  "location": "Verification > `grep -rhoE 'multistore=[a-zA-Z<]+' ...` (only `multistore=<ya`, `multistore=tidak`, `multistore=ya`)",
+  "issue": "The check only constrains the spelling of tokens. It passes when no SKILL.md was changed at all, because an empty output also satisfies 'only'. No command checks that each of the six SKILL/reference edits landed: scaffold, develop, plan, module-context, maintain-knowledge and README.",
+  "implementation_impact": "The SKILL edits have no objective done-signal apart from the manual ACs. A missing edit, for example in psm-plan or maintain-knowledge.md, passes verification.",
+  "suggestion": "Add a presence check, for example `grep -lE 'multistore=(ya|<ya)' .claude/skills/psm-{scaffold,develop,plan,module-context}/SKILL.md .claude/skills/psm-agent-expert/references/maintain-knowledge.md | wc -l` → 5, plus `grep -c psm_multistore_default docs/psm/README.md` ≥ 1."
+ },
+ {
+  "location": "Acceptance Criteria 1 (`merge-config.py --show-defaults` → `{\"value\": \"tidak\", \"source\": \"default\"}`) vs Verification",
+  "issue": "AC1 is not marked manual, and no verification command exercises it. test-merge-config.py does not cover the new key, and the spec does not name a pre-feature config fixture. The output shape matches merge-config.py (`module_defaults` ← `defaults[\"module\"]`, source `default`), so the AC is testable, but nothing says where the test goes.",
+  "implementation_impact": "The implementer decides whether to add a merge-config test, which the Tasks list does not mention, or to check by hand.",
+  "suggestion": "Mark AC1 '(manual: run --show-defaults against the current _bmad/config.yaml)', or add a test case to test-merge-config.py in Tasks."
+ },
+ {
+  "location": "Tasks > resolve-psm-config.py ('Merge-config stores the answer as a quoted string, so the resolver is the only guard')",
+  "issue": "This claim does not hold as written. merge-config.py turns the answer into a string through `result: \"{value}\"`, but `yaml.dump` quotes only strings that YAML would read as another type ('yes', 'no'), so `ya` and `tidak` are written unquoted. Existing values are kept by `extract_existing_module_values` with their YAML type, so a hand-edited `psm_multistore_default: yes` stays a bool. The conclusion (the resolver must normalize) is still right.",
+  "implementation_impact": "There is no direct harm, but an implementer who checks the claim finds it false and may doubt the bool test cases or add needless quoting logic to merge-config.",
+  "suggestion": "Reword it as 'config.yaml may hold a string or a YAML bool (hand edits, preserved existing values), so the resolver is the only guard'."
+ }
+]

@@ -1,0 +1,98 @@
+[
+  {
+    "location": "Tasks & Acceptance > adversarial-lens.md task (\"falling back to the resolved global default\") vs Never (no backfill) and Design Notes",
+    "issue": "Validate falls back to the global default (`tidak`) for every module with no recorded decision, and existing projects/*.md are never backfilled. Every existing module (bankwire, whatsappchat) therefore silently loses multistore review coverage. bankwire is visibly multistore-aware (ensureShopAssociations, a shop-scoped signing key flagged as a multistore warning in its journal), and that warning would disappear. This also contradicts the Design Note's own rationale: an unconsidered default must not become something psm-validate enforces, yet the fallback does exactly that, in both directions (`tidak` suppresses findings, `ya` enforces them).",
+    "implementation_impact": "After the change, Lapis 3 on legacy modules drops real multistore findings with no warning. ready=true can be reached on modules whose shop scoping is broken.",
+    "suggestion": "Define a third validate state, 'no decision': keep the current multistore review, or downgrade it to `warning` with a message to record a decision, but never suppress it. Add an I/O-matrix row and an AC for validate with no `multistore=` line."
+  },
+  {
+    "location": "Tasks > adversarial-lens.md; psm-validate/references/adversarial-lens.md lines 64-77 (\"Isi prompt tiap subagent — hanya ini, tak lebih\")",
+    "issue": "Lens reviewers are clean-context subagents whose prompt contents are an exhaustive whitelist: module path, versions, lens name, adversarial-checks.md, projects/<module>.md. The resolved config (and so `psm_multistore_default`) is not on that list, and adding outputs is explicitly forbidden. A reviewer told to 'fall back to the resolved global default' has no legal way to learn it. The spec does not amend the whitelist or the psm-validate SKILL.md #3 step.",
+    "implementation_impact": "The implementer either violates the lens contract or ships a fallback the reviewer cannot execute. Reviewers will guess, and the four lenses may disagree.",
+    "suggestion": "Make the orchestrator resolve the effective value (decision, or default/none) and add one whitelisted prompt item, e.g. `multistore: ya|tidak|undecided (source: decision|default)`. List psm-validate/SKILL.md and the prompt-contents block in the Code Map."
+  },
+  {
+    "location": "Code Map / Tasks (KB edits limited to adversarial-checks.md line 17)",
+    "issue": "Unconditional 'always store id_shop' guidance stays in sources the spec does not touch. These are _bmad/psm/memory/tech/persistence.md lines 19 and 31 (\"Selalu simpan `id_shop` untuk multistore\") and the shipped psm-develop/references/ecommerce-function-catalog.md lines 15, 55, 74, and 87 (\"selalu simpan `id_shop` di ObjectModel\"). psm-develop and psm-plan read both while designing. The Problem statement names this passive KB advice as the cause, but only the validate-side checklist is fixed.",
+    "implementation_impact": "With `multistore=tidak`, psm-develop still designs per-shop tables because the catalog and [[persistence]] tell it to. The decision has no effect on design, which was the point of the spec.",
+    "suggestion": "Add tasks to make those lines conditional on the module's `multistore=` decision, or point them at `psm:keputusan`. Add a grep verification that no unconditional 'selalu/always ... id_shop' remains."
+  },
+  {
+    "location": "Tasks > adversarial-lens.md; psm-validate ps-plan-layers.py source_fingerprint (module_dir-only manifest)",
+    "issue": "Adversarial reuse and freshness are keyed on `source_fingerprint`, which hashes only the module directory. The multistore decision lives in _bmad/psm/memory/projects/<module>.md, outside that hash. Changing the decision (or the global default) does not invalidate a reused Lapis 3 result.",
+    "implementation_impact": "After Budi flips `tidak` to `ya`, a canonical plan reuses the old adversarial file and the verdict ignores the new decision. A flip the other way keeps stale multistore errors blocking `ready`.",
+    "suggestion": "Either include the effective multistore value in the adversarial reuse key or fingerprint, or tell psm-validate to force a Lapis 3 respawn when the decision differs from the one stamped on the existing adversarial file. Stamping it there means adding e.g. `reviewed.multistore`."
+  },
+  {
+    "location": "Boundaries > Always (decision token) / Tasks > develop/plan #5",
+    "issue": "No rule covers multiple `multistore=` lines. `psm:keputusan` is append-style dated prose, and a decision can be revised (`tidak` -> `ya`). The spec does not say whether to append a new line or edit the old one, or which line wins when several exist (latest date? last line?). It also does not say what a malformed token (`multistore=yes`, `multistore = ya`) means.",
+    "implementation_impact": "develop, plan, and validate (four lens subagents) may each read a different line and reach different verdicts. Nothing deterministic enforces consistency.",
+    "suggestion": "Specify: latest-dated `multistore=` line wins; revising appends a new dated line (never edit history); an unrecognized value is treated as 'no decision'. Add a matrix row for 'two conflicting lines'."
+  },
+  {
+    "location": "Tasks > develop/plan #5 (\"`ya` -> data and config keyed per shop\")",
+    "issue": "Switching an existing module from `tidak` (or undecided) to `ya` implies adding `id_shop` columns or `*_shop` association tables to live tables, which is a data migration. The spec says nothing about it. psm-develop already treats changing a used `$definition` as a scope-changing conflict that needs `upgrade/`, but the spec does not link the multistore decision to that gate.",
+    "implementation_impact": "psm-develop may add per-shop keys only to new functions, which leaves a module that is half multistore. Or it may alter existing tables without an upgrade script.",
+    "suggestion": "State that a `ya` decision on a module with existing non-shop-scoped tables or config raises a scope decision: retrofit with upgrade script vs. new data only. Headless returns `butuh intervensi`."
+  },
+  {
+    "location": "Tasks > develop/plan #5 (\"If it is absent (or the file is missing ... `init` it first), ask once\")",
+    "issue": "On Activation #5 runs before the 'Gerbang target' in 'Pahami module existing', which redirects to psm-scaffold when the folder is missing or `looks_like_module: false`. The new step would ask the multistore question and `init` projects/<m>.md for a target that is later rejected as not a module.",
+    "implementation_impact": "Orphan projects/<name>.md files get created for typos or non-modules, and Budi answers a question for a run that then aborts.",
+    "suggestion": "Move the ask/init to after the target gate passes, or condition it on the inventory's `looks_like_module: true`."
+  },
+  {
+    "location": "Boundaries > Always (skip rule) / Tasks > develop/plan #5",
+    "issue": "psm-plan hands off to psm-develop, which resumes from .psm-develop-plan.md. If Budi skips in psm-plan, `psm:keputusan` stays empty by design, so psm-develop asks again within the same workflow, possibly minutes later. 'Ask once' is undefined across this handoff. The plan's design assumption is also not recorded in the plan artifact, so develop could design against a different default if config changed.",
+    "implementation_impact": "Repeated prompting in the plan->develop flow, and possible inconsistency between the planned and the implemented shop dimension.",
+    "suggestion": "Record the skip and the assumed value in .psm-develop-plan.md (or check the journal tail for a skip note from the same plan) and have psm-develop honor it without re-asking during resume."
+  },
+  {
+    "location": "Tasks > psm-scaffold SKILL.md (\"Headless: take it from the argument\") vs Boundaries > Always (\"Headless runs never ask ... do not write it to psm:keputusan\")",
+    "issue": "No argument name is defined (scaffold headless currently takes only name/author/versions), so callers cannot pass it reliably. The two rules also conflict when a caller does pass an explicit value. The Boundaries say headless never writes keputusan, but an explicit caller-supplied value is not a guess, and the matrix covers only 'no answer given'.",
+    "implementation_impact": "Implementers will invent different argument spellings. An explicit headless decision is either lost (only memlog) or written, depending on which rule the implementer follows.",
+    "suggestion": "Name the argument (e.g. `multistore=ya|tidak` as a headless arg) and add a matrix row: headless + explicit argument -> write the keputusan line with reason 'supplied by caller <x>'. Headless without the argument -> default + memlog only."
+  },
+  {
+    "location": "Boundaries > Always (decision format `- YYYY-MM-DD — multistore=<ya|tidak>: <reason>`) / Tasks > scaffold & develop/plan",
+    "issue": "The format requires a reason, and psm-module-context says a decision without a reason is worthless. Yet the question is a yes/no prompt pre-filled with a default, and nothing says how the reason is obtained. Is it asked as a follow-up, inferred from the module intent, or filled with a canned phrase?",
+    "implementation_impact": "Lines get filled with boilerplate reasons ('default') that look like considered decisions, which is the exact failure the skip rule tries to avoid. Different skills will also produce different filler.",
+    "suggestion": "Specify the source of the reason: e.g. Budi's reply if given, otherwise derived from the one-sentence module intent (scaffold) or the requested function (develop/plan). Forbid writing a line whose reason is just 'default'."
+  },
+  {
+    "location": "Boundaries > Always (\"machine token, so it is never translated\")",
+    "issue": "Every SKILL.md's On Activation #1 has an explicit enumerated list of machine tokens that stay untranslated (`<!-- psm:… -->`, `Fakta:`/`Ide:`/`kind=`/`status=`, status values, JSON fields). `multistore=ya|tidak` is not added to those lists, and psm:keputusan is a prose zone written in `document_output_language`. Nothing in the edited skills tells the model the token is exempt.",
+    "implementation_impact": "In a non-Indonesian document language the model may write `multistore=yes` or `multistore=no`, and validate/develop then fail to match the token.",
+    "suggestion": "Add `multistore=` to the machine-token enumeration in the language paragraph of scaffold, develop, plan, validate, and psm-module-context, or at minimum state it next to each new instruction."
+  },
+  {
+    "location": "Tasks > resolve-psm-config.py / module.yaml; I/O matrix (resolver rows)",
+    "issue": "No value validation or normalization. The resolver passes any YAML value through. An answer of `yes`/`no`/`y`/`n`/`Ya`/`true` in setup is stored as a YAML 1.1 boolean or a non-canonical string and reaches skills as `true`/`false`/`Ya`. The matrix only tests absent and `ya`.",
+    "implementation_impact": "Skills compare against `ya`/`tidak` and silently treat `true` or `Ya` as neither, or apply ad-hoc coercion inconsistently.",
+    "suggestion": "Normalize in the resolver (bool true->`ya`, false->`tidak`, case-fold; anything else -> exit 1 or fall back to `tidak` with stderr warning) and add test cases for boolean and invalid values."
+  },
+  {
+    "location": "Verification > merge-config --show-defaults command",
+    "issue": "The expected check `module.psm_multistore_default.value == \"tidak\"` names a key path that does not exist. Running the command shows the payload key is `module_defaults` (`module_defaults.<key>.value`), as the I/O matrix itself says. On this repo the source is also `existing` (legacy-migration), so for an absent key the value is the module.yaml default and should be confirmed with `source`.",
+    "implementation_impact": "A literal verification step fails or gets hand-waved. A jq-based check returns null.",
+    "suggestion": "Change to `module_defaults.psm_multistore_default.value == \"tidak\"` (and expect `source` = default/new) and give the exact jq/python expression."
+  },
+  {
+    "location": "Tasks & Acceptance > Acceptance Criteria",
+    "issue": "The three ACs cover only setup defaults, resolver fallback, and a token grep. No AC covers the behavior the feature exists for: scaffold writes the keputusan line, develop/plan ask once and handle skip without writing, headless writes memlog only, and validate suppresses or raises findings per decision. Those I/O-matrix rows have no acceptance or verification step, and the grep check passes even if the logic is wrong.",
+    "implementation_impact": "The implementation can pass all stated checks while the decision is never written or never honored by Lapis 3.",
+    "suggestion": "Add Given/When/Then ACs for each matrix row (scaffold interactive, scaffold headless, develop/plan absent/answered/skipped, validate ya/tidak/undecided), each with a concrete manual or scripted verification step, e.g. a fixture projects/<m>.md plus a dry-run lens prompt."
+  },
+  {
+    "location": "Tasks > develop/plan #5; psm-develop & psm-plan 'Mode headless' sections",
+    "issue": "Only On Activation #5 is listed for edit, but the headless behavior (use default, log to memlog, never write keputusan) has to live in each skill's 'Mode headless' section, which the Tasks do not mention. psm-develop's headless memlog call also has no `--path`, unlike psm-plan's.",
+    "implementation_impact": "The headless rule from Boundaries may never make it into the skills, so headless develop/plan could either ask (and hang) or write a guessed decision.",
+    "suggestion": "Add explicit edits to the 'Mode headless' sections of psm-develop and psm-plan, naming the memlog entry text and path."
+  },
+  {
+    "location": "Boundaries > Never (\"Asking in psm-cross-version, psm-optimize, or psm-ideate\") / I/O matrix validate rows",
+    "issue": "psm-optimize adds caches and services. Cache keys that ignore shop context are a classic multistore defect, and the KB tells optimize nothing about the decision. Separately, the spec says 'missing shop scoping is a finding only when `ya`' but does not cover a `tidak` module that does implement shop scoping incorrectly (existing shop-aware code with bugs).",
+    "implementation_impact": "psm-optimize may introduce shop-agnostic caches into `ya` modules unchecked. Under `tidak`, reviewers may drop real bugs in existing shop-scoping code.",
+    "suggestion": "Have psm-optimize read (not ask) the decision. Clarify in the lens edit that `tidak` only waives *absence* of shop scoping, not defects in shop-scoping code that exists."
+  }
+]

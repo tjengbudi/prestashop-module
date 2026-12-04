@@ -1,0 +1,117 @@
+[
+ {
+  "round": 1,
+  "location": "Boundaries > Never (backfill projects/*.md) vs Tasks (_budi-prefs.md)",
+  "issue": "_budi-prefs.md matches the projects/*.md glob; clarify it is not a module file and the line goes under '## Additions' (implementer-20)."
+ },
+ {
+  "round": 1,
+  "location": "Verification > test-merge-config.py",
+  "issue": "Synthetic MODYAML gives no assurance; test_defaults_sync_module_yaml is the real drift guard, so resolver and module.yaml must change in the same step (implementer-21)."
+ },
+ {
+  "round": 1,
+  "location": "Boundaries > Never (psm-optimize)",
+  "issue": "psm-optimize could read (not ask) the decision to avoid shop-agnostic caches in ya modules; scope expansion (adversarial-16, part 1)."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > adversarial-lens.md (none cap / tidak waiver)",
+  "issue": "Cap and waiver are reviewer-only; orchestrator clamp or a reserved shop-scope id slug would add enforcement (scope expansion)."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > develop/plan conflict rule",
+  "issue": "Mirror case: tidak on a module whose existing data is already shop-scoped is not a conflict (scope expansion)."
+ },
+ {
+  "round": 2,
+  "location": "Acceptance Criteria",
+  "issue": "No fixture AC for the reading rule across skills; a shared read-only helper with unit tests was suggested (Ask First)."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > headless memlog path",
+  "issue": "Existing headless memlog calls in psm-scaffold/psm-develop lack --path; pre-existing, outside this spec."
+ },
+ {
+  "round": 2,
+  "location": "Boundaries > Reading the decision",
+  "issue": "A mistyped future date would win over later corrections."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > develop/plan start of Rancang (adversarial-5)",
+  "issue": "ya line appended before the existing-data conflict is resolved; an abandoned run leaves ya recorded, a later tidak adds a same-day line (reading rule already resolves it)."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > develop/plan init (adversarial-8)",
+  "issue": "develop/plan keep loose 'rc=2 = exists, continue' while scaffold requires the file to exist; invocation-error path only."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > module.yaml prompt (adversarial-9)",
+  "issue": "Prompt says 'untuk module baru' though the default also governs undecided existing modules."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > develop/plan Mode headless (adversarial-10, edge-case-12)",
+  "issue": "No caller argument for headless develop/plan; behavior when one is passed unstated (Boundary says default). Scope expansion."
+ },
+ {
+  "round": 3,
+  "location": "Resolver normalization vs Boundaries answer vocabulary (adversarial-11, implementer-16, edge-case-13)",
+  "issue": "Two synonym tables differ (nggak/gak vs y/n/true/false); resolver stderr warning never surfaced to Budi."
+ },
+ {
+  "round": 3,
+  "location": "Boundaries reading rule (adversarial-13)",
+  "issue": "Strict em-dash form silently ignores near-miss lines; suggestion to name unrecognized lines (frozen block, enhancement)."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > scaffold/develop/plan write step (edge-case-4)",
+  "issue": "Failure handling for init/claim errors other than rc=2 unspecified."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > develop/plan append (edge-case-5, implementer-14)",
+  "issue": "Existing projects/<module>.md whose psm:keputusan section was hand-deleted has no restore step before the append."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > scaffold folder-exists branch (edge-case-6)",
+  "issue": "A Budi-confirmed --force run appends ya without the existing-data conflict rule."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > adversarial-lens.md definition (edge-case-7)",
+  "issue": "Shop::CONTEXT_GROUP / id_shop_group writes not classified."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > develop/plan plan line (edge-case-11)",
+  "issue": "Same value with different source; malformed line (partly covered by the round-3 rewrite rule)."
+ },
+ {
+  "round": 3,
+  "location": "Boundaries reason rule (edge-case-14)",
+  "issue": "No rule to collapse a multi-line reason onto one line."
+ },
+ {
+  "round": 3,
+  "location": "Hand-appended decision line (edge-case-15)",
+  "issue": "Possible lost update against a concurrent session's note/claim write."
+ },
+ {
+  "round": 3,
+  "location": "Acceptance Criteria Lapis 3 fixtures (implementer-12)",
+  "issue": "No fixture location or cleanup step; full validate runs needed."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > test-resolve-psm-config.py (implementer-17)",
+  "issue": "No TDD case for the --key path normalization."
+ }
+]
