@@ -33,7 +33,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
    ```
    /psm-setup
    ```
-   Setup akan menanyakan 4 nilai konfigurasi (semua punya default masuk akal — balas "pakai default semua" bila cocok), mendaftarkan capability ke help system, dan membuat folder knowledge base `_bmad/psm/memory/`.
+   Setup akan menanyakan 5 nilai konfigurasi (semua punya default masuk akal — balas "pakai default semua" bila cocok), mendaftarkan capability ke help system, dan membuat folder knowledge base `_bmad/psm/memory/`.
 
 2. **Seed knowledge base** — jalankan agent sekali agar pengetahuannya terisi:
    ```

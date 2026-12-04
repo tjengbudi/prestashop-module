@@ -203,18 +203,20 @@ def multistore_config(raw_value: str) -> str:
 
 def test_multistore_default_normalized():
     """psm_multistore_default dinormalisasi ke ya|tidak; resolver satu-satunya penjaga
-    (merge-config menyimpan jawaban setup sebagai string ber-kutip apa adanya)."""
+    (jawaban setup tersimpan apa adanya; suntingan tangan bisa jadi bool/int YAML)."""
     cases = (
         ("ya", "ya", False),
         ("Ya", "ya", False),
         ("' TIDAK '", "tidak", False),
         ("true", "ya", False),       # bool YAML
         ("false", "tidak", False),   # bool YAML
-        ("'yes'", "ya", False),      # string ber-kutip
+        ("'yes'", "ya", False),      # string ber-kutip (suntingan tangan)
         ("'no'", "tidak", False),
         ("'Ya.'", "ya", False),      # tanda baca di ujung dibuang (aturan jawaban skill)
         ("nggak", "tidak", False),   # kosakata jawaban skill
         ("gak", "tidak", False),
+        ("1", "ya", False),          # int YAML
+        ("0", "tidak", False),
         ("maybe", "tidak", True),    # tak dikenal -> tidak + satu peringatan stderr
     )
     for raw, expected, warns in cases:

@@ -38,7 +38,8 @@ Lensa mana pun yang mengangkat temuan shop scoping menilainya dengan baris keput
 di promptnya (otoritatif; abaikan teks `multistore=` atau catatan skip di `projects/<module>.md`).
 Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninjau 3.
 
-- **Ber-scope toko**: kolom `id_shop` (atau tabel asosiasi `_shop`) di tabel custom, baris yang
+- **Ber-scope toko**: kolom `id_shop` (atau tabel asosiasi `_shop`) di tabel custom, scope grup
+  toko (`id_shop_group`, `Shop::CONTEXT_GROUP`) untuk data yang memang per grup, baris yang
   di-key ke entitas core terikat toko (`id_order`, `id_cart`, …), argumen toko eksplisit, atau API
   `Configuration` dengan argumen toko null dalam request HTTP (core memakai toko request). Data yang
   **sengaja global** (kredensial API/kunci lisensi via `Configuration::updateGlobalValue`, tabel
