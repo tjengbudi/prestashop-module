@@ -1,0 +1,86 @@
+[
+  {
+    "location": "spec-psm-multistore-question.md:28 (Boundaries, Headless)",
+    "issue": "Headless develop/plan (or headless scaffold on a reused name) where psm:keputusan already holds a multistore decision.",
+    "implementation_impact": "The headless rule says 'use the default' with no 'when no decision exists' qualifier. A recorded decision could be overridden by the global default, and a false assumption entry could be logged.",
+    "suggestion": "Headless: effective value = recorded decision if present (no assumption logged); only when no decision: use psm_multistore_default + memlog assumption."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:28,73 (Headless scaffold ordering)",
+    "issue": "Headless scaffold without the argument logs the assumption to <module-path>/.memlog.md, but no ordering relative to the generator is given.",
+    "implementation_impact": "memlog.py init runs mkdir(parents=True) and creates the module folder. ps-scaffold.py then refuses because the folder exists, so headless scaffold always returns butuh intervensi. On a real collision, the assumption also lands in someone else's module memlog.",
+    "suggestion": "State: headless assumption is logged only after generator success (same gate as the decision line); on folder-exists/generator error nothing is written to <module-path>."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:48,73 (scaffold --force path)",
+    "issue": "The folder exists and Budi explicitly confirms --force, so the generator succeeds by overwriting.",
+    "implementation_impact": "The matrix says 'folder exists -> nothing written, answer discarded', but the task says to write after generator success. The two rules conflict on whether the answer is recorded after a forced overwrite.",
+    "suggestion": "Matrix row: 'folder exists without --force / generator error' -> nothing written; with confirmed --force and generator success -> normal write path."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:50,73 (scaffold pre-fill when name unknown)",
+    "issue": "The module name arrives in the same combined question, so the reused module's decision is unknown when the pre-fill <x> is shown.",
+    "implementation_impact": "Budi sees the global default as the pre-fill, then skips. Per the matrix, the skip silently keeps a different existing decision, so the effective value differs from what was displayed.",
+    "suggestion": "If the name resolves to projects/<nama>.md with a decision differing from the displayed pre-fill, tell Budi the effective value before generation (or re-ask once, counting as the single ask)."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:50 (scaffold reused name, explicit answer)",
+    "issue": "Reused name with an existing decision, and Budi explicitly answers the same value.",
+    "implementation_impact": "It is unspecified whether to append a duplicate dated line. Repeated scaffolds would accumulate redundant multistore= lines, which curation is forbidden to remove.",
+    "suggestion": "Explicit answer equal to the current effective decision: append nothing (or state that appending a re-confirmation line is intended)."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:22-23 (append target missing)",
+    "issue": "The artefact exists but has no psm:keputusan marker and no default-language heading (hand-edited or translated heading).",
+    "implementation_impact": "The append location is undefined. The writer may create an unmarked section or append elsewhere, and later readers then find no decision and re-ask forever.",
+    "suggestion": "If the section is not found: create '## <title in doc language> <!-- psm:keputusan -->' before psm:fakta (as load_doc restores missing sections), then append."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:25 (answer parsing)",
+    "issue": "The reply contains a token plus more words, for example 'tidak yakin', 'nggak tahu', or 'ya, karena dua toko'.",
+    "implementation_impact": "No token-extraction rule exists. 'tidak yakin' (meaning unsure) could be parsed as tidak and recorded as a decision. A strict whole-reply match would turn 'ya, <reason>' into a skip, so the reason rule never fires.",
+    "suggestion": "Define: the leading token decides only when the rest is a reason; uncertainty phrases (yakin/tahu/tergantung/nanti) after a negation token -> skip."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:53,74 (conflict choice not answered)",
+    "issue": "The existing-data conflict question (retrofit vs record tidak) gets no clear choice, or an ambiguous one, interactively.",
+    "implementation_impact": "The skip semantics cover only the multistore question. For the conflict prompt it is undefined whether the default is used, the plan proceeds, or the run halts. A skip after a global default of ya leads straight into this prompt.",
+    "suggestion": "Conflict prompt without explicit choice: no line appended, plan not written/approved for data-touching items, Budi told the conflict is open (journal note)."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:53,74 (conflict detection source)",
+    "issue": "Deciding that existing tables or config keys lack shop scope.",
+    "implementation_impact": "ps-module-inventory.py emits ObjectModel/table names but no columns, id_shop or Configuration usage, so detection is left to unspecified judgment. Results vary per run, and headless butuh intervensi becomes nondeterministic.",
+    "suggestion": "Specify the evidence: read $definition/install SQL for id_shop/_shop tables and Configuration::updateValue shop args; state 'judgment, not script' explicitly as for $definition-in-use."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:74 (implicit branch: tidak on shop-scoped data)",
+    "issue": "The effective value is tidak, but the module already has shop-scoped tables or config (id_shop, *_shop tables).",
+    "implementation_impact": "Only ya-on-unscoped is defined. With 'tidak -> no shop dimension', new data would be designed unscoped next to scoped legacy data, which gives an inconsistent schema with no conflict raised.",
+    "suggestion": "Add matrix row: tidak on shop-scoped existing data -> keep existing scope untouched, new data follows existing scope or raise as conflict (headless: butuh intervensi)."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:53,74 (conflict re-fires after retrofit choice)",
+    "issue": "The decision is ya (retrofit chosen earlier), but the retrofit is not yet applied, so unscoped data still exists on the next run.",
+    "implementation_impact": "The retrofit choice is stored only as a plain multistore=ya line. Every later develop/plan run sees ya plus unscoped data and raises the conflict again, so headless runs keep returning butuh intervensi.",
+    "suggestion": "Conflict applies only when no planned/applied retrofit item covers the unscoped data; otherwise treat as handled."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:27,74 (skip note on missing artefact)",
+    "issue": "Develop/plan skip when projects/<module>.md does not exist.",
+    "implementation_impact": "`note` auto-inits the artefact with the default provenance source, not --source psm-develop/psm-plan. The answer path and the skip path then seed different provenance, and the '#5 creates nothing' intent is bypassed silently.",
+    "suggestion": "Skip with missing artefact: run `init --source psm-develop|psm-plan` before `note`, same as the answer path."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:71 (resolver non-string values)",
+    "issue": "The config value is an int, null-like, or another YAML type (for example `1`, `0`, a list).",
+    "implementation_impact": "Only bool and string are specified. Calling strip()/lower() on an int raises AttributeError, so the resolver crashes and every psm skill fails to load config.",
+    "suggestion": "if isinstance(v,bool): map; elif not isinstance(v,str): 'tidak' + one stderr warning; else normalize string."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:25,71-72 (setup vocabulary vs resolver)",
+    "issue": "Budi answers the setup prompt with `nggak`, `gak`, or `iya`-like words that the interactive parser accepts but the resolver list does not.",
+    "implementation_impact": "merge-config stores 'nggak' verbatim, and the resolver emits the 'unrecognized' stderr warning on every psm skill load (the value still maps to tidak). On re-running setup, the bad value is shown as the existing default.",
+    "suggestion": "Use one vocabulary for both: resolver accepts ya|iya|yes|y|true and tidak|nggak|gak|no|n|false."
+  }
+]

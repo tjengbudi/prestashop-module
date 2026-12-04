@@ -1,0 +1,13 @@
+{"round": 2, "critical_high": 23, "fixed": 20, "escalated": 3, "dropped": 0, "code_defects": 0,
+ "questions_for_budi": [
+  {"id": "20261204-131548.r2-q1", "finding": "Pada module lama yang datanya belum per-shop, pilihan 'shop scoping hanya untuk data baru' tidak dicatat di mana pun yang dibaca psm-validate, sehingga di bawah multistore=ya Lapis 3 terus memberi error pada penulisan data lama dan module tak pernah ready.", "options": ["Hapus opsi itu (pilihan: retrofit, atau catat multistore=tidak)", "Catat baris keputusan bertanggal berisi pengecualian tabel/key lama; lensa menurunkan temuan item itu ke warning"], "recommended": "Hapus opsi itu", "oscillation": false},
+  {"id": "20261204-131548.r2-q2", "finding": "Catatan skip ('multistore skipped, default <x> used') dilipat ke satu catatan jurnal akhir-run (fix ronde 1). Catatan itu tak pernah ditulis bila run berhenti dini (rencana ditolak, butuh intervensi, cap verify) dan bertipe decision, jadi skip tercatat sebagai keputusan.", "options": ["Entri jurnal --type note sendiri tepat setelah skip (membalik fix ronde 1, dua entri per run)", "Tetap dilipat; AC dipersempit ke run yang mencapai catatan akhir"], "recommended": "Entri jurnal --type note sendiri tepat setelah skip", "oscillation": true},
+  {"id": "20261204-131548.r2-q3", "finding": "File adversarial dari sebelum fitur ini (tanpa reviewed.multistore) dianggap sama dengan 'tanpa keputusan' (fix ronde 1), sehingga di mode harian dipakai ulang dengan severity lama (bisa error) dan cap warning tak pernah berlaku.", "options": ["Cap multistore: none secara eksplisit; key absen = pra-fitur, tak pernah cocok (Lapis 3 di-spawn ulang sekali per module)", "Biarkan seperti sekarang (mode rilis tetap meninjau ulang)"], "recommended": "Cap multistore: none secara eksplisit", "oscillation": true}
+ ],
+ "medium_low": [
+  {"location": "Tasks > adversarial-lens.md (none cap / tidak waiver)", "issue": "Cap and waiver are reviewer-only; orchestrator clamp or a reserved shop-scope id slug would add enforcement (scope expansion)."},
+  {"location": "Tasks > develop/plan conflict rule", "issue": "Mirror case: tidak on a module whose existing data is already shop-scoped is not a conflict (scope expansion)."},
+  {"location": "Acceptance Criteria", "issue": "No fixture AC for the reading rule across skills; a shared read-only helper with unit tests was suggested (Ask First)."},
+  {"location": "Tasks > headless memlog path", "issue": "Existing headless memlog calls in psm-scaffold/psm-develop lack --path; pre-existing, outside this spec."},
+  {"location": "Boundaries > Reading the decision", "issue": "A mistyped future date would win over later corrections."}
+ ]}

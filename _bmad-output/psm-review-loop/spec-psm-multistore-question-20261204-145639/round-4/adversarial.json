@@ -1,0 +1,8 @@
+[
+  {
+    "location": "Tasks > psm-scaffold/SKILL.md, 'Headless per Boundaries, with `<module-path>` = `<psm_modules_dir>/<nama>`'",
+    "issue": "The spec hard-codes the headless scaffold memlog folder as `<psm_modules_dir>/<nama>`, using the raw argument name and the configured modules dir. The generator builds the module somewhere else when those differ. ps-scaffold.py normalizes the name (`args.module_name.strip().lower()`) and writes to `Path(--dest).resolve()/name`, and headless scaffold already logs a 'resolusi nama/dest', so the caller can resolve dest. The generator's JSON summary reports the real folder in `path`.",
+    "implementation_impact": "Headless scaffold called with a mixed-case name (e.g. `PsBanner`) or a non-default dest runs `memlog.py init` on `<psm_modules_dir>/PsBanner/.memlog.md`. That call creates its parent folder (mkdir parents), so a stray module folder appears that holds only a memlog. The assumption is logged away from the real module, the returned memlog path points at the stray folder, and a later scaffold of that name hits the 'folder already exists' gate (`butuh intervensi`).",
+    "suggestion": "Define the headless scaffold `<module-path>` as the `path` field of ps-scaffold.py's success JSON (the folder actually generated), not `<psm_modules_dir>/<nama>`."
+  }
+]

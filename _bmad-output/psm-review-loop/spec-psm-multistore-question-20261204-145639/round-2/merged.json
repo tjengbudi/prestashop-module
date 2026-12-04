@@ -1,0 +1,189 @@
+{
+ "run_id": "20261204-145639",
+ "round": 2,
+ "complete": true,
+ "lenses": {
+  "adversarial": {
+   "reported": 2,
+   "valid": true,
+   "count": 2
+  },
+  "edge-case": {
+   "reported": 7,
+   "valid": true,
+   "count": 7
+  },
+  "implementer": {
+   "reported": 11,
+   "valid": true,
+   "count": 11
+  }
+ },
+ "invalid": [],
+ "missing": [],
+ "unexpected": [],
+ "findings": [
+  {
+   "id": "adversarial-1",
+   "lens": "adversarial",
+   "location": "Tasks > psm-develop/psm-plan, existing-data conflict ('unscoped is judged from ... Configuration call sites ... config written without shop context')",
+   "issue": "The spec never says what counts as config 'written without shop context'. In PrestaShop 1.7/8/9, plain `Configuration::updateValue($k, $v)` and `Configuration::get($k)` with no shop arguments fall back to `Shop::getContextShopID(true)` / `getContextShopGroupID(true)`, so they already follow the shop context. Only `updateGlobalValue`/`getGlobalValue`, or explicit `0` shop/group arguments, are truly unscoped. Read literally, and backed by the KB line 'remember `id_shop` for multistore' (tech/persistence.md:31), 'no shop context' means 'no explicit id_shop argument'.",
+   "implementation_impact": "The detection rule written into psm-develop/psm-plan would flag almost every legacy module with a `Configuration` key as unscoped under `ya`. That fires the existing-data conflict on modules that are already shop-aware. Interactively it forces a needless retrofit-or-`tidak` choice. Headless it returns `butuh intervensi` on every run until someone steps in.",
+   "suggestion": "Define unscoped config as writes through `updateGlobalValue`, or with explicit `0`/global shop and group arguments. State that plain `updateValue`/`get` calls with no shop arguments count as context-scoped and do not fire the conflict."
+  },
+  {
+   "id": "adversarial-2",
+   "lens": "adversarial",
+   "location": "Tasks > psm-develop/psm-plan, existing-data conflict ('The choice is an explicit answer, appended only when it differs from the latest decision') + Boundaries > Skip",
+   "issue": "The conflict fires on the effective value `ya`, so it also fires when there is no module decision: the global default is `ya` and Budi skipped, or the run is headless. 'Differs from the latest decision' is undefined when there is none. Three things are left open. (a) Does choosing 'retrofit per shop' append `multistore=ya`? That would turn the skipped default into a recorded decision, which the Skip rule and the Design Notes forbid. (b) Choosing 'record `multistore=tidak`' appends a line in the same run that already wrote 'multistore skipped, default ya used' to the journal. (c) Which `Multistore:` plan-line source applies after the gate changes the effective value mid-run (`default, skipped` or `keputusan`)?",
+   "implementation_impact": "An implementer has to guess whether the retrofit choice is recorded. If it is not recorded, the next run asks again. An answer of `tidak` then contradicts a retrofit item that is already planned or applied, so the conflict rule fires again. If it is recorded, the 'skip never records' invariant breaks. The plan line can also end up with a source that does not match `psm:keputusan`, which sets off a spurious revision on resume.",
+   "suggestion": "State the no-decision case explicitly. Either the conflict choice always appends its value, which counts as an explicit answer despite the earlier skip, and the plan line source becomes `keputusan`; or retrofit appends nothing and the plan keeps `default, skipped`. Pick one and say so in one sentence."
+  },
+  {
+   "id": "edge-case-1",
+   "lens": "edge-case",
+   "location": "Tasks > psm-scaffold 'Bangkitkan kerangka' (init rc=2 with the file present = reused, continue)",
+   "issue": "The generator succeeds, but `ps-module-context.py init` fails some other way: a non-zero rc that is not rc=2 with the file present. Examples: an argparse usage error (also rc=2, file absent), a traceback, or a permission error.",
+   "implementation_impact": "Only the reused case is defined. The module already exists, but the explicit answer, the skip note, or the headless caller argument has nowhere defined to go. It may be dropped silently, so the question returns next run with no trace. Or the line may be hand-written into a file that does not exist.",
+   "suggestion": "Add: any other init failure -> no decision line or note is written; report the error and the unrecorded answer to Budi (headless: log it in the memlog and return the unrecorded value in the result). Generation itself still counts as done."
+  },
+  {
+   "id": "edge-case-2",
+   "lens": "edge-case",
+   "location": "Boundaries > Reading ('The latest date wins (same date: last line)') vs Decision line ('appended as the last line')",
+   "issue": "An existing `multistore=` line has a date later than today, for example a typo in a hand-curated line or clock skew. A new answer appended today has an earlier date.",
+   "implementation_impact": "The freshly appended decision never becomes effective. The old value keeps winning silently on every run, and curation may not edit or remove that line. Budi's explicit answer looks recorded but has no effect.",
+   "suggestion": "Writers stamp max(today, latest existing date), or readers use the last counted line. Alternatively, warn when a counted line is dated after today."
+  },
+  {
+   "id": "edge-case-3",
+   "lens": "edge-case",
+   "location": "Tasks > psm-scaffold #2 ('always ask ... even if everything else is clear'); develop/plan 'no decision -> ask once'",
+   "issue": "The invoking request already states multistore explicitly, for example 'bikin module ps_x untuk multistore' or 'tambah harga per toko'.",
+   "implementation_impact": "The spec does not say whether that statement counts as the explicit answer. One implementer re-asks and treats a reply that ignores the question as a skip, so no line is written despite a clear intent. Another records it without asking. The two produce different keputusan state.",
+   "suggestion": "State: an explicit ya/tidak statement in the invoking request, parsed by Answer parsing, counts as the run's answer, and the question is not asked (or is asked only to confirm)."
+  },
+  {
+   "id": "edge-case-4",
+   "lens": "edge-case",
+   "location": "Tasks > develop/plan plan line + 'Asked at most once per run'; existing approval-gate revision rule and psm-review-loop in-place fixes",
+   "issue": "After the ask, the multistore scope changes. Budi asks at the approval gate to make items per-shop or not, or psm-review-loop edits the `Multistore:` line or the shop scoping while fixing a finding.",
+   "implementation_impact": "The plan design or plan line then diverges from the effective value and from psm:keputusan, with no decision line written. On the next resume, the value comparison may misfire. A malformed rewrite by the loop counts as missing, which turns into a pre-feature or conflict path.",
+   "suggestion": "Add: a gate revision that flips shop scope counts as an explicit answer (append the line, rewrite the plan line, substantive revision). psm-review-loop must not change the `Multistore:` line or the scope it implies; it escalates instead."
+  },
+  {
+   "id": "edge-case-5",
+   "lens": "edge-case",
+   "location": "Tasks > develop/plan existing-data conflict ('unscoped is judged from install SQL/$definition and Configuration call sites')",
+   "issue": "A retrofit item was applied through `upgrade/` scripts (ALTER TABLE, config migration), but the install SQL or the legacy call sites still look unscoped. Alternatively, the retrofit item was marked `diterapkan` and is no longer `direncanakan`.",
+   "implementation_impact": "The evidence list ignores `upgrade/` and treats only `direncanakan` retrofit items as cover, so the conflict re-fires on every `ya` run after a completed retrofit. Headless then returns `butuh intervensi` indefinitely.",
+   "suggestion": "Count a `diterapkan` retrofit item, or `upgrade/` migration evidence, as cover. Alternatively, require the retrofit item to also update install SQL and `$definition` so the judgment sees scoped data."
+  },
+  {
+   "id": "edge-case-6",
+   "lens": "edge-case",
+   "location": "Tasks > develop/plan design rule ('ya -> data and config keyed per shop') and the conflict trigger ('config written without shop context')",
+   "issue": "Under `ya`, the module has data or config that is global by intent: API credentials via `updateGlobalValue`, shop-independent log/queue tables, or license keys.",
+   "implementation_impact": "The rule leaves no room for intentional global data. Either deliberately global keys trigger the conflict (forcing a per-shop retrofit of credentials or recording `tidak`), or new global settings get keyed per shop, so the merchant must re-enter credentials for every shop.",
+   "suggestion": "Clarify: explicit global intent (`updateGlobalValue`/`getGlobalValue`, tables documented as shop-independent in psm:konvensi) counts as scoped, not unscoped. Under `ya`, only data that is meaningfully per shop is keyed per shop."
+  },
+  {
+   "id": "edge-case-7",
+   "lens": "edge-case",
+   "location": "Boundaries > Never ('Asking in psm-cross-version, psm-optimize, or psm-ideate')",
+   "issue": "psm-optimize adds caches or config, psm-cross-version rewrites Configuration/ObjectModel call sites, or psm-ideate proposes per-shop features, on a module with a recorded decision.",
+   "implementation_impact": "The spec forbids asking but does not say whether these skills read and honor the effective value. They may add id_shop-keyed caches or config to a `tidak` module, or drop shop context while porting a `ya` module, and the decision is then silently contradicted.",
+   "suggestion": "State whether these skills read the decision (read-only, no ask, no write) and preserve the existing shop scoping, or explicitly ignore it until a follow-up spec."
+  },
+  {
+   "id": "implementer-1",
+   "lens": "implementer",
+   "location": "Tasks > psm-develop/psm-plan (resume: 'source-only change, or a missing line ... is a wording-only revision with no review loop') vs psm-develop/psm-plan 'Review loop' paragraph + psm-review-loop SKILL.md step 5",
+   "issue": "Both SKILL.md files say to always call psm-review-loop and not to check for changes yourself. psm-review-loop skips only when the doc's sha256 equals the last clean result (review-round.py `reviewed`). Adding or rewriting the `Multistore:` line changes the hash, so the unconditional call runs a full round. The spec says these cases get no review loop, but it does not say how. If the implementer skips the call this run, the stored hash still belongs to the pre-edit doc, so the next run of psm-develop/psm-plan sees a changed doc and runs a full round anyway. The review is postponed, not avoided.",
+   "implementation_impact": "The implementer must pick a mechanism: skip the call, pass --no-review-loop, or call with --force=false and accept the round. Each choice contradicts either the spec or the 'always call, never check yourself' rule. Pre-feature plans (e.g. bankwire) and every skipped→decided transition would cost about 1M tokens per round.",
+   "suggestion": "Say explicitly how a wording-only Multistore: edit avoids the loop. For example: the caller does not invoke psm-review-loop for that edit and appends a review-loop result line for the new hash to the memlog (the same format review-round.py reads), so the next `reviewed` check is clean. Or accept one round and remove the 'no review loop' claim."
+  },
+  {
+   "id": "implementer-2",
+   "lens": "implementer",
+   "location": "Tasks > psm-develop/psm-plan design rule + plan line vs psm-review-loop (not in Code Map)",
+   "issue": "psm-review-loop does not receive the module decision as binding. Its reviewers and fixer see only the plan pair and the memlog's 'already decided' entries, and the multistore decision lives in projects/<module>.md, which they do not read. Under `tidak`, a reviewer can flag 'no id_shop' as high and the fixer can add a shop dimension. Under any value, a fix or a no_markers backfill can drop or reformat the `Multistore:` line, which then 'counts as missing'. An earlier draft required the line to be kept verbatim, but this version does not.",
+   "implementation_impact": "A plan designed per the decision can be silently changed back by the review loop. The implementer has to guess whether to pass the decision to the loop, and how.",
+   "suggestion": "Add one sentence to the develop/plan Review loop paragraph: pass the effective multistore value as an already-decided constraint, and the `Multistore:` line is a machine marker that fixes and backfills keep verbatim. Or state that this is accepted risk."
+  },
+  {
+   "id": "implementer-3",
+   "lens": "implementer",
+   "location": "Tasks > develop/plan existing-data conflict ('The choice is an explicit answer, appended only when it differs from the latest decision')",
+   "issue": "(a) When Budi picks 'record multistore=tidak' at the conflict gate, the effective value flips mid-run. The spec does not say that the `Multistore:` plan line must be rewritten (to `tidak (source: keputusan)`) or that items already drafted per shop must be redesigned under the `tidak` rule. (b) When the module has no decision (skip or headless fallback gave `ya`) and Budi picks 'retrofit', it is undefined whether 'no decision' differs from `ya`. So it is unclear whether a `multistore=ya` line is appended, even though the journal already says 'multistore skipped, default ya used'.",
+   "implementation_impact": "The plan can end with a line and a design that disagree with the decision just recorded, or the implementer can record or omit a decision inconsistently.",
+   "suggestion": "State that a conflict answer updates the effective value for the rest of the run: the plan line is rewritten, and affected items are redesigned as a substantive revision. Also state that with no decision either choice appends its line (retrofit → `ya`, otherwise `tidak`)."
+  },
+  {
+   "id": "implementer-4",
+   "lens": "implementer",
+   "location": "Tasks > psm-scaffold #2 ('always ask ... even if everything else is clear') and develop/plan ('no decision → ask once') vs Boundaries > Answer parsing",
+   "issue": "Nothing says what happens when Budi's interactive request already states the multistore choice, e.g. '/psm-scaffold ps_foo, toko multistore' or 'psm-develop bankwire, single shop saja'. The spec says to always ask. Answer parsing covers only replies to the question, and the `multistore=` argument is headless-only.",
+   "implementation_impact": "The implementer must guess between treating the request as the answer (with what reason?) and asking anyway, which re-asks something Budi already said and goes against scaffold #2's 'Tanya hanya yang belum jelas'.",
+   "suggestion": "Add: an explicit yes/no in the triggering request counts as the answer (parsed by the same rule, reason taken from the request), so the question is not asked. Or state that the question is always asked regardless."
+  },
+  {
+   "id": "implementer-5",
+   "lens": "implementer",
+   "location": "Tasks > develop/plan ('unscoped is judged from install SQL/$definition and Configuration call sites') vs psm-develop/psm-plan 'Pahami module existing' ('jangan parse PHP mentah dengan tangan')",
+   "issue": "ps-module-inventory.py does not report columns, `_shop` association tables, or Configuration keys. The conflict check therefore requires reading raw PHP and SQL by hand, which the Pahami section forbids. The spec also does not list which files to read (sql/*.php, install(), upgrade/*, classes' $definition), whether `Configuration::get` reads count or only writes ('config written without shop context'), or how to treat `updateValue` with no shop argument, which PrestaShop scopes to the context shop.",
+   "implementation_impact": "The skill text will contradict itself unless the implementer adds an exception. Detection will vary between runs, and so will whether the conflict gate fires or headless returns `butuh intervensi`.",
+   "suggestion": "Name this as an explicit exception to the 'don't parse PHP by hand' line, list the files to inspect, and say that only writes (updateValue / INSERT without shop key) count."
+  },
+  {
+   "id": "implementer-6",
+   "lens": "implementer",
+   "location": "Tasks > develop/plan design rule ('tidak → no shop dimension; overrides ... ecommerce-function-catalog.md') + psm-scaffold 'Tawarkan fungsi e-commerce' ('functions follow the effective value')",
+   "issue": "The catalog has a whole domain '## Multistore / multilang / multicurrency' (line 85), with functions such as 'Konten per toko' that only make sense under `ya`. It also has items tagged 'Multistore-aware' (lines 29, 74). The spec overrides the storage advice but does not say whether functions that are multistore features in their own right are still offered under `tidak`.",
+   "implementation_impact": "The implementer must guess whether to filter the offer list. Offering 'Konten per toko' to a module recorded as multistore=tidak contradicts the decision.",
+   "suggestion": "Add a clause: under `tidak`, functions whose purpose is per-shop behaviour are not offered (or are offered only with a note that they would require changing the decision)."
+  },
+  {
+   "id": "implementer-7",
+   "lens": "implementer",
+   "location": "I/O Matrix row 'scaffold headless' vs Boundaries > Headless",
+   "issue": "The matrix gives 'without `multistore=` argument → memlog assumption only' unconditionally. The Boundaries say an existing decision (reused name) is used silently with no memlog entry, and the assumption is logged only when no decision exists. The matrix has a reused-name row only for interactive skips.",
+   "implementation_impact": "Minor contradiction. An implementer following the matrix would log a false 'no decision recorded' assumption for a reused module that has a decision.",
+   "suggestion": "Matrix cell: 'without, no decision → memlog assumption; without, decision exists → used silently'."
+  },
+  {
+   "id": "implementer-8",
+   "lens": "implementer",
+   "location": "Boundaries > Headless ('<module-path>/.memlog.md') + Tasks > psm-scaffold 'Mode headless'",
+   "issue": "psm-scaffold's Resolution rules do not define `<module-path>` (psm-develop/psm-plan do). Scaffold's existing headless memlog call (`memlog.py append`) gives no --path at all, yet memlog.py requires --path or --workspace. The spec pins only the multistore assumption to `<module-path>/.memlog.md` and says nothing about the other headless entries (version source, name/dest) or the 'path memlog' returned in the JSON.",
+   "implementation_impact": "Headless entries may be split across two memlogs, or the returned memlog path may not contain the multistore assumption.",
+   "suggestion": "In psm-scaffold, define `<module-path>` = `<psm_modules_dir>/<nama>` and state that all headless memlog entries (and the returned path) use `<module-path>/.memlog.md`."
+  },
+  {
+   "id": "implementer-9",
+   "lens": "implementer",
+   "location": "Tasks > develop/plan plan line ('other forms count as missing')",
+   "issue": "Nothing says what to do when a non-conforming variant is already in the plan (e.g. `**Multistore:** ya`, a different source wording, or the line moved below the first `##`). Treating it as missing and 'adding' the line leaves two Multistore lines. Replacing it requires deciding which lines count as variants.",
+   "implementation_impact": "Plans can accumulate duplicate or contradictory Multistore lines across resumes.",
+   "suggestion": "Add: when the line is written, any existing line starting with `Multistore:` (after stripping bullets/bold) anywhere in the preamble is replaced, never duplicated."
+  },
+  {
+   "id": "implementer-10",
+   "lens": "implementer",
+   "location": "Tasks > module.yaml prompt 'Default dukungan multistore untuk module baru? (ya/tidak)' vs Boundaries > Effective value / Headless",
+   "issue": "The prompt describes the global default as applying to new modules. The spec also uses it as the fallback for existing modules in psm-develop/psm-plan when the question is skipped or the run is headless. If Budi sets `ya` with only new modules in mind, a skip on a legacy module triggers the existing-data conflict, and headless runs return `butuh intervensi`.",
+   "implementation_impact": "The setup question misinforms the operator about what the value controls. The implementer may be tempted to reword it, but the spec fixes the literal.",
+   "suggestion": "Reword the prompt to cover both uses, e.g. 'Default dukungan multistore bila module belum punya keputusan? (ya/tidak)', and use the same wording in the README row."
+  },
+  {
+   "id": "implementer-11",
+   "lens": "implementer",
+   "location": "Tasks > docs/psm/README.md (only 'config table row')",
+   "issue": "README line 36 says 'Setup akan menanyakan 4 nilai konfigurasi', which becomes 5 after this change. The psm-scaffold usage block (lines 172-174, 'tanya nama, author, maksud module satu kalimat') and the psm-develop/psm-plan sections do not mention the new question. The spec limits the README change to the config table.",
+   "implementation_impact": "The docs go stale as soon as the change lands, and the implementer has to decide whether touching other README lines is in scope.",
+   "suggestion": "Extend the README task: update the question count and add 'multistore (ya/tidak)' to the scaffold flow line. Optionally add one line in psm-develop/psm-plan saying they ask once when no decision exists."
+  }
+ ],
+ "duplicates_removed": [],
+ "clusters": []
+}

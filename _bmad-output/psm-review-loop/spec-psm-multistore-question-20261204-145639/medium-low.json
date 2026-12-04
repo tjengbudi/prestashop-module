@@ -1,0 +1,192 @@
+[
+ {
+  "round": 1,
+  "location": "Tasks > psm-scaffold #2 pre-fill (adversarial-4, edge-case-4, implementer-3)",
+  "issue": "When the name is unknown before asking, the displayed default can differ from the reused decision a skip keeps; behavior is defined (skip uses the effective value), only the display/notice is polish."
+ },
+ {
+  "round": 1,
+  "location": "Boundaries > Answer parsing (adversarial-6, implementer-12)",
+  "issue": "Explicit 'pakai default'/'default saja' counts as a skip under 'anything else'; reviewers suggest treating it as an answer (design change)."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > develop/plan design rule (adversarial-10)",
+  "issue": "No API-level guidance (updateGlobalValue for tidak, all-shops/group context for ya); [[persistence]] covers it."
+ },
+ {
+  "round": 1,
+  "location": "Acceptance Criteria (adversarial-14, implementer-14)",
+  "issue": "No manual AC for develop/plan answer path, plan line, resume revision, headless assumption, or conflict prompt."
+ },
+ {
+  "round": 1,
+  "location": "Boundaries > Headless argument (adversarial-15, implementer-17)",
+  "issue": "Synonyms (yes/true) for the multistore= argument are malformed by the literal ya|tidak rule; raw malformed value not logged."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > _budi-prefs.md (adversarial-16)",
+  "issue": "Pref line hardcodes default tidak, may go stale after setup re-run."
+ },
+ {
+  "round": 1,
+  "location": "Matrix > scaffold reused name (edge-case-5)",
+  "issue": "Explicit answer equal to the existing decision appends a redundant dated line."
+ },
+ {
+  "round": 1,
+  "location": "Boundaries > Decision line (edge-case-6)",
+  "issue": "Hand-edited artifact with no keputusan marker/heading; load_doc restores missing sections."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > develop/plan conflict (edge-case-8)",
+  "issue": "Unanswered conflict prompt handled by the existing conflict gate; not restated."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > develop/plan design rule (edge-case-10)",
+  "issue": "tidak on already shop-scoped existing data: new unscoped data next to scoped legacy data (scope expansion)."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > resolver (edge-case-13)",
+  "issue": "Non-string, non-bool YAML values (int, list) should be stringified/handled before strip/lower."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > resolver vs Answer parsing (edge-case-14)",
+  "issue": "Resolver vocabulary lacks nggak/gak, so such setup answers warn on every load (still map to tidak)."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > develop/plan resume ya->tidak (implementer-7)",
+  "issue": "Options for applied per-shop items after a change to tidak are left to the generic existing conflict rule."
+ },
+ {
+  "round": 1,
+  "location": "Tasks > develop/plan question wording (implementer-11)",
+  "issue": "No fixed question string for develop/plan; scaffold string could be reused."
+ },
+ {
+  "round": 1,
+  "location": "Acceptance Criteria 2/4 (implementer-13)",
+  "issue": "Manual scaffold ACs run the full validate gate and leave throwaway artifacts; no early-stop or cleanup step."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > psm-scaffold Bangkitkan kerangka (edge-case-1)",
+  "issue": "init failure other than rc=2-with-file is not handled; answer/note has nowhere to go."
+ },
+ {
+  "round": 2,
+  "location": "Boundaries > Reading (edge-case-2)",
+  "issue": "A future-dated existing line keeps winning over a new answer appended today."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > scaffold #2 / develop-plan ask (edge-case-3)",
+  "issue": "Request that already states multistore: whether it counts as the answer is not stated."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > scaffold #2 vs 'Tanya hanya yang belum jelas' (implementer-4)",
+  "issue": "Always-ask rule vs a request that already gives ya/tidak."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > develop/plan gate + review loop (edge-case-4)",
+  "issue": "A gate revision flipping shop scope is not treated as an explicit answer."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > develop/plan conflict (edge-case-5)",
+  "issue": "Retrofit applied only via upgrade/ scripts may still look unscoped from install SQL."
+ },
+ {
+  "round": 2,
+  "location": "Boundaries > Never (edge-case-7)",
+  "issue": "Whether cross-version/optimize/ideate read and honor the decision is unstated (scope expansion)."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > develop/plan Review loop (implementer-2)",
+  "issue": "psm-review-loop is not told the decision is binding or that the Multistore: line must stay verbatim."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > scaffold Tawarkan fungsi + catalog (implementer-6)",
+  "issue": "Per-shop catalog functions (Konten per toko) under tidak: filter not stated explicitly."
+ },
+ {
+  "round": 2,
+  "location": "Matrix row scaffold headless (implementer-7, frozen)",
+  "issue": "Cell omits the reused-decision case; Boundaries already govern it."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > plan line (implementer-9)",
+  "issue": "Non-conforming existing Multistore: variants may be duplicated instead of replaced."
+ },
+ {
+  "round": 2,
+  "location": "Tasks > docs/psm/README.md (implementer-11)",
+  "issue": "Setup question count (4) and scaffold flow line go stale."
+ },
+ {
+  "round": 3,
+  "location": "Boundaries > Reason",
+  "issue": "Filler after the leading word (tidak perlu, ya dong) gets recorded as the reason."
+ },
+ {
+  "round": 3,
+  "location": "Boundaries > Decision line",
+  "issue": "A multi-line reason is not collapsed to one line before appending."
+ },
+ {
+  "round": 3,
+  "location": "Boundaries > Headless",
+  "issue": "Not stated what headless psm-develop/psm-plan do with a multistore= argument."
+ },
+ {
+  "round": 3,
+  "location": "Boundaries > Answer parsing",
+  "issue": "Cancel intents or clarifying questions at the multistore question count as a skip."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > develop/plan deliberately global data",
+  "issue": "No tie-break when a global key/table fits neither category clearly."
+ },
+ {
+  "round": 3,
+  "location": "Verification > --multistore grep",
+  "issue": "A prohibition guard containing the literal would fail the check; not stated that the string must not appear at all."
+ },
+ {
+  "round": 3,
+  "location": "Verification > multistore= token grep",
+  "issue": "No presence check that each SKILL/reference edit landed."
+ },
+ {
+  "round": 3,
+  "location": "Acceptance Criteria 1",
+  "issue": "Not marked manual and no verification command or test exercises it."
+ },
+ {
+  "round": 3,
+  "location": "Tasks > resolve-psm-config.py",
+  "issue": "Claim that merge-config stores the answer as a quoted string is inaccurate (yaml.dump writes ya/tidak unquoted; hand edits can be YAML bools); conclusion still holds."
+ },
+ {
+  "round": 4,
+  "location": "Boundaries > Answer parsing / Asked at most once; Tasks > psm-scaffold #2",
+  "issue": "Nilai multistore yang Budi sebut sendiri (di permintaan awal atau di gerbang persetujuan) tidak didefinisikan sebagai jawaban; scaffold akan tetap bertanya, perubahan di gerbang tanpa konflik fungsi tak punya jalur (implementer-4)."
+ },
+ {
+  "round": 4,
+  "location": "I/O matrix 'scaffold, reused name' + Tasks > psm-scaffold #2",
+  "issue": "Bila nama belum diketahui saat bertanya, pertanyaan menampilkan default global; bila nama ternyata reused dengan keputusan berbeda, skip mempertahankan keputusan lama tanpa pemberitahuan (implementer-5)."
+ }
+]

@@ -1,0 +1,53 @@
+{
+ "run_id": "20261204-145639",
+ "round": 5,
+ "complete": true,
+ "lenses": {
+  "adversarial": {
+   "reported": 1,
+   "valid": true,
+   "count": 1
+  },
+  "edge-case": {
+   "reported": 1,
+   "valid": true,
+   "count": 1
+  },
+  "implementer": {
+   "reported": 1,
+   "valid": true,
+   "count": 1
+  }
+ },
+ "invalid": [],
+ "missing": [],
+ "unexpected": [],
+ "findings": [
+  {
+   "id": "adversarial-1",
+   "lens": "adversarial",
+   "location": "Tasks > psm-scaffold/SKILL.md, \"Bangkitkan kerangka\" (init / append / skip note) and #2 pre-fill ('`<x>` is the reused module's decision when known'); Boundaries > Headless exception",
+   "issue": "The spec fixes only the headless memlog folder to the generator's normalized output (`path` from ps-scaffold.py's JSON, name lowercased). It leaves the decision line, the skip note and the reused-name lookup on the existing `init --module <nama>`, which uses the raw name. ps-module-context.py resolves the artifact as `<memory-dir>/projects/<args.module>.md` with no normalization. ps-scaffold.py runs `args.module_name.strip().lower()` and reports the normalized name in the JSON `module` field. psm-develop and psm-plan later read `projects/<module>.md` using the folder name, which is lowercase.",
+   "implementation_impact": "Example: a headless caller passes `PsBanner multistore=ya`. The generator builds `modules/psbanner/`, but the caller-given decision is appended to `projects/PsBanner.md`. On a case-sensitive filesystem, psm-develop and psm-plan read `projects/psbanner.md` and find no decision. Headless runs then silently assume the global default, and interactive runs ask again, so the recorded decision is lost. The memlog (in `psbanner/`) and the decision artifact also disagree about which module they describe. The interactive pre-fill lookup has the same split, so a reused decision is missed whenever the name is not typed exactly lowercase.",
+   "suggestion": "Say that scaffold uses the normalized name for every projects-file operation: the JSON `module` field (the basename of `path`) for `init`, the appended line and the skip note, and the stripped, lowercased name for the pre-generation reused-name lookup."
+  },
+  {
+   "id": "edge-case-1",
+   "lens": "edge-case",
+   "location": "Tasks > psm-scaffold/SKILL.md ('Bangkitkan kerangka': init/claim/append/skip note; #2 pre-fill from the reused module's decision) + I/O matrix 'scaffold, reused name'",
+   "issue": "The caller passes a module name that is not already lowercase or trimmed, for example `PS_MyBanner` as a headless argument. ps-scaffold.py runs `name = args.module_name.strip().lower()` and generates `<dest>/ps_mybanner`. The spec applies the lowercased name only to `<module-path>` (the memlog). The decision line, the skip note, `init`, and the #2 pre-fill lookup still go through the existing step `ps-module-context.py init --module <nama>` and `projects/<nama>.md` with the raw name.",
+   "implementation_impact": "The decision is written to `projects/PS_MyBanner.md`. psm-develop and psm-plan read `projects/ps_mybanner.md` for the generated folder, find no decision, and ask again, or in headless mode assume the global default. A recorded `multistore=ya` given by a caller is silently ignored, and the module is designed with the wrong scope.",
+   "suggestion": "Name the target explicitly: every projects/<module>.md access in psm-scaffold (the pre-fill lookup, init, claim, the decision line, and the skip note) uses the generated folder's basename, which is the basename of the success JSON `path` field. Before generation, the pre-fill lookup uses `<nama>` trimmed and lowercased."
+  },
+  {
+   "id": "implementer-1",
+   "lens": "implementer",
+   "location": "Tasks > psm-scaffold/SKILL.md, 'Bangkitkan kerangka' + 'Headless per Boundaries, with `<module-path>` = the `path` field of ps-scaffold.py's success JSON (... the name is lowercased)'",
+   "issue": "The spec moves only the headless memlog to the generated folder (`path`). The decision line and the skip note still go to the context artifact through the existing `init --module <nama>` call, which uses the raw argument name. ps-scaffold.py lowercases the name (`args.module_name.strip().lower()`, line 113). psm-develop and psm-plan read `projects/<module>.md`, where `<module>` is the basename of the module folder. Under a headless argument such as `PsBanner multistore=ya`, the line lands in `projects/PsBanner.md` and the module lives in `modules/psbanner`.",
+   "implementation_impact": "Following the text literally, I would write the caller's `multistore=ya` decision where no later workflow looks. The next psm-develop or psm-plan run finds no decision. Interactively it asks again. Headless, it silently uses the global default (e.g. `tidak`) and logs an assumption, which contradicts the decision the caller recorded. The AC 'headless scaffold with multistore=tidak ... the line carries the caller reason' passes on the wrong file.",
+   "suggestion": "State that the `--module` key for `init`, `claim`, the decision line and the skip note is the basename of the generated `path` (the lowercased name), in both interactive and headless scaffold. Do the same for the reused-name pre-fill lookup of `projects/<nama>.md`."
+  }
+ ],
+ "duplicates_removed": [],
+ "clusters": []
+}

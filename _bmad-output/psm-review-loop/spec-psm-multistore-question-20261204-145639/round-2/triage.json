@@ -1,0 +1,70 @@
+{
+ "round": 2,
+ "critical_high": 8,
+ "fixed": 7,
+ "escalated": 1,
+ "dropped": 0,
+ "code_defects": 0,
+ "questions_for_budi": [
+  {
+   "id": "20261204-145639.r2-q1",
+   "finding": "Saat multistore=ya, data yang memang global (kredensial API/lisensi via updateGlobalValue, tabel log/antrian yang tak bergantung toko) memicu konflik data existing, dan aturan desain akan mengunci semuanya per toko (merchant harus isi kredensial di tiap toko).",
+   "options": [
+    "Data global yang disengaja dianggap ber-scope; hanya data yang bermakna per toko yang dikunci per toko",
+    "Ketat: semua data/config dikunci per toko"
+   ],
+   "recommended": "Data global yang disengaja dianggap ber-scope; hanya data yang bermakna per toko yang dikunci per toko",
+   "oscillation": false
+  }
+ ],
+ "medium_low": [
+  {
+   "location": "Tasks > psm-scaffold Bangkitkan kerangka (edge-case-1)",
+   "issue": "init failure other than rc=2-with-file is not handled; answer/note has nowhere to go."
+  },
+  {
+   "location": "Boundaries > Reading (edge-case-2)",
+   "issue": "A future-dated existing line keeps winning over a new answer appended today."
+  },
+  {
+   "location": "Tasks > scaffold #2 / develop-plan ask (edge-case-3)",
+   "issue": "Request that already states multistore: whether it counts as the answer is not stated."
+  },
+  {
+   "location": "Tasks > scaffold #2 vs 'Tanya hanya yang belum jelas' (implementer-4)",
+   "issue": "Always-ask rule vs a request that already gives ya/tidak."
+  },
+  {
+   "location": "Tasks > develop/plan gate + review loop (edge-case-4)",
+   "issue": "A gate revision flipping shop scope is not treated as an explicit answer."
+  },
+  {
+   "location": "Tasks > develop/plan conflict (edge-case-5)",
+   "issue": "Retrofit applied only via upgrade/ scripts may still look unscoped from install SQL."
+  },
+  {
+   "location": "Boundaries > Never (edge-case-7)",
+   "issue": "Whether cross-version/optimize/ideate read and honor the decision is unstated (scope expansion)."
+  },
+  {
+   "location": "Tasks > develop/plan Review loop (implementer-2)",
+   "issue": "psm-review-loop is not told the decision is binding or that the Multistore: line must stay verbatim."
+  },
+  {
+   "location": "Tasks > scaffold Tawarkan fungsi + catalog (implementer-6)",
+   "issue": "Per-shop catalog functions (Konten per toko) under tidak: filter not stated explicitly."
+  },
+  {
+   "location": "Matrix row scaffold headless (implementer-7, frozen)",
+   "issue": "Cell omits the reused-decision case; Boundaries already govern it."
+  },
+  {
+   "location": "Tasks > plan line (implementer-9)",
+   "issue": "Non-conforming existing Multistore: variants may be duplicated instead of replaced."
+  },
+  {
+   "location": "Tasks > docs/psm/README.md (implementer-11)",
+   "issue": "Setup question count (4) and scaffold flow line go stale."
+  }
+ ]
+}

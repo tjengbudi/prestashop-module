@@ -65,6 +65,10 @@ PSM_DEFAULTS = {
     # yang AKAN dipakai ulang, run tetap penuh). Nyalakan per kelas setelah shadow_summary
     # agregat menunjukkan ready_to_enable. Tak pernah berlaku di mode rilis.
     "psm_incremental_classes": "",
+    # Default dukungan multistore untuk module yang belum punya keputusan `multistore=` di
+    # psm:keputusan (keputusan module selalu menang). Dinormalisasi ke ya|tidak oleh
+    # normalize_multistore — merge-config menyimpan jawaban setup apa adanya.
+    "psm_multistore_default": "tidak",
     "psm_modules_dir": "{project-root}/modules",
     "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",
 }
@@ -101,6 +105,30 @@ def load_yaml_file(path: Path, required: bool = False, graceful: bool = False) -
     return content if isinstance(content, dict) else {}
 
 
+_MULTISTORE_YA = {"ya", "iya", "yes", "y", "true"}
+_MULTISTORE_TIDAK = {"tidak", "nggak", "gak", "no", "n", "false"}
+
+
+def normalize_multistore(value, warn: bool = True) -> str:
+    """Normalisasi psm_multistore_default ke `ya`/`tidak` (resolver = satu-satunya penjaga).
+
+    bool YAML -> ya/tidak; string di-trim, di-lowercase, tanda baca ujung dibuang, lalu
+    dipetakan (kosakata selaras aturan jawaban psm-develop); selain itu `tidak` + satu baris
+    peringatan stderr bila `warn` (exit tetap 0 — default aman, bukan kegagalan).
+    """
+    if isinstance(value, bool):
+        return "ya" if value else "tidak"
+    text = str(value).strip().lower().rstrip(".,!?;:")
+    if text in _MULTISTORE_YA:
+        return "ya"
+    if text in _MULTISTORE_TIDAK:
+        return "tidak"
+    if warn:
+        print(f"Warning: psm_multistore_default tak dikenal: {value!r} -> 'tidak' "
+              "(pakai ya/tidak)", file=sys.stderr)
+    return "tidak"
+
+
 def expand_project_root(resolved: dict, project_root: Path) -> dict:
     """Ekspansi `{project-root}` SEBELUM nilai meninggalkan resolver.
 
@@ -118,7 +146,7 @@ def expand_project_root(resolved: dict, project_root: Path) -> dict:
             for k, v in resolved.items()}
 
 
-def resolve(project_root: Path, graceful: bool = False) -> dict:
+def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = True) -> dict:
     """Baca config.yaml (+ overlay user), terapkan default, kembalikan objek resolved.
 
     Bila graceful dan config.yaml hilang: emit default kanonik penuh dengan
@@ -138,6 +166,8 @@ def resolve(project_root: Path, graceful: bool = False) -> dict:
     for key in _PSM_KEYS:
         value = psm_section.get(key)
         resolved[key] = value if value is not None else PSM_DEFAULTS[key]
+    resolved["psm_multistore_default"] = normalize_multistore(
+        resolved["psm_multistore_default"], warn=warn_ms_default)
     # core keys: user overlay wins -> base root -> default
     for key in _CORE_KEYS:
         if key in user and user[key] is not None:
@@ -176,7 +206,9 @@ def main():
     )
     args = parser.parse_args()
 
-    resolved = resolve(Path(args.project_root).resolve(), graceful=args.graceful)
+    # Peringatan nilai multistore hanya bila nilai itu memang diminta (bukan --key lain).
+    resolved = resolve(Path(args.project_root).resolve(), graceful=args.graceful,
+                       warn_ms_default=args.key in (None, "psm_multistore_default"))
 
     if args.key:
         if args.key not in resolved:

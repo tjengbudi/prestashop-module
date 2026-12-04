@@ -1,0 +1,8 @@
+[
+  {
+    "location": "Tasks > psm-scaffold/SKILL.md, 'Bangkitkan kerangka' + 'Headless per Boundaries, with `<module-path>` = the `path` field of ps-scaffold.py's success JSON (... the name is lowercased)'",
+    "issue": "The spec moves only the headless memlog to the generated folder (`path`). The decision line and the skip note still go to the context artifact through the existing `init --module <nama>` call, which uses the raw argument name. ps-scaffold.py lowercases the name (`args.module_name.strip().lower()`, line 113). psm-develop and psm-plan read `projects/<module>.md`, where `<module>` is the basename of the module folder. Under a headless argument such as `PsBanner multistore=ya`, the line lands in `projects/PsBanner.md` and the module lives in `modules/psbanner`.",
+    "implementation_impact": "Following the text literally, I would write the caller's `multistore=ya` decision where no later workflow looks. The next psm-develop or psm-plan run finds no decision. Interactively it asks again. Headless, it silently uses the global default (e.g. `tidak`) and logs an assumption, which contradicts the decision the caller recorded. The AC 'headless scaffold with multistore=tidak ... the line carries the caller reason' passes on the wrong file.",
+    "suggestion": "State that the `--module` key for `init`, `claim`, the decision line and the skip note is the basename of the generated `path` (the lowercased name), in both interactive and headless scaffold. Do the same for the reused-name pre-fill lookup of `projects/<nama>.md`."
+  }
+]

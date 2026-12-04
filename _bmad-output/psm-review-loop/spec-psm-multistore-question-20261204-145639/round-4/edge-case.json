@@ -1,0 +1,8 @@
+[
+  {
+    "location": "spec-psm-multistore-question.md:75 (Tasks > psm-develop/psm-plan, resume: 'a change is a substantive revision (existing rule) that rewrites the line'; also the pre-feature 'Else substantive' branch)",
+    "issue": "On resume the effective value differs from the plan's Multistore: value, or a pre-feature plan has no line but has data/config-storing direncanakan items. The spec only says to rewrite the line. It never says that direncanakan items designed under the old (or no) value are redesigned by the design rule. Those items are not existing data, so the existing-data conflict does not fire. They do not 'need the other value', so the scope-changing conflict does not fire either. The diterapkan branch is covered; the direncanakan branch is not.",
+    "implementation_impact": "An implementer who follows the text literally writes SKILL.md steps that change only the Multistore: line. Example: psm-plan wrote unscoped tables under 'tidak (source: default, skipped)', then psm-develop resumes with an answered 'ya'. The plan header says ya, but psm-develop applies the unscoped items. A pre-feature plan's items that follow the old unconditional id_shop advice also keep a shop dimension under tidak. The review loop gets no binding instruction to catch either case.",
+    "suggestion": "Add to the resume rule: on a value change, or when a missing line is added over data/config-storing items, redesign every direncanakan item by the design rule for the new effective value in both plan artifacts, in the same substantive revision as the line rewrite."
+  }
+]

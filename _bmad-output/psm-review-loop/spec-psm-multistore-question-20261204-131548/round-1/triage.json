@@ -1,0 +1,68 @@
+{
+ "round": 1,
+ "critical_high": 23,
+ "fixed": 19,
+ "escalated": 4,
+ "dropped": 0,
+ "code_defects": 0,
+ "questions_for_budi": [
+  {
+   "id": "20261204-131548.r1-q1",
+   "finding": "Lapis 3 untuk module yang belum punya keputusan multistore jatuh ke default global `tidak`. Module lama (mis. bankwire, warning signing key shop-scoped) diam-diam kehilangan temuan multistore, bertentangan dengan Design Notes spec sendiri.",
+   "options": [
+    "Pakai default global, terima regresi",
+    "Tetap tinjau shop scoping, maks `warning` + pesan 'catat keputusan multistore'",
+    "Perilaku lama tak berubah (tinjau bebas)"
+   ],
+   "recommended": "Tetap tinjau shop scoping, maks `warning` + pesan 'catat keputusan multistore'",
+   "oscillation": false
+  },
+  {
+   "id": "20261204-131548.r1-q2",
+   "finding": "Reuse Lapis 3 memakai `source_fingerprint` (hanya folder module), jadi perubahan keputusan multistore tak membatalkan hasil adversarial lama.",
+   "options": [
+    "Catat sebagai batasan yang diketahui",
+    "Cap `reviewed.multistore` di file adversarial; orkestrator spawn ulang Lapis 3 bila beda (prosa saja)",
+    "Masukkan keputusan ke fingerprint ps-plan-layers.py (ubah skrip, Ask First)"
+   ],
+   "recommended": "Cap `reviewed.multistore` di file adversarial; orkestrator spawn ulang Lapis 3 bila beda (prosa saja)",
+   "oscillation": false
+  },
+  {
+   "id": "20261204-131548.r1-q3",
+   "finding": "psm-scaffold headless 'ambil dari argumen': nama argumen tak didefinisikan, dan bertabrakan dengan aturan 'headless tak pernah menulis psm:keputusan' bila pemanggil memberi nilai eksplisit.",
+   "options": [
+    "Hapus argumen: headless selalu default + memlog",
+    "Argumen skill `multistore=ya|tidak` (bukan flag skrip), ditulis ke psm:keputusan atas nama pemanggil",
+    "Argumen dipakai, tapi hanya dicatat ke memlog"
+   ],
+   "recommended": "Argumen skill `multistore=ya|tidak` (bukan flag skrip), ditulis ke psm:keputusan atas nama pemanggil",
+   "oscillation": false
+  },
+  {
+   "id": "20261204-131548.r1-q4",
+   "finding": "Severity temuan 'tanpa shop scoping' di bawah `multistore=ya` tak didefinisikan; lensa tak punya aturan severity per topik, padahal ini menentukan `ready`.",
+   "options": [
+    "`error` untuk data/config yang ditulis, `warning` untuk jalur baca/tampil",
+    "Selalu `error`",
+    "Serahkan ke penilaian peninjau"
+   ],
+   "recommended": "`error` untuk data/config yang ditulis, `warning` untuk jalur baca/tampil",
+   "oscillation": false
+  }
+ ],
+ "medium_low": [
+  {
+   "location": "Boundaries > Never (backfill projects/*.md) vs Tasks (_budi-prefs.md)",
+   "issue": "_budi-prefs.md matches the projects/*.md glob; clarify it is not a module file and the line goes under '## Additions' (implementer-20)."
+  },
+  {
+   "location": "Verification > test-merge-config.py",
+   "issue": "Synthetic MODYAML gives no assurance; test_defaults_sync_module_yaml is the real drift guard, so resolver and module.yaml must change in the same step (implementer-21)."
+  },
+  {
+   "location": "Boundaries > Never (psm-optimize)",
+   "issue": "psm-optimize could read (not ask) the decision to avoid shop-agnostic caches in ya modules; scope expansion (adversarial-16, part 1)."
+  }
+ ]
+}

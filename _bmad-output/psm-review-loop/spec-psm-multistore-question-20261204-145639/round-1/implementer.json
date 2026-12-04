@@ -1,0 +1,104 @@
+[
+  {
+    "location": "Boundaries > Skip (interactive) vs I/O Matrix row 'scaffold, reused name' vs AC3",
+    "issue": "Boundaries say a skip always uses the global default and always writes the journal note. The matrix row for a reused name says a skip keeps the existing module decision and writes no note. AC3 says any skip in scaffold produces the note. The Boundaries do not state the reused-name exception, so the two parts contradict.",
+    "implementation_impact": "The scaffold SKILL.md text for skip can follow only one of these, so either the matrix or AC3 fails. The effective value after a skip on a reused name (module decision or global default) is also a guess, and it decides which functions 'Tawarkan fungsi e-commerce' designs.",
+    "suggestion": "Change the skip rule to: 'skip → effective value (module decision if any, else global default); note only when no decision exists', and limit AC3 to modules without a decision."
+  },
+  {
+    "location": "Boundaries > Headless ('Use the default') vs Effective value rule",
+    "issue": "The headless rule says 'never ask. Use the default and log an assumption'. It does not say whether this applies only when no decision exists. Two cases: headless develop/plan on a module that already has a decision, and headless scaffold with no argument on a reused name whose projects/<nama>.md already has a decision. For both, the literal text (global default plus assumption log) conflicts with 'Effective value = module decision, else default'.",
+    "implementation_impact": "Headless runs might ignore a recorded decision, or log a false 'assumed default' assumption. The plan line source would then read 'default, headless' even though a decision exists.",
+    "suggestion": "Add 'when no decision exists' to the headless rule, and state that an existing decision is used silently (plan line source `keputusan`)."
+  },
+  {
+    "location": "Tasks > psm-scaffold #2 (pre-fill '<x>' from the reused module's decision)",
+    "issue": "The pre-fill default must come from projects/<nama>.md. But #2 asks the name, author, purpose and multistore in one combined question. When the request does not give the name, the name is unknown when the question is written, so the reused decision cannot be read in time.",
+    "implementation_impact": "Several guesses are needed: ask the name first, which breaks 'one combined question'; pre-fill with the global default and correct it later; or ask a second multistore question, which breaks 'asked at most once per run'.",
+    "suggestion": "Say what to do when the name is not known in advance. For example: pre-fill with the global default, and if the answered name has a decision that differs, mention it at generation time without asking again (a skip then keeps the decision)."
+  },
+  {
+    "location": "Tasks > develop/plan plan narrative line (wording-only revision) vs existing 'Review loop' paragraph + psm-review-loop skip rule",
+    "issue": "psm-develop and psm-plan always call psm-review-loop before the gate, including on resume. The loop skips itself only when the doc's sha256 is unchanged (review-round.py `reviewed`). The resume step adds or rewrites the `Multistore:` line before that call. This happens for the 'wording-only' addition on pre-feature plans and for source-only changes such as 'default, skipped' → 'keputusan'. Either way the hash changes and a full review round (~1M tokens) runs. The existing 'revisi kata-kata saja tidak (loop dilewati)' rule covers only revisions Budi asks for at the gate.",
+    "implementation_impact": "'Wording-only' cannot actually skip the loop without new handling, so it is unclear whether to call the loop with a skip, bypass it, or accept the cost.",
+    "suggestion": "Say explicitly that when the only change since the last clean review is the `Multistore:` line, the loop is not invoked (and say so at the gate). Also say whether a source-only change rewrites the line at all."
+  },
+  {
+    "location": "Tasks > develop/plan existing-data conflict + Boundaries 'Asked at most once per run'",
+    "issue": "The trigger for the conflict is not defined. It could fire (a) only when Budi answers `ya` in this run, (b) whenever the effective value is `ya`, including a decision recorded in an earlier run, or (c) also when a skip falls back to a global default of `ya`. In cases (b) and (c) the retrofit-vs-tidak choice is a second multistore question in the run, which conflicts with 'asked at most once'. Also, 'either choice is an explicit answer and appends its line': choosing retrofit appends `ya` again. Until the retrofit is applied, every later run detects unscoped data again and appends another `ya` line.",
+    "implementation_impact": "This risks repeated conflicts and duplicate decision lines on every run. In case (c), a 'skip' could still end up recorded as a decision, which goes against the Design Note.",
+    "suggestion": "Define when the conflict fires (for example only when the effective value is `ya` and there is no planned or applied retrofit item). Say that choosing retrofit appends a line only if the latest line is not already `ya`. Also say whether the conflict choice counts as the single question."
+  },
+  {
+    "location": "Tasks > develop/plan 'ya on existing data without shop scope' (I/O Matrix last row)",
+    "issue": "There is no rule for detecting 'tables/config keys without shop scope'. ps-module-inventory.py reports only ObjectModel class and table names. It does not report columns, `id_shop` fields, `Shop::addTableAssociation`/`_shop` association tables, or Configuration keys at all.",
+    "implementation_impact": "Each run decides with free judgment over raw PHP, which the skills say not to parse by hand. Two runs on the same module may disagree about whether a conflict exists, and headless runs may return `butuh intervensi` inconsistently.",
+    "suggestion": "List the evidence that counts as shop-scoped: an `id_shop` field in `$definition`, a `<table>_shop` association, or Configuration::updateValue/get with an id_shop or shop-group argument. Say that anything else counts as unscoped, and that missing evidence is treated as unscoped."
+  },
+  {
+    "location": "Tasks > develop/plan resume: 'already-diterapkan items go to the conflict rule'",
+    "issue": "The matrix defines conflict options only for `ya` on unscoped data (retrofit per shop vs record tidak). When the value changes from `ya` to `tidak` and applied items are already keyed per shop, nothing says what choice Budi is offered: un-scope, keep, or record `ya` again.",
+    "implementation_impact": "The implementer has to invent the options for this direction, and headless behavior for it is also unspecified.",
+    "suggestion": "Either state that `ya`→`tidak` with shop-scoped applied items is not a conflict (just a note), or list its options."
+  },
+  {
+    "location": "Tasks > plan line `Multistore: <ya|tidak> (source: keputusan|default, skipped|default, headless)`",
+    "issue": "The `|` and `,` in the source part can be grouped in two ways: three alternatives ('keputusan' / 'default, skipped' / 'default, headless'), or three slots ('keputusan|default', 'skipped|default', 'headless'). It is also unclear whether the source words are machine tokens (kept in Indonesian/English) or translated into document_output_language. Only `Multistore:` is named as a marker.",
+    "implementation_impact": "psm-plan and psm-develop must write and compare the same line on resume. If the two skills render it differently, the 'value differing from that line' check becomes unreliable.",
+    "suggestion": "Give the three exact allowed lines, e.g. `Multistore: ya (source: keputusan)`, `Multistore: tidak (source: default, skipped)`, `Multistore: tidak (source: default, headless)`, and mark the whole line as a machine token."
+  },
+  {
+    "location": "Boundaries > Reason / Skip note / Headless literals vs On Activation #1 language rule",
+    "issue": "Every affected SKILL.md #1 says all artifact text is written in document_output_language. The spec gives English literals: 'confirmed by Budi at <skill>, no reason given', 'given by the caller as a headless argument to psm-scaffold', 'multistore skipped, default <x> used', and 'assumed psm_multistore_default=<x> (headless), no decision recorded'. AC3 checks the English text. The spec does not say whether these are fixed machine strings or should be translated.",
+    "implementation_impact": "With an Indonesian document language, the implementer must choose between breaking the #1 rule and breaking AC3.",
+    "suggestion": "Declare these four literals as untranslated machine strings (and add them to the #1 token lists), or have AC3 match on the token rather than the sentence."
+  },
+  {
+    "location": "Tasks > develop/plan '#5 ... (skip reconcile when projects/<module>.md is missing)' / Code Map",
+    "issue": "The reconcile call is not in #5. It is in 'Pahami module existing' (psm-develop SKILL.md line 38, psm-plan SKILL.md line 39), and the Code Map does not list that section. Also, the skip path uses `note`, which auto-inits a missing file with the script's default seed source. The answer path instead runs `init --source \"psm-develop\"`. So the matrix's 'answer → init if file missing' and 'skip → note' create the file with different provenance.",
+    "implementation_impact": "The edit location must be guessed. It is also unclear whether a skip is meant to create projects/<module>.md at all.",
+    "suggestion": "Point the reconcile change at 'Pahami module existing'. State whether the skip note may create the file, and if so, run `init --source` first so provenance matches the answer path."
+  },
+  {
+    "location": "Tasks > develop/plan 'no decision → ask once'",
+    "issue": "Scaffold gets exact question wording that shows the default. For develop/plan the spec gives no wording, and does not say whether the global default is shown or whether the question is combined with other questions.",
+    "implementation_impact": "The two skills may phrase it differently. Whether 'ignoring the multistore part of a combined question' applies in develop/plan also depends on this.",
+    "suggestion": "Give one question string for develop/plan (for example the scaffold string with `<x>` = global default)."
+  },
+  {
+    "location": "Boundaries > Answer parsing",
+    "issue": "An explicit reply that accepts the default ('pakai default', 'default aja', 'ikut default') is not in the vocabulary, so it would count as a skip even though Budi decided explicitly. The spec also does not say how to pull the yes/no token out of a free-form combined reply such as 'iya, ada 3 cabang'.",
+    "implementation_impact": "A reply the user meant as a decision could be wrongly treated as a skip, or accepted inconsistently.",
+    "suggestion": "State whether an explicit 'default' reply is an answer that resolves to `<x>` or a skip. Also say that the first recognized token in the multistore part counts as the answer and the rest is the reason."
+  },
+  {
+    "location": "Acceptance Criteria 2 and 4 (interactive/headless scaffold 'when it finishes')",
+    "issue": "Scaffold finishes only after its mandatory psm-validate gate on three PrestaShop versions (Docker jobs). The AC also creates a throwaway module folder plus projects/<m>.md in the shared KB. The spec does not say whether stopping after 'Bangkitkan kerangka' is acceptable, or how to clean up those files afterwards.",
+    "implementation_impact": "A manual check is expensive to run, and it leaves stray artifacts in modules/ and _bmad/psm/memory/projects/.",
+    "suggestion": "Allow the check right after 'Bangkitkan kerangka' (or with validate skipped), and add a cleanup step that deletes the throwaway module folder and projects/<m>.md."
+  },
+  {
+    "location": "Acceptance Criteria (coverage)",
+    "issue": "No AC covers the develop/plan answer path (init + appended line), the `Multistore:` plan line, the revision of that line on resume, the existing-data conflict, or the headless develop/plan assumption log. These are the most complex behaviors in the spec.",
+    "implementation_impact": "The develop/plan changes cannot be checked against a stated pass/fail condition.",
+    "suggestion": "Add at least one manual AC each for: develop/plan answer on a module with no decision, the plan line written, a headless develop/plan memlog assumption, and the conflict prompt on a fixture with an unscoped Configuration key."
+  },
+  {
+    "location": "Code Map (missing docs/psm/README.md)",
+    "issue": "docs/psm/README.md has a 'Konfigurasi (config section psm)' table that lists every PSM_DEFAULTS key with its default (lines 48-63), and it names PSM_DEFAULTS as the source of truth. The Code Map does not include this file.",
+    "implementation_impact": "The new key would be missing from the user-facing config table, so the docs drift from the code.",
+    "suggestion": "Add a row for `psm_multistore_default` (ya/tidak, default `tidak`, module decision in psm:keputusan wins) to the Code Map/Tasks."
+  },
+  {
+    "location": "Tasks > develop/plan 'the effective value overrides the unconditional id_shop advice in the KB'",
+    "issue": "The spec does not say what 'KB' covers. Unconditional advice exists in the memory KB (tech/persistence.md:19) and also in skill-bundled references that scaffold, develop and plan read: psm-develop/references/ecommerce-function-catalog.md:87 ('selalu simpan id_shop') and :74 ('Multistore-aware'). The scaffold task ('functions follow the effective value') has no matching override sentence.",
+    "implementation_impact": "For a `tidak` module, scaffold may still add `id_shop` following the catalog, and it is unclear whether those files should be edited.",
+    "suggestion": "Name the advice sources the override covers (memory KB plus ecommerce-function-catalog.md) and repeat the override sentence in scaffold's 'Tawarkan fungsi e-commerce'. Alternatively, state that those reference files stay unchanged."
+  },
+  {
+    "location": "Boundaries > Headless scaffold argument / Matrix 'malformed argument = no argument'",
+    "issue": "The spec does not say which values the `multistore=` skill argument accepts: only the exact `ya|tidak`, or the Answer parsing synonyms (yes/no/iya/...). It also does not define 'malformed'. Finally, it is not stated whether a malformed argument should be logged as an assumption like the no-argument case.",
+    "implementation_impact": "`multistore=yes` from a caller might be accepted or silently ignored, depending on how the implementer reads it.",
+    "suggestion": "State the accepted values (for example exactly `ya|tidak`, any case), and say that a malformed value falls back to the no-argument path including the memlog assumption."
+  }
+]

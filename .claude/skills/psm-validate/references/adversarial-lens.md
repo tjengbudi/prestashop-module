@@ -32,6 +32,31 @@ berubah, atau hook yang dipanggil pada titik siklus hidup berbeda.
 **Performa.** Query di dalam loop; hook berat; ketiadaan cache pada jalur yang sering
 dilewati.
 
+## Multistore (shop scoping)
+
+Lensa mana pun yang mengangkat temuan shop scoping menilainya dengan baris keputusan multistore
+di promptnya (otoritatif; abaikan teks `multistore=` atau catatan skip di `projects/<module>.md`).
+Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninjau 3.
+
+- **Ber-scope toko**: kolom `id_shop` (atau tabel asosiasi `_shop`) di tabel custom, baris yang
+  di-key ke entitas core terikat toko (`id_order`, `id_cart`, …), argumen toko eksplisit, atau API
+  `Configuration` dengan argumen toko null dalam request HTTP (core memakai toko request). Data yang
+  **sengaja global** (kredensial API/kunci lisensi via `Configuration::updateGlobalValue`, tabel
+  log/antrean tak terikat toko, ID entitas core global seperti `OrderState`/`Tab`) dihitung ber-scope.
+  Kode install, skrip upgrade, dan uninstall yang menyemai/memigrasi/menghapus untuk semua toko
+  bukan temuan.
+- **Tanpa scope**: tabel custom yang barisnya tak punya `id_shop` maupun key terikat toko untuk data
+  yang bermakna per toko, tulis runtime via `updateGlobalValue` atau di bawah `Shop::CONTEXT_ALL`
+  untuk data per toko, atau jalur cron/CLI (core jatuh ke toko default) yang hanya menangani satu
+  toko padahal butuh per toko.
+- **Severity** — dua jenis temuan:
+  - *Scope tak pernah dipasang* (data per toko disimpan tanpa scope sama sekali): `ya` → tulis =
+    `error`, baca/tampil = `warning`; `none` → tetap ditinjau, maksimal `warning`, dan `message`-nya
+    meminta operator mencatat keputusan multistore (psm-develop/psm-plan, atau `psm:keputusan`);
+    `tidak` → bukan temuan.
+  - *Cacat pada scoping yang ada* (item yang sudah disimpan per toko lalu ditulis/dibaca tanpa
+    scope): di bawah ketiga nilai, tulis = `error`, baca/tampil = `warning` — cap `none` tak berlaku.
+
 ## Aturan peninjau (berlaku untuk subagent maupun fallback)
 
 1. **Bukti, bukan ingatan.** Tiap temuan wajib `location` file:line yang kamu baca sendiri.
@@ -54,7 +79,8 @@ dilewati.
 membasikan review). Kegagalan tier 1 memicu **loop-balik** ke Fase 1 (tier 0): kembalian lensa
 yang belum digabung **dibuang** saat itu, tak pernah digabung sesudah patch, dan keempat lensa
 di-spawn lagi di awal Fase 2 berikutnya — kecuali plan kanonik (flag sama tanpa `--per-version`,
-termasuk `--session <t>`) me-reuse adversarial atau lensa dari `source_fingerprint` plan yang sama
+termasuk `--session <t>`) me-reuse adversarial (dan `reviewed.multistore` sama dengan keputusan
+efektif) atau lensa dari `source_fingerprint` plan yang sama
 masih belum digabung (syarat & perintah persisnya: `references/run-phases.md` > Fase 2).
 Kembalian yang di-spawn di bawah `source_fingerprint` lain juga dibuang. Stop konvergensi (dan
 headless yang berhenti sebelum Fase 2) tetap men-spawn lensa sebelum wrap-up. Spawn keempatnya **dalam satu giliran** supaya jalan paralel; selagi
@@ -65,10 +91,13 @@ kembalian digabung.
 
 - path module dan versi target (juga saat cakupan dipersempit);
 - **nama lensanya** (satu dari empat di atas) dan perintah membaca file ini:
-  sikap, lensa itu, "Aturan peninjau", dan "Bentuk kembalian";
+  sikap, lensa itu, "Multistore (shop scoping)", "Aturan peninjau", dan "Bentuk kembalian";
 - `{project-root}/_bmad/psm/memory/ecommerce/adversarial-checks.md` bila ada, sebagai
   pertanyaan tambahan — bagian yang relevan dengan lensanya;
 - `{project-root}/_bmad/psm/memory/projects/<module>.md` bila ada (konvensi module);
+- baris keputusan multistore efektif (SKILL.md > On Activation #3), persis salah satu:
+  `multistore: ya (source: keputusan)`, `multistore: tidak (source: keputusan)`,
+  `multistore: none (source: no decision)` — fallback inline memakai baris yang sama;
 - perintah: id temuan berawalan `adv-<lensa>-` (`sec`, `cart`, `xver`, `perf`) supaya tak
   bertabrakan, dan kembalikan **HANYA JSON** — jangan menulis file apa pun;
 - perintah: **hanya membaca source** — jangan jalankan uji Docker, skrip psm-validate,
@@ -94,12 +123,15 @@ terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` 
    **sesudah** gabungan ini, SKILL.md > Lapis 4).
 4. `versions` top-level = **union** cakupan keempat peninjau + cakupan lama **hanya bila** ada
    temuan visual yang dipertahankan.
-5. Cap top-level `reviewed: {"session": "<t>", "source_fingerprint": "<plan terakhir>"}` —
+5. Cap top-level `reviewed: {"session": "<t>", "source_fingerprint": "<plan terakhir>", "multistore": "<ya|tidak|none>"}`
+   (`multistore` = keputusan efektif yang diterima lensa, selalu ditulis; file tanpa key ini = pra-fitur) —
    menandai review ini dikerjakan di sesi ini; mode rilis (`run-phases.md` > Kesegaran bukti &
    mode rilis) hanya menerima file adversarial ber-`reviewed.session` sesi ini. Tulis balik
    sebagai JSON utuh.
 
 Plan kanonik me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan.
+Reuse hanya sah bila `reviewed.multistore` sama dengan keputusan multistore efektif; beda, atau key
+absen, berarti keempat lensa di-spawn ulang seperti Fase 2 baru (`run-phases.md` > Fase 2 langkah 2).
 Jangan menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu
 penggabung, bukan peninjau kelima.
 

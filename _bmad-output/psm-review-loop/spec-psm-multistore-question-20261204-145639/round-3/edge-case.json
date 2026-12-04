@@ -1,0 +1,50 @@
+[
+  {
+    "location": "spec-psm-multistore-question.md:24,75 (develop/plan design rule; scaffold 'Tawarkan fungsi' + headless explicit functions)",
+    "issue": "A decision already exists, and Budi's request or a headless caller's explicit function contradicts it. Examples: 'harga per toko' under multistore=tidak, or a single-shop simplification under ya. The ask only fires when no decision exists, and the existing-data conflict only fires on ya with unscoped legacy data.",
+    "implementation_impact": "There is no path for this case. The implementer either drops the per-shop part of the request silently or designs against the recorded decision, and the two skills can resolve it differently.",
+    "suggestion": "Treat a request that contradicts the effective value as a scope conflict. Give a short choice: keep the decision and adjust the request, or append a new dated line. Headless: return butuh intervensi."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:25 (Answer parsing)",
+    "issue": "Budi answers with shorthand or attached punctuation, for example `y`, `n`, `ya,`, `tidak.` or `Ya!`. The resolver accepts y/n/true/false, but the interactive word list does not, and the spec does not say how the 'leading word' is tokenized.",
+    "implementation_impact": "An explicit `y` or `ya,` can become a skip. The global default is used, no decision is recorded, and the question comes back every run. Setup and the per-module question then accept different vocabularies.",
+    "suggestion": "Tokenize the leading word with trailing punctuation stripped. Align the interactive list with the resolver: add y/true → ya and n/false → tidak, or state that the single letters are skips."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:25-26 (rest of the answer = reason)",
+    "issue": "The text after the leading word is filler, not a justification, for example `tidak perlu`, `nggak usah`, `ya dong`, `yes please`.",
+    "implementation_impact": "The filler is recorded as the reason, for example `multistore=tidak: needed`. That turns the line's only valuable part into noise that later workflows read as a rationale.",
+    "suggestion": "Count the remainder as the reason only when it states a justification. Otherwise use `confirmed by Budi at <skill>, no reason given`."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:22-23,26 (decision line form)",
+    "issue": "Budi's reason spans several lines or sentences with line breaks.",
+    "implementation_impact": "A hand-appended multi-line reason breaks the 'exactly that form' line: the line is not counted, or trailing lines follow it so it is no longer the last line.",
+    "suggestion": "Collapse the reason to a single line (whitespace joined, as `note` does) before appending."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:75 (existing-data conflict, unscoped table rule)",
+    "issue": "Module child tables carry no id_shop of their own but hang off a scoped parent: an own `_lang` table, or a link table keyed by the module's own `id_<x>` whose parent has a `_shop` association. Also, tables or config scoped only by `id_shop_group`.",
+    "implementation_impact": "The literal rule (a table without id_shop, a _shop association, or a shop-bound key 'like id_order') flags these as unscoped. That causes spurious conflicts, and headless runs return butuh intervensi for already-correct modules.",
+    "suggestion": "State that a foreign key to a scoped table of the module itself counts as shop-bound. State whether group-scoped tables and config count as scoped."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:75 (ask on every resume 'before any approval or apply')",
+    "issue": "A psm-develop resume whose items are all `diterapkan` and that only reruns Verifikasi has no approval or apply step ahead, for example after a crash or an interrupted validate.",
+    "implementation_impact": "It is unclear whether the ask, the plan-line comparison and the conflict rule run on a verify-only resume. One implementation asks and possibly reopens applied items; another skips it.",
+    "suggestion": "State explicitly whether a verify-only resume asks and compares the Multistore: line, or defers both until the next design or approval pass."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:28 (headless argument scoped to psm-scaffold only)",
+    "issue": "A caller passes the skill argument `multistore=ya|tidak` to headless psm-develop or psm-plan.",
+    "implementation_impact": "The spec does not say whether it is ignored, logged or honored. One implementation writes psm:keputusan, which violates 'never write psm:keputusan' in headless mode. Another ignores it silently and logs an assumption that contradicts the caller.",
+    "suggestion": "Say that develop/plan ignore the argument and record that in the memlog with the global-default assumption, or that it is applied as the effective value for the run without writing a decision."
+  },
+  {
+    "location": "spec-psm-multistore-question.md:25,27 ('Anything else is a skip')",
+    "issue": "At the multistore question, Budi answers with a cancel or stop intent (`batal`, `stop`, `nanti dulu`) or a counter-question ('apa itu multistore?').",
+    "implementation_impact": "Read literally, the answer counts as a skip. The run continues with the default and writes a 'multistore skipped' journal note instead of stopping or answering the question.",
+    "suggestion": "Exclude cancel intents (the run stops, nothing is written) and clarifying questions (answer them, then take the reply as the single ask) from the skip rule."
+  }
+]

@@ -1,0 +1,14 @@
+[
+  {
+    "location": "Tasks > psm-develop/psm-plan: 'a source-only change, or a missing line (pre-feature plan) ... is a wording-only revision (the Review loop call is skipped for that edit alone ...)'",
+    "issue": "psm-review-loop's skip check (`review-round.py reviewed`) is a sha256 of the whole plan .md compared with the last `selesai` result line. Adding or rewriting the `Multistore:` line changes that hash. psm-develop must call the review loop unconditionally on every resume, including a resume of a psm-plan plan, and relies on this skip. So if the call is skipped only in the run that edits the line, the next psm-develop or psm-plan resume sees a hash mismatch and runs a full review round (about 1M tokens) on a plan whose only change is that one line. The same happens whenever only the source changes, e.g. `default, skipped` to `keputusan`.",
+    "implementation_impact": "An implementer who writes the rule literally gives a one-run exemption, and the review loop it skips is deferred, not avoided. Pre-feature plans and source-only changes then trigger a full paid review round on the following resume. That contradicts the spec's intent that these edits count as wording-only.",
+    "suggestion": "State how the exemption survives the next call. Either: when the last result for the doc was clean and the only edit is the `Multistore:` line, append a fresh `review-loop result: selesai (clean) for <doc> sha256=<new>` line (carried over, noted as such) to `<module-path>/.memlog.md`; or have the loop hash the doc with the `Multistore:` preamble line excluded (a review-round.py change, which needs an explicit Ask First entry)."
+  },
+  {
+    "location": "Tasks > psm-develop/psm-plan existing-data conflict: 'a table without `id_shop`, `_shop` association or shop-bound key like `id_order`'",
+    "issue": "The list of shop-bound keys is open-ended ('like `id_order`'), so the commonest legacy keys are undecided. A table keyed only by `id_product` or `id_category` (shared across shops via `product_shop`/`category_shop`), by `id_customer` (shop-bound, but shareable within a shop group) or by `id_cart` could be judged either way. This classification alone decides whether the conflict gate fires, and headless whether the run ends `butuh intervensi`.",
+    "implementation_impact": "The SKILL.md text copied from the spec lets different runs on the same module classify the same table differently. The gate (and headless `butuh intervensi`) would fire on some runs and not others, and on the commonest case, per-product module tables, the result is arbitrary.",
+    "suggestion": "Replace 'like `id_order`' with a closed rule. Name the shop-bound keys (e.g. `id_order`, `id_cart`, plus `id_customer` if intended), and state that `id_product`, `id_category`, `id_lang` and `id_currency` alone are not shop scope."
+  }
+]
