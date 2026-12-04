@@ -146,7 +146,7 @@ def expand_project_root(resolved: dict, project_root: Path) -> dict:
             for k, v in resolved.items()}
 
 
-def resolve(project_root: Path, graceful: bool = False, warn_multistore: bool = True) -> dict:
+def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = True) -> dict:
     """Baca config.yaml (+ overlay user), terapkan default, kembalikan objek resolved.
 
     Bila graceful dan config.yaml hilang: emit default kanonik penuh dengan
@@ -167,7 +167,7 @@ def resolve(project_root: Path, graceful: bool = False, warn_multistore: bool = 
         value = psm_section.get(key)
         resolved[key] = value if value is not None else PSM_DEFAULTS[key]
     resolved["psm_multistore_default"] = normalize_multistore(
-        resolved["psm_multistore_default"], warn=warn_multistore)
+        resolved["psm_multistore_default"], warn=warn_ms_default)
     # core keys: user overlay wins -> base root -> default
     for key in _CORE_KEYS:
         if key in user and user[key] is not None:
@@ -208,7 +208,7 @@ def main():
 
     # Peringatan nilai multistore hanya bila nilai itu memang diminta (bukan --key lain).
     resolved = resolve(Path(args.project_root).resolve(), graceful=args.graceful,
-                       warn_multistore=args.key in (None, "psm_multistore_default"))
+                       warn_ms_default=args.key in (None, "psm_multistore_default"))
 
     if args.key:
         if args.key not in resolved:

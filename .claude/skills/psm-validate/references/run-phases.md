@@ -458,7 +458,9 @@ job <job> + warm job <warm-id> (… --stop-job <warm-id>)`) — catat.
    tiap versi yang Lapis 1/2/5 atau bukti canary-nya ia basikan.
 2. **Lapis 3**: spawn keempat subagent lensa dalam satu giliran (`references/adversarial-lens.md`),
    kecuali plan kanonik (flag sama tanpa `--per-version`) menunjukkan `layers.adversarial.reuse`
-   true, atau lensa yang di-spawn di bawah `source_fingerprint` plan yang sama masih belum
+   true **dan** `reviewed.multistore` di `<psm_reports_dir>/<module>-adversarial.json` sama dengan
+   keputusan multistore efektif (SKILL.md > On Activation #3; key absen = file pra-fitur, tak pernah
+   sama — cek ini hanya membaca field itu, bukan temuannya), atau lensa yang di-spawn di bawah `source_fingerprint` plan yang sama masih belum
    digabung. Hasil lensa yang belum digabung dibuang di tiap loop-balik (dan bila
    `source_fingerprint`-nya lain), tak pernah digabung. Konteks mereka bersih, jadi lanjutkan
    lapis skrip selagi mereka bekerja — selama outputnya tak kamu teruskan ke mereka (fallback

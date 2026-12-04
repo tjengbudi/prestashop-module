@@ -14,7 +14,8 @@ Pertanyaan tajam untuk mengkritik module sebelum dianggap matang (teknik dari re
 
 ## Data & skala
 - Tabel pakai ObjectModel + SQL install (bukan doctrine schema)? Migrasi via upgrade script? → [[persistence]].
-- `id_shop` disimpan (multistore)? Field lang (multilang)?
+- Field lang (multilang)?
+- (cart) `id_shop` disimpan (multistore)? Ikuti keputusan multistore module (adversarial-lens.md > Multistore).
 - Query efisien? Index di kolom yang difilter? N+1 di loop hook display?
 
 ## E-commerce / UX
@@ -35,7 +36,7 @@ Extra domain checks earned while seeding project `whatsappchat`; they add to the
 - **Anonymous AJAX / front controllers (sec):** `Controller::run()` calls `init()` **before** `checkAccess()`, so a legacy controller that bootstraps core itself answers anonymous callers even when its version branch is dead — BO AJAX endpoints need an explicit `isBoLogged` gate plus an `employee->id` check, and a token-compared cron endpoint must not echo configuration or personal rows.
 - **PII into client state (sec):** phone/e-mail serialized into JS for an anonymous widget — check whether the JSON endpoint requires a session and whether the page is cacheable; anything stored per customer must answer `actionExportGDPRData` / `actionDeleteGDPRCustomer`.
 - **State changes (cart):** notifications firing on cancelled/refunded/retour states or re-sending on a status regression; verify which `id_order_status` the handler acts on. Schedule windows must be checked against app timezone vs server clock, DST and overnight windows.
-- **Cross-shop data (cart):** amounts persisted without `id_currency`, or `Configuration::get` read without `id_shop`, leak across shops; render prices only through the context currency.
+- **Cross-shop data (cart):** amounts persisted without `id_currency`, or Configuration accessed without a shop context (follows the module multistore decision, adversarial-lens.md > Multistore), leak across shops; render prices only through the context currency.
 - **Cross-version (xver):** a hook registered but never dispatched on modern pages of a target — verify dispatch on BOTH the legacy and the Symfony layout, and never treat markup ids (`table#order_grid_table`, theme classes) as a core contract. A BO probe without a valid token returns an "Invalid token" interstitial at HTTP 200: false negative, not a defect.
 - **Performance (perf):** cheap eligibility checks must run before any query inside `displayHeader` / `displayFooter` / `displayBackOfficeHeader`; per-block context re-resolution and per-row queries in BO grids are the usual N+1; per-request external fetches need a cache; `Mail::send` loops inside a hook need batching/queue.
 
