@@ -67,7 +67,8 @@ PSM_DEFAULTS = {
     "psm_incremental_classes": "",
     # Default dukungan multistore untuk module yang belum punya keputusan `multistore=` di
     # psm:keputusan (keputusan module selalu menang). Dinormalisasi ke ya|tidak oleh
-    # normalize_multistore — merge-config menyimpan jawaban setup apa adanya.
+    # normalize_multistore — jawaban setup tersimpan apa adanya, dan suntingan tangan bisa
+    # berupa bool/int YAML.
     "psm_multistore_default": "tidak",
     "psm_modules_dir": "{project-root}/modules",
     "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",
@@ -105,14 +106,14 @@ def load_yaml_file(path: Path, required: bool = False, graceful: bool = False) -
     return content if isinstance(content, dict) else {}
 
 
-_MULTISTORE_YA = {"ya", "iya", "yes", "y", "true"}
-_MULTISTORE_TIDAK = {"tidak", "nggak", "gak", "no", "n", "false"}
+_MULTISTORE_YA = {"ya", "iya", "yes", "y", "true", "1"}
+_MULTISTORE_TIDAK = {"tidak", "nggak", "gak", "no", "n", "false", "0"}
 
 
 def normalize_multistore(value, warn: bool = True) -> str:
     """Normalisasi psm_multistore_default ke `ya`/`tidak` (resolver = satu-satunya penjaga).
 
-    bool YAML -> ya/tidak; string di-trim, di-lowercase, tanda baca ujung dibuang, lalu
+    bool YAML -> ya/tidak; int/string di-str-kan, di-trim, di-lowercase, tanda baca ujung dibuang, lalu
     dipetakan (kosakata selaras aturan jawaban psm-develop); selain itu `tidak` + satu baris
     peringatan stderr bila `warn` (exit tetap 0 — default aman, bukan kegagalan).
     """
