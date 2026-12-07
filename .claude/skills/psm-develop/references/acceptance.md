@@ -28,8 +28,9 @@ Isinya, empat bagian:
    1. **elemen milik module sendiri** — id/class/`data-*` yang dirender template module dan
       dirancang di fungsi ini (mis. `#<module>-bank-list`, `data-psm-<module>="…"`): stabil lintas
       versi karena module yang memegangnya; rancang penanda ini sebagai bagian fungsi;
-   2. fakta core yang **sudah terverifikasi** (pola BO lintas-versi di
-      `<skills-dir>/psm-validate/references/e2e-quickstart.md`, catatan per-versi module, KB
+   2. fakta core yang **sudah terverifikasi** (katalog
+      `<skills-dir>/psm-validate/references/e2e-selectors.md` dan tambahan project-nya
+      `{project-root}/_bmad/psm/memory/tech/e2e-selectors.md`, catatan per-versi module, KB
       `{project-root}/_bmad/psm/memory/tech/`), disebut sumbernya;
    3. selector core lain = **asumsi**: tandai `(belum terverifikasi)`; itu yang pertama dicek
       bila skenario gagal.
@@ -50,8 +51,14 @@ Sebelum mengubah source, tulis spec tiap skenario `direncanakan` ke file tujuann
 yang sama, *Then* yang sama, tanpa menambah atau mengurangi assertion:
 - aksi hanya dari kosakata `uv run <skills-dir>/psm-validate/scripts/ps-e2e-run.py --help` —
   aksi tak dikenal membuat **seluruh** skenario dilewati;
-- pola BO lintas-versi dan `requires`: `<skills-dir>/psm-validate/references/e2e-quickstart.md`;
+- selector/route core: `<skills-dir>/psm-validate/references/e2e-selectors.md` (+ KB
+  `tech/e2e-selectors.md` project); pola BO lintas-versi dan `requires`:
+  `<skills-dir>/psm-validate/references/e2e-quickstart.md`;
 - bentuk skenario Lapis 5: `uv run <skills-dir>/psm-validate/scripts/ps-scenario-run.py --help`.
+
+Sesudah spec ditulis, sebelum source disentuh: `uv run <skills-dir>/psm-validate/scripts/ps-spec-lint.py
+<module-path>` sampai exit 0 — spec yang dilewati lapisnya (salah ketik, field kosong) tak pernah
+merah karena alasan yang benar.
 
 Spec itu merah sampai fungsinya diterapkan — itu yang diharapkan (loop TDD Lapis 4). Menulis
 spec dari seksi Penerimaan bukan revisi rencana. Skenario yang ternyata tak bisa ditulis seperti

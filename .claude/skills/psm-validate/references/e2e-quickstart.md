@@ -157,9 +157,23 @@ absen) yang menyiapkan state yang dibutuhkan spec ini. Contoh bankwire `checkout
   dirinya sendiri, siklus (semua anggotanya), atau prasyaratnya dilewati. `psm-universal-smoke` di
   `requires` sah dan no-op (smoke selalu jalan pertama).
 
+- **Isi langkah**: tiap aksi hanya menerima kuncinya sendiri (plus `note` = komentar). Kunci
+  salah ketik, kunci wajib absen/kosong (`selector`, `text`, `value` select), `area` selain
+  `fo`/`bo`, `path` tanpa `/` di depan, `path`+`url` bersamaan, `timeout_ms` bukan bulat >= 1,
+  placeholder tak dikenal, atau placeholder di `selector` (tak disubstitusi) = spec dilewati dgn
+  catatan.
+
+**Cek sebelum boot.** Sesudah menulis atau mengubah spec (`tests/e2e/` maupun `tests/scenarios/`):
+`uv run scripts/ps-spec-lint.py <module-path>` — hitungan detik, tanpa Docker, pemeriksa yang sama
+dengan lapisnya. Exit 1 = ada catatan: perbaiki dulu; spec yang dilewati tetap membuat sel E2E bukan
+bukti gate-grade, jadi boot dengan catatan terbuka hanya membakar waktu.
+
 Rujukan otoritatif: `uv run scripts/ps-e2e-run.py --help`.
 
 ### Pola BO lintas-versi (tanpa ini, skenario configure gagal di 1.7/8)
+
+Katalog selector & route core yang sudah terbukti per versi (BO, checkout FO, jebakan):
+`references/e2e-selectors.md`. Pola di bawah adalah contoh pemakaiannya.
 
 Verified vs flashlight `1.7.8.11`/`8.1.6-nginx`/`9.1.4-nginx`: `goto` ke configure legacy
 (`index.php?controller=AdminModules&configure={mod}`) memunculkan interstitial

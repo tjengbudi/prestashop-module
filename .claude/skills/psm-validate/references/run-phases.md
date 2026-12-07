@@ -378,10 +378,18 @@ Fase 2 membasikan Lapis 2/4/5 dan memaksa E2E jalan ulang.
    belum ada hasil lapis apa pun yang boleh diteruskan, termasuk Lapis 1). Selagi mereka bekerja
    boleh menjalankan Lapis 1 Fase 1, asal outputnya tak kamu teruskan ke mereka; jangan mulai
    lapis Docker sebelum langkah 4 memutuskan. Simpan `source_fingerprint` & `layers_fingerprint`
-   plan langkah 1.
+   plan langkah 1. Jalankan juga cek spec (tanpa Docker, detik):
+   `uv run scripts/ps-spec-lint.py <module-path>`. Exit 1 → catatannya ikut keputusan langkah 4.
 3. **Gabung segera** (`adversarial-lens.md` > Gabung, "plan terakhir" = plan langkah 1), lalu
    baca `findings` ber-`severity: error`.
-4. Tak ada `error` → Fase 1. Ada:
+4. Catatan cek spec (langkah 2), interaktif: perbaiki spec sebelum Docker — dipanggil skill
+   produsen, perbaikan itu kelas `spec` (`references/failure-routing.md`: hanya **cara**
+   mengecek; skenario yang tak bisa ditulis tanpa mengubah **apa** yang dicek = `desain`);
+   validate yang dipanggil langsung → sebutkan ke Budi dan tawarkan perbaikannya. Ulangi cek
+   sampai exit 0 atau Budi memilih lanjut (spec yang dilewati tetap menjatuhkan `ready`). Perbaikan
+   spec tak mengubah `layers_fingerprint`, jadi tak memicu review ulang. Headless: tanpa patch,
+   lanjut; catatannya ikut kembalian (`headless.md`).
+   Lalu temuan Lapis 3: tak ada `error` → Fase 1. Ada:
    - **Interaktif**: sebutkan ke Budi tiap error beserta saran perbaikannya. Dipanggil skill
      produsen (psm-develop, psm-cross-version, psm-optimize) → perbaikannya dirute
      `references/failure-routing.md` (kelas `kode` atau `desain`); validate yang dipanggil

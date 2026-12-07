@@ -24,6 +24,11 @@ Bila folder belum ada, buat strukturnya lalu seed dari sumber yang sudah ada (ja
 
 **Bila sebuah sumber seed tak ada** (mis. agent dipasang tanpa skill psm saudaranya): lewati sumber itu dan seed file tersebut dari riset devdocs (WebReader) sebagai gantinya, lalu tandai di file mana entri yang berasal dari riset (bukan katalog). Jangan biarkan first run buntu atau menghasilkan knowledge base setengah kosong yang nanti dipercaya sebagai kebenaran — first run harus tetap produktif.
 
+**`tech/e2e-selectors.md` sengaja TAK di-seed**: katalog dasarnya milik skill
+(`<skills-dir>/psm-validate/references/e2e-selectors.md`); file KB ini hanya memuat selector/route
+core yang baru terbukti di project ini, ditulis saat validasi. Jangan menyalin katalog skill ke
+sini.
+
 **`projects/` sengaja TAK di-seed.** Isinya lahir per module lewat **psm-module-context** saat module itu benar-benar dikerjakan; folder kosong di sini adalah keadaan benar, bukan pekerjaan yang tertinggal.
 
 ## Perbarui (knowledge base hidup)

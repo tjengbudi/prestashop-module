@@ -1,5 +1,9 @@
 # Uji E2E lintas-versi PrestaShop (1.7.x / 8.x / 9.x)
 
+> Fakta selector/route core per versi kini dirawat di katalog skill
+> `.claude/skills/psm-validate/references/e2e-selectors.md` — dokumen ini catatan historis
+> (2026-07); bila berbeda, katalog yang berlaku.
+
 Catatan lengkap perubahan harness `psm-validate` Lapis 4 (`ps-e2e-run.py`) dan fakta
 per-versi yang diperlukan untuk menulis skenario yang lolos di ketiga versi sekaligus.
 Semua fakta di sini diverifikasi langsung terhadap image `prestashop/prestashop-flashlight`
