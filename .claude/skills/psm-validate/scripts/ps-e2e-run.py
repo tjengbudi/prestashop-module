@@ -162,7 +162,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 # Pakai-ulang orkestrasi Docker dari sibling ps-flashlight-run.py (impor by-path
@@ -1114,20 +1114,11 @@ def wait_http(url, timeout, poll=2.0):
     return False, last, responded
 
 
-def install_module(session, mod_name, timeout):
-    """Salin + install module via PS console di container. Return (info, err_or_None)."""
-    try:
-        with fl.phase("install", timeout):
-            cp = fl._exec(session, {"MOD_NAME": mod_name}, INSTALL_SH, timeout)
-    except subprocess.TimeoutExpired:
-        return {"ok": False}, "timeout menjalankan install di container"
-    out = (cp.stdout or "") + (cp.stderr or "")
-    inst = fl.parse_install(out)
-    if inst.get("copy_fail"):
-        return {"ok": False}, "gagal menyalin module ke dalam container"
-    return {"ok": inst["ok"], "no_console": inst.get("no_console", False),
-            "no_psroot": inst.get("no_psroot", False),
-            "no_verdict": inst.get("no_verdict", False)}, None
+# Salin + install module: implementasinya milik ps-flashlight-run (writer INSTALL_BLOCK_SH,
+# reader parse_install, dan pemanggilnya di satu tempat — dibagi dgn Lapis 5). Nama level-modul
+# tetap ada: pemanggil di bawah mencarinya lewat global, jadi seam test `mod.install_module`
+# tetap berlaku. Return (info, err_or_None); info memuat ok/no_console/no_psroot/no_verdict.
+install_module = fl.install_module
 
 
 def _bo_login(page, ctx):
@@ -1276,9 +1267,9 @@ def drive_engine(engine, scenarios, ctx, headed=False):
     return result
 
 
-def utc_now():
-    """Timestamp sel: UTC ISO-8601 bermikrodetik (`+00:00`), bentuk yang ditulis ke histori."""
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+# Timestamp sel: UTC ISO-8601 bermikrodetik (`+00:00`) — writer tunggal milik ps-flashlight-run
+# (dibagi dgn ps-run-layer). Nama level-modul dipertahankan utk pemanggil & test.
+utc_now = fl.utc_now
 
 
 def _new_cell():

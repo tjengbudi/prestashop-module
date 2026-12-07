@@ -280,19 +280,21 @@ def run_scenario(session, scenario, mod_name, prefix, timeout):
 # ---------------------------------------------------------------------------
 # Orkestrasi per versi
 # ---------------------------------------------------------------------------
+# Kunci `install` yang direkam Lapis 5 di hasil versinya. Lebih ringkas dari milik Lapis 4
+# (tanpa no_psroot/no_verdict): bentuk keluaran lapis ini dipertahankan apa adanya.
+INSTALL_FIELDS = ("ok", "no_console")
+
+
 def install_module(session, mod_name, timeout):
-    """Salin + install module via PS console di container. Return (info, err_or_None)."""
-    import subprocess as _sp
-    try:
-        with fl.phase("install", timeout):
-            cp = fl._exec(session, {"MOD_NAME": mod_name}, fl.INSTALL_BLOCK_SH, timeout)
-    except _sp.TimeoutExpired:
-        return {"ok": False}, "timeout menjalankan install di container"
-    out = (cp.stdout or "") + (cp.stderr or "")
-    inst = fl.parse_install(out)
-    if inst.get("copy_fail"):
-        return {"ok": False}, "gagal menyalin module ke dalam container"
-    return {"ok": inst["ok"], "no_console": inst.get("no_console", False)}, None
+    """Salin + install module via PS console di container. Return (info, err_or_None).
+
+    Install-nya sendiri milik ps-flashlight-run (satu writer + satu reader sentinel, dibagi dgn
+    Lapis 4); di sini hanya proyeksi ke INSTALL_FIELDS. Error -> ({"ok": False}, pesan), apa adanya.
+    """
+    info, err = fl.install_module(session, mod_name, timeout)
+    if err:
+        return info, err
+    return {k: info[k] for k in INSTALL_FIELDS}, None
 
 
 def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestrator, db_image,
