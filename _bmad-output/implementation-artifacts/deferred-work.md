@@ -200,3 +200,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-psm-multistore-question.md`
   summary: RESOLVED 2026-12-04 (Konteks module step of both skills: effective value binds, scope never changed by an optimization or port) — psm-optimize and psm-cross-version do not read the module's `multistore=` decision, so a cache key or a port can add or drop `id_shop` scoping against it (asking stays out of scope; only honoring the effective value is missing).
   evidence: code review of the implementation diff (Blind Hunter #16, Edge Case Hunter); only psm-scaffold/psm-develop/psm-plan read the decision.
+
+- source_spec: none (party mode 2026-12-08, proposal #8)
+  summary: DEFERRED — skip the E2E canary (tier 0) in psm-validate release mode (`--release`) and go straight to all cells. Saves one cold round when the release run is clean; costs a full 9-cell red run when it is not.
+  evidence: Decide from real data, not guesswork. Real runs live in another project; per-cell records are already written there to `<psm_reports_dir>/<module>-e2e-<ver>-<browser>.jsonl` (`tier`, `state`, `session`, `wall_clock`, `boot_wall_clock`). Once a few release runs exist, read that folder (read-only) and count: canary fail vs pass in release sessions, minutes saved when the canary failed first, minutes spent on the canary in clean runs. Precondition: that project uses the skills from `main` at or after `042231b` so per-class `failure` lines also land in `<module-path>/.memlog.md`. No script until the count is needed more than once.
