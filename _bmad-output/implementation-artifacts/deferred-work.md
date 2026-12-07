@@ -204,3 +204,11 @@
 - source_spec: none (party mode 2026-12-08, proposal #8)
   summary: DEFERRED — skip the E2E canary (tier 0) in psm-validate release mode (`--release`) and go straight to all cells. Saves one cold round when the release run is clean; costs a full 9-cell red run when it is not.
   evidence: Decide from real data, not guesswork. Real runs live in another project; per-cell records are already written there to `<psm_reports_dir>/<module>-e2e-<ver>-<browser>.jsonl` (`tier`, `state`, `session`, `wall_clock`, `boot_wall_clock`). Once a few release runs exist, read that folder (read-only) and count: canary fail vs pass in release sessions, minutes saved when the canary failed first, minutes spent on the canary in clean runs. Precondition: that project uses the skills from `main` at or after `042231b` so per-class `failure` lines also land in `<module-path>/.memlog.md`. No script until the count is needed more than once.
+
+- source_spec: none (party mode 2026-12-08, proposal #6)
+  summary: DEFERRED — save the page HTML next to the screenshot when an E2E step fails, so `spec`-class failures (wrong selector/route) can be fixed by reading the DOM instead of booting again just to look at the page.
+  evidence: Today only PNGs are kept (`_snap` in ps-e2e-run.py). Decide from real-run data: count `class=spec` failure lines in `<module-path>/.memlog.md` of the project where runs happen, and how many needed an extra boot only to inspect the page. Worth it if spec failures are frequent; key snapshots per flashlight image tag so they do not go stale.
+
+- source_spec: none (party mode 2026-12-08, proposal #7)
+  summary: DEFERRED — one boot per version shared by Lapis 2, Lapis 5 and Lapis 4 (today each layer boots its own container; only E2E has a warm keeper).
+  evidence: Biggest time saving but largest change: touches ps-flashlight-run, ps-scenario-run and ps-e2e-run plus the rule that gate-grade evidence comes from a clean cold boot (reset between layers must be proven equivalent). Decide from real-run data: per-version `boot_wall_clock` in `<psm_reports_dir>/<module>-e2e-*.jsonl` and Lapis 2/5 boot times versus total session time.
