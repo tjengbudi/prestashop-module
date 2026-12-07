@@ -1298,6 +1298,31 @@ def test_evidence_and_release():
         ok &= check("non-rilis: adversarial tetap aturan mtime (tanpa cap per versi)",
                     mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp)["reuse"] is True)
 
+        # review dini: reviewed.layers_fingerprint menilai ISI, bukan mtime
+        adv.write_text(json.dumps({"versions": ["9.1"], "findings": [],
+                                   "reviewed": {"session": SESSION, "layers_fingerprint": fp}}),
+                       encoding="utf-8")
+        os.utime(adv, (1, 1))  # lebih tua dari module: aturan mtime akan menolaknya
+        r = mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp)
+        ok &= check("adversarial ber-layers_fingerprint sama -> reuse walau mtime lebih tua",
+                    r["reuse"] is True and "isi module sama" in r["reason"])
+        ok &= check("rilis: adversarial ber-layers_fingerprint sama & sesi ini -> reuse",
+                    mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp,
+                                   release_session=SESSION)["reuse"] is True)
+        adv.write_text(json.dumps({"versions": ["9.1"], "findings": [],
+                                   "reviewed": {"session": SESSION, "layers_fingerprint": "lain"}}),
+                       encoding="utf-8")
+        os.utime(adv, (9e9, 9e9))  # lebih baru dari module: aturan mtime akan menerimanya
+        r = mod.plan_layer(adv, ["9.1"], 1000, "x", current=fp)
+        ok &= check("adversarial ber-layers_fingerprint beda -> rerun walau mtime lebih baru",
+                    r["reuse"] is False and "sejak review Lapis 3" in r["reason"])
+        adv.write_text(json.dumps({"versions": ["9.1", "8.1"], "findings": [],
+                                   "reviewed": {"session": SESSION, "layers_fingerprint": fp}}),
+                       encoding="utf-8")
+        ok &= check("adversarial ber-layers_fingerprint sama tapi cakupan kurang -> rerun",
+                    mod.plan_layer(adv, ["9.1", "1.7.8"], 1000, "x", current=fp)["reuse"]
+                    is False)
+
         # release_view: hanya record sesi ini, corrupt_tail apa adanya
         recs = [_rec("9.1", "chromium", "fp", session=SESSION),
                 _rec("9.1", "chromium", "fp", session=other)]

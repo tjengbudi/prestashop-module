@@ -814,8 +814,9 @@ class InputError(Exception):
 
 
 def utc_now():
-    """Timestamp rekaman: UTC ISO-8601 bermikrodetik (`+00:00`)."""
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    """Timestamp rekaman: UTC ISO-8601 bermikrodetik (`+00:00`). Writer tunggalnya milik
+    ps-flashlight-run (dibagi dgn sel Lapis 4) — bukan salinan yang bisa mendrift formatnya."""
+    return flashlight().utc_now()
 
 
 def parse_cells(raw, cfg_versions, cfg_browsers):

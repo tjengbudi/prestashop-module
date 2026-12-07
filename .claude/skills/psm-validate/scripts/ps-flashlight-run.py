@@ -56,7 +56,7 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_TAG_MAP = {"1.7.8": "1.7.8.11", "8.1": "8.1.6-nginx", "9.1": "9.1.4-nginx"}
@@ -225,6 +225,40 @@ def parse_install(out):
     ran = ("PSM_INSTALL_OK" in out) or ("PSM_INSTALL_FAIL" in out)
     return {"ok": "PSM_INSTALL_OK" in out, "no_console": "PSM_NO_CONSOLE" in out,
             "no_psroot": "PSM_NO_PSROOT" in out, "copy_fail": False, "no_verdict": not ran}
+
+
+def install_module(session, mod_name, timeout):
+    """Salin + install module via PS console di container. Return (info, err_or_None).
+
+    Pemilik tunggal install TANPA phpstan, dipakai Lapis 4 (ps-e2e-run) dan Lapis 5
+    (ps-scenario-run). Writer (INSTALL_BLOCK_SH), reader (parse_install), dan pemanggilnya
+    tinggal di satu file — dulu tiap lapis punya salinan fungsi ini sendiri, padahal kelas cacat
+    di komentar INSTALL_BLOCK_SH lahir persis dari seam yang separuh dibagi, separuh disalin.
+
+    `info` memuat SEMUA penanda parse_install yang relevan (ok/no_console/no_psroot/no_verdict);
+    pemanggil yang merekam bentuk lebih ringkas memproyeksikannya sendiri — bentuk rekaman tiap
+    lapis adalah kontraknya masing-masing, bukan urusan fungsi ini. Error (timeout / salin gagal)
+    -> ({"ok": False}, pesan).
+    """
+    try:
+        with phase("install", timeout):
+            cp = _exec(session, {"MOD_NAME": mod_name}, INSTALL_BLOCK_SH, timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False}, "timeout menjalankan install di container"
+    out = (cp.stdout or "") + (cp.stderr or "")
+    inst = parse_install(out)
+    if inst.get("copy_fail"):
+        return {"ok": False}, "gagal menyalin module ke dalam container"
+    return {"ok": inst["ok"], "no_console": inst.get("no_console", False),
+            "no_psroot": inst.get("no_psroot", False),
+            "no_verdict": inst.get("no_verdict", False)}, None
+
+
+def utc_now():
+    """Timestamp sel/rekaman: UTC ISO-8601 bermikrodetik (`+00:00`), bentuk yang ditulis ke
+    histori dan dibaca ps-plan-layers.parse_utc. Satu writer untuk Lapis 4 (ps-e2e-run) dan
+    orkestrator (ps-run-layer) — dua salinan yang kebetulan sama tak menahan drift format."""
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def parse_phpstan(out):

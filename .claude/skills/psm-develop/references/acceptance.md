@@ -1,0 +1,65 @@
+# Seksi Penerimaan — "apa yang harus lolos", ditulis sebelum implementasi
+
+Dipakai psm-plan dan psm-develop saat menulis `.psm-develop-plan.md`, dan psm-develop saat
+menerapkan. Tujuannya: perilaku yang nanti diuji browser **ikut di-review bersama rencana**, dan
+spec uji ditulis dari keputusan itu, bukan ditebak sesudah kode jadi. Kegagalan E2E yang
+sumbernya spec keliru atau perilaku yang tak pernah disepakati adalah kelompok rework terbesar.
+
+## Bentuk
+
+Di tiap seksi `## <function>`, sesudah baris `Status:`, satu sub-seksi **H3** (bukan H2 — H2 =
+fungsi baru bagi `--pair-check`) dengan judul dalam `document_output_language` dan penanda mesin
+di baris judulnya, mis. `### Acceptance <!-- psm:penerimaan -->`. Sub-seksi ini tak pernah memuat
+baris `Status:`. Companion `.psm-develop-plan.json` tak berubah.
+
+Isinya, empat bagian:
+
+1. **Skenario** — tiap skenario ber-ID stabil `acc-<function-slug>-<n>`, satu baris *Given*
+   (keadaan awal), *When* (aksi pengguna/admin di halaman FO/BO tertentu), *Then* (hasil yang
+   **terlihat**: teks, elemen, nilai di form/list, atau efek data yang tampak di UI), plus file
+   tujuannya:
+   - `tests/e2e/<nama>.json` (Lapis 4) — perilaku dari toko bersih;
+   - `tests/scenarios/<nama>.json` (Lapis 5) — perilaku dari keadaan rusak/khusus (config
+     membayangi, data duplikat, upgrade dari versi lama).
+   Fungsi yang mengubah perilaku FO atau BO punya minimal satu skenario Lapis 4.
+2. **Halaman & penanda per versi** — halaman yang disentuh tiap skenario, per versi target bila
+   berbeda (route legacy 1.7/8 vs Symfony 9, interstitial yang hanya ada di sebagian versi).
+   Pegangan selector, berurutan:
+   1. **elemen milik module sendiri** — id/class/`data-*` yang dirender template module dan
+      dirancang di fungsi ini (mis. `#<module>-bank-list`, `data-psm-<module>="…"`): stabil lintas
+      versi karena module yang memegangnya; rancang penanda ini sebagai bagian fungsi;
+   2. fakta core yang **sudah terverifikasi** (pola BO lintas-versi di
+      `<skills-dir>/psm-validate/references/e2e-quickstart.md`, catatan per-versi module, KB
+      `{project-root}/_bmad/psm/memory/tech/`), disebut sumbernya;
+   3. selector core lain = **asumsi**: tandai `(belum terverifikasi)`; itu yang pertama dicek
+      bila skenario gagal.
+3. **Sentuhan di luar module** — apa yang fungsi ini baca/ubah di luar tabelnya sendiri (config
+   core, order state, template mail/theme, hook yang juga dipakai module lain) dan perilakunya di
+   bawah baris `Multistore:`. Bahan untuk lensa Lapis 3 dan skenario Lapis 5.
+4. **Tak teruji browser** — perilaku yang sengaja tak diuji Lapis 4 (mis. cron, webhook, batas
+   konkurensi), masing-masing dengan cara membuktikannya (Lapis 5, static, review) atau alasan
+   tak diuji. Tanpa daftar ini E2E smoke-only lolos diam-diam.
+
+Skenario menyatakan **apa** yang dicek (*Then*); spec JSON memegang **cara** mengeceknya. Patokan
+ini yang dipakai `<skills-dir>/psm-validate/references/failure-routing.md` untuk membedakan
+perbaikan `spec` (cara) dari `desain` (apa).
+
+## Saat menerapkan (psm-develop): spec dulu
+
+Sebelum mengubah source, tulis spec tiap skenario `direncanakan` ke file tujuannya — skenario
+yang sama, *Then* yang sama, tanpa menambah atau mengurangi assertion:
+- aksi hanya dari kosakata `uv run <skills-dir>/psm-validate/scripts/ps-e2e-run.py --help` —
+  aksi tak dikenal membuat **seluruh** skenario dilewati;
+- pola BO lintas-versi dan `requires`: `<skills-dir>/psm-validate/references/e2e-quickstart.md`;
+- bentuk skenario Lapis 5: `uv run <skills-dir>/psm-validate/scripts/ps-scenario-run.py --help`.
+
+Spec itu merah sampai fungsinya diterapkan — itu yang diharapkan (loop TDD Lapis 4). Menulis
+spec dari seksi Penerimaan bukan revisi rencana. Skenario yang ternyata tak bisa ditulis seperti
+dinyatakan (aksi tak tersedia, halaman tak ada di satu versi) = revisi rencana: kembali ke
+gerbang persetujuan sebelum menerapkan.
+
+## Rencana lama
+
+Rencana tanpa sub-seksi ini (pra-fitur) yang masih punya item `direncanakan`: tambahkan
+sub-seksinya sebelum review loop — revisi substantif. Item `diterapkan` tak diberi seksi
+Penerimaan surut.

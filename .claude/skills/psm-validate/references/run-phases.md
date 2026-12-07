@@ -13,7 +13,7 @@ bukti ke himpunan bukti module lain, dan agregat mengkreditkan vonisnya ke sana.
 | --- | --- | --- |
 | 1 static | `ps-static-scan.py --reports-dir … --per-version` | ya (tepat satu `--versions`) |
 | 2 flashlight | `ps-run-layer.py --layer flashlight --per-version` | ya |
-| 3 adversarial | — (4 subagent per lensa) | **tidak**: satu review lintas-versi di awal Fase 2 |
+| 3 adversarial | — (4 subagent per lensa) | **tidak**: satu review lintas-versi di Fase 0 (review dini), diulang di awal Fase 2 hanya bila isi module berubah sejak itu |
 | 4 e2e | `ps-run-layer.py --layer e2e --cells <e2e_cells_arg> --tier <e2e_tier>` | **tidak**: histori append-only per sel `<module>-e2e-<ver>-<browser>.jsonl` (`--per-version` = exit 2); `<module>-e2e.json` dari `--merge-only` cuma tampilan laporan, bukan bukti |
 | 5 scenario | `ps-run-layer.py --layer scenario --per-version` | ya |
 
@@ -44,7 +44,9 @@ editor, `cp`) tak membuang bukti apa pun. Dua cakupan fingerprint (`ps-plan-laye
 
 Lapis 1/2/5 bercap `versions[ver].evidence` `{source_fingerprint, session}` saat ditulis (plan:
 `layers_fingerprint`); file lapis lama tanpa cap masih dinilai lewat mtime sampai lapisnya
-jalan lagi. Lapis 3 tetap ikut plan (`layers.adversarial`).
+jalan lagi. Lapis 3 ikut plan (`layers.adversarial`): file ber-`reviewed.layers_fingerprint`
+dinilai dari isi cakupan Lapis 1/2/5 (spec `tests/e2e/` dan dokumentasi tak membasikannya);
+file lama tanpa cap itu jatuh ke aturan mtime.
 
 **Mode harian** (default) memakai ulang semua bukti yang isinya sama — inilah yang membuat
 perbaikan kecil tak mengulang semuanya. **Mode rilis** (`--release`, interaktif ditawarkan di
@@ -357,6 +359,41 @@ anak exit 2 (baris `ran`); 143 = dihentikan `--stop-job` (tanpa baris). `--tier`
 run non-`--merge-only` dan dilarang bersama `--merge-only` (exit 2); `--jobs` dengan lapis e2e =
 exit 2 (konkurensi E2E = slot, di atas).
 
+## Fase 0 — review dini (Lapis 3, sebelum Docker)
+
+Sekali di awal sesi, sesudah On Activation dan sebelum Fase 1. Tujuannya: cacat yang hanya
+ditemukan Lapis 3 diperbaiki **sebelum** bukti Docker dibayar — patch atas temuan Lapis 3 di
+Fase 2 membasikan Lapis 2/4/5 dan memaksa E2E jalan ulang.
+
+1. Plan kanonik (flag sama dengan Fase 1, tanpa `--per-version`, versi = semua cakupan run):
+
+   ```bash
+   uv run scripts/ps-plan-layers.py <module-path> --reports-dir <psm_reports_dir> \
+     --versions <versi cakupan> --session <t> --config <cfg> [--release]
+   ```
+
+   `layers.adversarial.reuse` true **dan** `reviewed.multistore` file adversarial sama dengan
+   keputusan multistore efektif (Fase 2 langkah 2, aturan yang sama) → lewati Fase 0.
+2. Spawn keempat lensa dalam satu giliran (`adversarial-lens.md` > Delegasi; prompt yang sama —
+   belum ada hasil lapis apa pun yang boleh diteruskan, termasuk Lapis 1). Selagi mereka bekerja
+   boleh menjalankan Lapis 1 Fase 1, asal outputnya tak kamu teruskan ke mereka; jangan mulai
+   lapis Docker sebelum langkah 4 memutuskan. Simpan `source_fingerprint` & `layers_fingerprint`
+   plan langkah 1.
+3. **Gabung segera** (`adversarial-lens.md` > Gabung, "plan terakhir" = plan langkah 1), lalu
+   baca `findings` ber-`severity: error`.
+4. Tak ada `error` → Fase 1. Ada:
+   - **Interaktif**: sebutkan ke Budi tiap error beserta saran perbaikannya. Dipanggil skill
+     produsen (psm-develop, psm-cross-version, psm-optimize) → perbaikannya dirute
+     `references/failure-routing.md` (kelas `kode` atau `desain`); validate yang dipanggil
+     langsung → Budi memilih tiap perbaikan. Sesudah patch, ulangi Fase 0 dari langkah 1 (isi
+     berubah → plan menolak reuse → lensa di-spawn lagi). Paling banyak **3 putaran** Fase 0 per
+     sesi; sesudahnya, atau bila Budi memilih lanjut dengan temuan terbuka, masuk Fase 1 —
+     temuan itu tetap menjatuhkan `ready`.
+   - **Headless**: tak ada patch — berhenti sebelum Docker (`headless.md` > Review dini).
+
+Mode rilis: reuse hanya review sesi ini (`reviewed.session`), jadi Fase 0 selalu men-spawn sekali.
+Fallback inline (subagent tak tersedia) berlaku di sini seperti di Fase 2.
+
 ## Fase 1 — konvergensi per versi
 
 Awal sesi (dan tiap loop-balik): plan cakupan-run → versi tuan rumah. Loop tuan rumah jalan
@@ -398,7 +435,7 @@ fokus yang tak akan diperbaiki sesi ini). Tawarkan di samping patch di tiap iter
 tak bersih atau `e2e_focus_recorded_failure` plan cakupan-run terbaru true (juga di loop versi
 lain — hanya run E2E yang mengubahnya); jalan hanya bila Budi memilihnya. Efeknya: loop E2E dan
 semua loop Fase 1 berakhir seketika, cek masuk Fase 2 dilewati, tak ada langkah E2E lagi (tier 1
-tak jalan); hentikan keeper sesi ini (Container warm > Menghentikan keeper), spawn lensa Lapis 3,
+tak jalan); hentikan keeper sesi ini (Container warm > Menghentikan keeper), spawn lensa Lapis 3 (kecuali plan kanonik me-reuse adversarial),
 lalu wrap-up. Vonis `ready: false` apa pun kata agregat.
 Laporan: konvergensi dihentikan operator di `e2e_step` `<step>` (tier `<e2e_tier>`) plan
 terakhir, temuan Lapis 1/2/5 terbuka per versi, sel E2E yang gagal, dan tiap sel terkonfigurasi
@@ -456,7 +493,8 @@ job <job> + warm job <warm-id> (… --stop-job <warm-id>)`) — catat.
    dihentikan. Tidak → loop versi yang kotor jalan lagi, dan untuk langkah tier 0 loop tuan rumah
    (versi `e2e_focus_cell` panggilan ini), lalu cek lagi: patch di loop mana pun membuka ulang
    tiap versi yang Lapis 1/2/5 atau bukti canary-nya ia basikan.
-2. **Lapis 3**: spawn keempat subagent lensa dalam satu giliran (`references/adversarial-lens.md`),
+2. **Lapis 3** (konfirmasi; biasanya di-reuse dari Fase 0 bila sesudahnya tak ada patch di luar
+   spec E2E/dokumentasi): spawn keempat subagent lensa dalam satu giliran (`references/adversarial-lens.md`),
    kecuali plan kanonik (flag sama tanpa `--per-version`) menunjukkan `layers.adversarial.reuse`
    true **dan** `reviewed.multistore` di `<psm_reports_dir>/<module>-adversarial.json` sama dengan
    keputusan multistore efektif (SKILL.md > On Activation #3; key absen = file pra-fitur, tak pernah

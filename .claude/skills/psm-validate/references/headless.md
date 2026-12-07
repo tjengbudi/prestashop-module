@@ -64,6 +64,17 @@ persis `--cells <e2e_cells_arg> --tier <e2e_tier>` plan cakupan-run.
   menjalankan Lapis 1, 2 dan 5. Di mana pun berhenti, lalu wrap-up (lensa Lapis 3 di-spawn dulu bila
   berhenti sebelum Fase 2), jadi tiap kembalian menjalankan agregat — dengan `--session <t>`.
 
+## Review dini: berhenti sebelum Docker
+
+Fase 0 (`run-phases.md` > Fase 0) jalan seperti interaktif, tanpa patch. Gabungan lensa memuat
+temuan `severity: error` → **jangan jalankan lapis Docker** (Lapis 2, 4, 5): vonisnya pasti
+`ready: false`, dan pemanggil harus mematch source dulu, yang membasikan bukti Docker itu.
+Langsung wrap-up tanpa boot: Lapis 1 kanonik lalu agregat `--session <t>` (langkah wrap-up
+lain yang butuh file lapis Docker dilewati). Kembalian: `status: blocked`, plus
+`stopped_at: "fase-0"`, `adversarial_errors` (jumlah temuan `error`), dan path file adversarial —
+pemanggil membaca temuannya dari sana dan merutekannya (`failure-routing.md`). Versi tanpa bukti
+E2E mendapat `reason` `not reached: stopped at fase-0`. Tanpa `error` → Fase 1 seperti biasa.
+
 ## Kembalian
 
 Objek JSON kecil, bukan prosa: `status` (`complete`|`blocked`), path laporan, path memlog,
@@ -71,6 +82,7 @@ Objek JSON kecil, bukan prosa: `status` (`complete`|`blocked`), path laporan, pa
 plus `e2e_smoke_only` bila E2E jalan), plus:
 
 - `release` dan, mode rilis, `release_grade` (disalin dari agregat).
+- Berhenti di review dini: `stopped_at: "fase-0"`, `adversarial_errors`, dan path file adversarial (Review dini, di atas). Tanpa itu kedua field absen.
 - `versions: {<ver>: {e2e_state, reason}}` dan `not_run_cells`, disalin dari agregat ber-`--session
   <t>`; versi ber-`reached: false` mempertahankan `e2e_state`-nya dan, kecuali `fail`, mendapat
   `reason` `not reached: stopped at <step>`.
