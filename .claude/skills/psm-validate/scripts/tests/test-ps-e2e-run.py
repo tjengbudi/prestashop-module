@@ -1978,6 +1978,70 @@ def _bankwire_specs():
             for f in sorted(_BANKWIRE_E2E.glob("*.json"))}
 
 
+def test_step_problems():
+    ok = True
+    print("\n[Spec lint: isi langkah dicek sebelum boot (step_problems)]")
+    ok &= check("STEP_KEYS menutup tepat SUPPORTED_ACTIONS",
+                set(mod.STEP_KEYS) == set(mod.SUPPORTED_ACTIONS))
+    sp = mod.step_problems
+    ok &= check("langkah sah bankwire-like -> []",
+                sp({"action": "goto", "area": "bo", "path": "/index.php"}) == []
+                and sp({"action": "fill", "selector": "#a", "value": "{browser}-x"}) == []
+                and sp({"action": "wait_for_text", "text": "ok", "timeout_ms": 5000}) == []
+                and sp({"action": "expect_no_fatal", "note": "komentar"}) == [])
+    ok &= check("fill value '' sah (mengosongkan field)",
+                sp({"action": "fill", "selector": "#a", "value": ""}) == [])
+    ok &= check("goto tanpa path/url sah (base area)", sp({"action": "goto", "area": "fo"}) == [])
+    r = sp({"action": "expect_visible", "selecter": "#a"})
+    ok &= check("kunci salah ketik -> kunci tak dikenal + selector wajib",
+                any("kunci tak dikenal (selecter" in x for x in r)
+                and any("`selector` wajib" in x for x in r))
+    ok &= check("kunci milik aksi lain (text pada expect_visible) ditolak",
+                any("kunci tak dikenal (text" in x
+                    for x in sp({"action": "expect_visible", "selector": "#a", "text": "x"})))
+    ok &= check("expect_text text kosong ditolak (cocok dgn halaman mana pun)",
+                sp({"action": "expect_text", "text": ""}) == ["`text` kosong"])
+    ok &= check("select value kosong ditolak",
+                sp({"action": "select", "selector": "#c", "value": ""}) == ["`value` kosong"])
+    ok &= check("selector bukan string ditolak",
+                sp({"action": "click", "selector": 3}) == ["`selector` wajib (string)"])
+    ok &= check("area 'FO' (terbaca BO) ditolak",
+                any("`area` 'FO'" in x for x in sp({"action": "goto", "area": "FO", "path": "/"})))
+    ok &= check("path tanpa '/' ditolak",
+                any("diawali '/'" in x for x in sp({"action": "goto", "path": "index.php"})))
+    ok &= check("path + url bersamaan ditolak",
+                any("bersamaan" in x for x in sp({"action": "goto", "path": "/", "url": "{fo}/"})))
+    for bad in ("5", 0, True, 1.5):
+        ok &= check(f"timeout_ms {bad!r} ditolak",
+                    any("timeout_ms" in x for x in sp({"action": "wait_for_text", "text": "a",
+                                                        "timeout_ms": bad})))
+    ok &= check("placeholder tak dikenal di text ditolak",
+                any("{module}" in x for x in sp({"action": "expect_text", "text": "{module} ok"})))
+    ok &= check("placeholder di selector ditolak (tak disubstitusi)",
+                any("selector tak disubstitusi" in x
+                    for x in sp({"action": "click", "selector": "#{mod}-btn"})))
+    ok &= check("placeholder sah di path/url/text/value lolos",
+                sp({"action": "goto", "url": "{bo}/x?m={mod}"}) == []
+                and sp({"action": "expect_text", "text": "{browser} {fo}"}) == [])
+    # Integrasi discover_scenarios: satu catatan per file, semua langkah cacat disebut, spec gugur
+    good = {"name": "g", "steps": [{"action": "goto", "path": "/"},
+                                   {"action": "expect_text", "text": "x"}]}
+    bad = {"name": "b", "steps": [{"action": "goto", "path": "/"},
+                                  {"action": "click"},
+                                  {"action": "expect_text", "txt": "x"}]}
+    found, notes = _disc({"good.json": good, "bad.json": bad})
+    ok &= check("spec cacat dilewati, spec sah tetap jalan", _names(found) == ["g"])
+    ok &= check("satu catatan menyebut langkah 1 dan 2",
+                len(notes) == 1 and notes[0].startswith("bad.json: langkah 1 (click)")
+                and "langkah 2 (expect_text)" in notes[0] and notes[0].endswith("— dilewati"))
+    found, notes = _disc({"a.json": _sp(requires=["b"]), "bad.json": bad})
+    ok &= check("spec yang requires spec cacat ikut dilewati (prasyarat dilewati)",
+                found == [] and any("prasyarat dilewati (b)" in n for n in notes))
+    found, notes = _disc(_bankwire_specs())
+    ok &= check("spec bankwire lolos tanpa catatan", notes == [] and len(found) == 5)
+    return ok
+
+
 def test_cap4_discover():
     ok = True
     print("\n[CAP-4: discover_scenarios — requires, urutan Kahn, catatan]")
@@ -3985,6 +4049,7 @@ def main():
     ok &= test_cap7_worker_dispatch()
     ok &= test_cap7_worker_main_inprocess()
     ok &= test_cap7_worker_spawn()
+    ok &= test_step_problems()
     ok &= test_cap4_discover()
     ok &= test_cap4_select()
     ok &= test_cap4_main()

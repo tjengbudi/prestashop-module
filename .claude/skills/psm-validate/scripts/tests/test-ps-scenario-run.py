@@ -100,6 +100,37 @@ def main():
     ok &= check("entri given {sh:...} -> diterima",
                 mod.validate_scenario(_scen(given=[{"sh": "chmod 0555 /x"}])) is None)
 
+    # --- lint bentuk (sebelum boot): kunci salah ketik, tipe, prefix diketik ---
+    v = mod.validate_scenario
+    ok &= check("kunci top-level salah ketik (givne) ditolak",
+                "kunci tak dikenal (givne" in (v(_scen(givne=["x"])) or ""))
+    ok &= check("description/note top-level sah",
+                v(_scen(description="d", note="n")) is None)
+    ok &= check("name bukan string ditolak", v(_scen(name=5)) is not None)
+    ok &= check("given bukan list ditolak", v(_scen(given="UPDATE x")) == "`given` harus list")
+    ok &= check("given SQL kosong ditolak", v(_scen(given=["  "])) is not None)
+    ok &= check("given objek berkunci lain ditolak", v(_scen(given=[{"sh": "x", "y": 1}])) is not None)
+    ok &= check("given sh kosong ditolak", v(_scen(given=[{"sh": ""}])) is not None)
+    ok &= check("then berkunci salah ketik ditolak",
+                "berkunci tak dikenal (expcet" in (v(_scen(then=[{"query": "q", "expect": "1",
+                                                                  "expcet": "2"}])) or ""))
+    ok &= check("then query bukan string ditolak",
+                v(_scen(then=[{"query": 1, "expect": "1"}])) is not None)
+    for bad in (None, True, [1], {"a": 1}):
+        ok &= check(f"then expect {bad!r} ditolak",
+                    v(_scen(then=[{"query": "q", "expect": bad}])) is not None)
+    ok &= check("then expect angka sah", v(_scen(then=[{"query": "q", "expect": 0}])) is None)
+    ok &= check("tabel ps_ diketik di then ditolak",
+                "{prefix}" in (v(_scen(then=[{"query": "SELECT 1 FROM `ps_orders`",
+                                              "expect": "1"}])) or ""))
+    ok &= check("tabel ps_ diketik di given ditolak",
+                v(_scen(given=["update ps_configuration set value=1"])) is not None)
+    ok &= check("nilai 'ps_checkout' (nama module) tak dianggap tabel",
+                v(_scen(then=[{"query": "SELECT 1 FROM {prefix}module WHERE name='ps_checkout'",
+                               "expect": "1"}])) is None)
+    ok &= check("given sh berisi ps_ tak dicek (bukan SQL)",
+                v(_scen(given=[{"sh": "mysql -e 'SELECT 1 FROM ps_x'"}])) is None)
+
     # --- discover_scenarios: cacat DILEWATI dgn catatan, tak menggagalkan lapis ---
     with tempfile.TemporaryDirectory() as td:
         sd = Path(td) / mod.SCENARIO_DIR

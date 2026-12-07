@@ -53,6 +53,10 @@ yang sama, *Then* yang sama, tanpa menambah atau mengurangi assertion:
 - pola BO lintas-versi dan `requires`: `<skills-dir>/psm-validate/references/e2e-quickstart.md`;
 - bentuk skenario Lapis 5: `uv run <skills-dir>/psm-validate/scripts/ps-scenario-run.py --help`.
 
+Sesudah spec ditulis, sebelum source disentuh: `uv run <skills-dir>/psm-validate/scripts/ps-spec-lint.py
+<module-path>` sampai exit 0 — spec yang dilewati lapisnya (salah ketik, field kosong) tak pernah
+merah karena alasan yang benar.
+
 Spec itu merah sampai fungsinya diterapkan — itu yang diharapkan (loop TDD Lapis 4). Menulis
 spec dari seksi Penerimaan bukan revisi rencana. Skenario yang ternyata tak bisa ditulis seperti
 dinyatakan (aksi tak tersedia, halaman tak ada di satu versi) = revisi rencana: kembali ke

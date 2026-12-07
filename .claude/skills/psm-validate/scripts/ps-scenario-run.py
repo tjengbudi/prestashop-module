@@ -27,6 +27,10 @@ Bentuk skenario (`<module>/tests/scenarios/*.json`):
                "expect": "1"}]
   }
 
+Kunci lain (top-level selain name/description/given/when/then/note; entri `then` selain
+query/expect/note), tipe yang salah, atau tabel `ps_` yang diketik = skenario dilewati dgn
+catatan — terbaca sebelum boot lewat `ps-spec-lint.py`.
+
 `{prefix}` disubstitusi dari `database_prefix` instalasi — skenario tak boleh mengetik `ps_`,
 karena toko nyata sering memakai prefix lain dan skenario yang mengetiknya akan hijau palsu
 (query menunjuk tabel yang tak ada -> error -> tertangkap, tapi hanya kalau kita menggerbang;
@@ -128,27 +132,65 @@ def discover_scenarios(module_dir):
     return scenarios, notes
 
 
+SCENARIO_KEYS = ("name", "description", "given", "when", "then", "note")
+THEN_KEYS = ("query", "expect", "note")
+# Nama tabel ber-prefix `ps_` yang diketik langsung (bukan `{prefix}`): hanya posisi tabel, supaya
+# nilai seperti `name = 'ps_checkout'` (nama module) tak ikut tertangkap.
+_HARDCODED_PREFIX_RE = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+`?ps_\w", re.IGNORECASE)
+
+
 def validate_scenario(data):
-    """Return None bila bentuknya sah, atau alasan satu baris kenapa tidak."""
+    """Return None bila bentuknya sah, atau alasan satu baris kenapa tidak.
+
+    Pemilik aturan bentuk skenario Lapis 5 — dicek sebelum boot (`discover_scenarios`, juga
+    `ps-spec-lint.py`), jadi kunci salah ketik (`givne`: kondisi tak pernah dibentuk, skenario
+    lolos palsu) atau `ps_` yang diketik tak menunggu container."""
     if not isinstance(data, dict):
         return "bukan objek JSON"
-    if not data.get("name"):
+    if not isinstance(data.get("name"), str) or not data["name"]:
         return "tanpa `name`"
+    extra = sorted(k for k in data if k not in SCENARIO_KEYS)
+    if extra:
+        return f"kunci tak dikenal ({', '.join(extra)}; sah: {', '.join(SCENARIO_KEYS)})"
     when = data.get("when", "none")
     if when not in WHEN_ACTIONS:
         return f"`when` tak dikenal: {when!r} — sah: {'|'.join(WHEN_ACTIONS)}"
-    for g in data.get("given", []):
+    given = data.get("given", [])
+    if not isinstance(given, list):
+        return "`given` harus list"
+    sqls = []
+    for g in given:
         if isinstance(g, dict):
             if "sh" not in g:
                 return "entri `given` objek tanpa kunci `sh`"
+            if set(g) != {"sh"}:
+                return "entri `given` objek hanya boleh berkunci `sh`"
+            if not isinstance(g["sh"], str) or not g["sh"].strip():
+                return "entri `given` `sh` harus string tak kosong"
         elif not isinstance(g, str):
             return "entri `given` harus string SQL atau {\"sh\": ...}"
+        elif not g.strip():
+            return "entri `given` SQL kosong"
+        else:
+            sqls.append(g)
     then = data.get("then", [])
     if not isinstance(then, list) or not then:
         return "`then` kosong — skenario tanpa assertion tak membuktikan apa pun"
     for a in then:
         if not isinstance(a, dict) or "query" not in a or "expect" not in a:
             return "entri `then` harus {\"query\": ..., \"expect\": ...}"
+        extra = sorted(k for k in a if k not in THEN_KEYS)
+        if extra:
+            return f"entri `then` berkunci tak dikenal ({', '.join(extra)}; sah: {', '.join(THEN_KEYS)})"
+        if not isinstance(a["query"], str) or not a["query"].strip():
+            return "entri `then` `query` harus string tak kosong"
+        e = a["expect"]
+        if isinstance(e, bool) or not isinstance(e, (str, int, float)):
+            return f"entri `then` `expect` harus string atau angka (dapat {e!r})"
+        sqls.append(a["query"])
+    for sql in sqls:
+        if _HARDCODED_PREFIX_RE.search(sql):
+            return f"nama tabel `ps_` diketik langsung — pakai `{{prefix}}`: {sql.strip()[:60]!r}"
     return None
 
 

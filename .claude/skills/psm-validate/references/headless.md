@@ -82,6 +82,7 @@ Objek JSON kecil, bukan prosa: `status` (`complete`|`blocked`), path laporan, pa
 plus `e2e_smoke_only` bila E2E jalan), plus:
 
 - `release` dan, mode rilis, `release_grade` (disalin dari agregat).
+- `spec_notes`: catatan `ps-spec-lint.py` Fase 0 (`e2e.notes` + `scenario.notes`), daftar kosong bila bersih — pemanggil memperbaikinya sebagai kelas `spec` sebelum memanggil validate lagi.
 - Berhenti di review dini: `stopped_at: "fase-0"`, `adversarial_errors`, dan path file adversarial (Review dini, di atas). Tanpa itu kedua field absen.
 - `versions: {<ver>: {e2e_state, reason}}` dan `not_run_cells`, disalin dari agregat ber-`--session
   <t>`; versi ber-`reached: false` mempertahankan `e2e_state`-nya dan, kecuali `fail`, mendapat

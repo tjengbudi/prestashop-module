@@ -117,7 +117,13 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
      {"action": "goto", "area": "fo", "path": "/"},
      {"action": "expect_visible", "selector": "#header"}
    ]}
+Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
+| url]; expect_visible, click, click_optional [selector]; expect_text [text]; fill [selector,
+value — "" boleh]; select [selector, value]; wait_for_text [text, timeout_ms opsional];
+expect_no_fatal, expect_no_console_error, screenshot [—]. Kunci lain, kunci wajib yang
+absen/kosong, atau placeholder tak dikenal = spec dilewati dgn catatan (terbaca sebelum boot).
 Placeholder yang disubstitusi di `path`/`url`/`text`/`value`: {mod} {fo} {bo} {browser}.
+`selector` TIDAK disubstitusi — placeholder di sana ditolak.
 Area default `fo`. {browser} = engine aktif — pakai untuk nama data unik per-browser
 (dalam satu step lockstep engine berbagi satu DB; duplikat data = temuan memblok palsu).
 Hanya di pass konfirmasi sesudah run paralel (`rerun-seq`, fallback login BO) {browser} =
@@ -199,6 +205,29 @@ ASSERT_ACTIONS = tuple(a for a in SUPPORTED_ACTIONS
 # misattribusi. Ia konklusif hanya lewat bo_authed (halaman authed benar-benar tercapai).
 # Sisanya (expect_visible/expect_text/click/fill) butuh sesi & tetap tak konklusif tanpa auth.
 SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal")
+# Kunci langkah per aksi: (wajib, opsional) selain `action` dan `note` (komentar bebas). Dicek
+# discover_scenarios SEBELUM boot — dulu langkah tanpa `selector`, kunci salah ketik
+# (`selecter`), atau `area` "FO" (terbaca BO) baru ketahuan sesudah container boot, atau tak
+# pernah: `text` kosong cocok dgn halaman mana pun. Kunci di luar daftar aksinya = salah ketik
+# atau aksi yang salah pilih (mis. `text` pada expect_visible), jadi ditolak, tak diabaikan.
+STEP_KEYS = {
+    "goto": ((), ("area", "path", "url")),
+    "expect_no_fatal": ((), ()),
+    "expect_visible": (("selector",), ()),
+    "expect_text": (("text",), ()),
+    "expect_no_console_error": ((), ()),
+    "click": (("selector",), ()),
+    "click_optional": (("selector",), ()),
+    "fill": (("selector", "value"), ()),
+    "select": (("selector", "value"), ()),
+    "wait_for_text": (("text",), ("timeout_ms",)),
+    "screenshot": ((), ()),
+}
+STEP_COMMON_KEYS = ("action", "note")
+AREAS = ("fo", "bo")
+PLACEHOLDERS = ("mod", "fo", "bo", "browser")       # yang diganti substitute()
+SUBSTITUTED_KEYS = ("path", "url", "text", "value")  # `selector` TIDAK disubstitusi
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 # Tombol "lanjut" interstitial "Invalid token" BO: legacy 1.7/8 `a.btn-continue`, Symfony
 # "I understand the risk(s)" (9.x). Dipakai smoke universal; spec authored boleh menyalinnya.
 BO_TOKEN_INTERSTITIAL_CONTINUE = 'a.btn-continue, :is(a,button):has-text("I understand the risk")'
@@ -491,6 +520,56 @@ def deleted_specs(module_dir):
 SMOKE_NAME = "psm-universal-smoke"  # nama smoke built-in: dicadangkan, selalu jalan pertama
 
 
+def step_problems(step):
+    """Masalah isi satu langkah (aksinya sudah dikenal) — list teks, kosong = sah.
+
+    Pemilik aturan bentuk langkah; `run_steps` tak mengulanginya (spec yang lolos ke sana
+    sudah sah). Pasangan: STEP_KEYS, AREAS, PLACEHOLDERS.
+    """
+    action = step["action"]
+    req, opt = STEP_KEYS[action]
+    out = []
+    extra = sorted(k for k in step if k not in STEP_COMMON_KEYS and k not in req and k not in opt)
+    if extra:
+        allowed = ", ".join(req + opt) or "tak ada selain action/note"
+        out.append(f"kunci tak dikenal ({', '.join(extra)}; sah: {allowed})")
+    for k in req:
+        v = step.get(k)
+        if not isinstance(v, str):
+            out.append(f"`{k}` wajib (string)")
+        elif not v and not (action == "fill" and k == "value"):  # fill "" = mengosongkan field
+            out.append(f"`{k}` kosong")
+    for k in opt:
+        if k in step and k != "timeout_ms" and not isinstance(step[k], str):
+            out.append(f"`{k}` harus string")
+    if action == "goto":
+        if "area" in step and step["area"] not in AREAS:
+            out.append(f"`area` {step['area']!r} tak dikenal (sah: {', '.join(AREAS)})")
+        if "path" in step and "url" in step:
+            out.append("`path` dan `url` bersamaan — `url` menang, `path` diabaikan; pilih satu")
+        path = step.get("path")
+        if isinstance(path, str) and path and not path.startswith("/"):
+            out.append(f"`path` {path!r} harus diawali '/'")
+    if "timeout_ms" in step:
+        t = step["timeout_ms"]
+        if isinstance(t, bool) or not isinstance(t, int) or t < 1:
+            out.append(f"`timeout_ms` harus bilangan bulat >= 1 (dapat {t!r})")
+    for k in ("selector",) + SUBSTITUTED_KEYS:
+        v = step.get(k)
+        if not isinstance(v, str):
+            continue
+        names = _PLACEHOLDER_RE.findall(v)
+        if k == "selector" and names:
+            out.append(f"`selector` memuat placeholder ({', '.join('{' + n + '}' for n in names)}) "
+                       "— selector tak disubstitusi, jadi tertulis apa adanya")
+            continue
+        bad = [n for n in names if n not in PLACEHOLDERS]
+        if bad:
+            out.append(f"placeholder tak dikenal di `{k}` ({', '.join('{' + n + '}' for n in bad)}; "
+                       f"sah: {' '.join('{' + n + '}' for n in PLACEHOLDERS)})")
+    return out
+
+
 def _effective_name(f, data):
     """Nama efektif spec: `name` bila isi file objek JSON ber-`name` string tak kosong, else stem
     file (juga untuk file yang gagal dibaca/di-parse atau isinya bukan objek JSON)."""
@@ -556,8 +635,8 @@ def _tarjan(nodes, edges):
 def discover_scenarios(module_dir):
     """Muat spec authored dari <module>/tests/e2e/*.json. Return (scenarios, notes).
 
-    Spec tak valid (JSON rusak / tanpa 'steps' list / aksi tak dikenal) DILEWATI
-    dengan catatan — tak crash, tak diam-diam hilang. Validasi aksi di sini supaya
+    Spec tak valid (JSON rusak / tanpa 'steps' list / aksi tak dikenal / isi langkah cacat
+    menurut `step_problems`) DILEWATI dengan catatan — tak crash, tak diam-diam hilang. Validasi aksi di sini supaya
     typo (mis. 'expect_visable') tak pernah terbaca hijau. Spec yang DIHAPUS tapi masih
     tercatat git juga dicatat: kalau tidak, menghapus uji yang merah menaikkan `ready`.
 
@@ -607,6 +686,12 @@ def discover_scenarios(module_dir):
         if unknown:
             per_file.append((f.name, f"{f.name}: aksi tak dikenal ({', '.join(unknown)}) — "
                              f"dilewati; sah: {', '.join(SUPPORTED_ACTIONS)}"))
+            dropped_names.add(_effective_name(f, data))
+            continue
+        bad_steps = [f"langkah {i} ({s['action']}): {'; '.join(probs)}"
+                     for i, s in enumerate(steps) for probs in [step_problems(s)] if probs]
+        if bad_steps:
+            per_file.append((f.name, f"{f.name}: {' | '.join(bad_steps)} — dilewati"))
             dropped_names.add(_effective_name(f, data))
             continue
         # Spec tanpa satu pun aksi expect_* tak menegakkan apa pun — ia tetap DIJALANKAN
