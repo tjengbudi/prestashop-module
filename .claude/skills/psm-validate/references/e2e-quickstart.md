@@ -172,6 +172,9 @@ Rujukan otoritatif: `uv run scripts/ps-e2e-run.py --help`.
 
 ### Pola BO lintas-versi (tanpa ini, skenario configure gagal di 1.7/8)
 
+Katalog selector & route core yang sudah terbukti per versi (BO, checkout FO, jebakan):
+`references/e2e-selectors.md`. Pola di bawah adalah contoh pemakaiannya.
+
 Verified vs flashlight `1.7.8.11`/`8.1.6-nginx`/`9.1.4-nginx`: `goto` ke configure legacy
 (`index.php?controller=AdminModules&configure={mod}`) memunculkan interstitial
 **"Invalid security token"** di 1.7/8 (dismiss: `a.btn-continue`) tapi tidak di 9
