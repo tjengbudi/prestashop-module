@@ -76,15 +76,17 @@ Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninj
 
 ## Delegasi (default)
 
-**Kapan.** Lintas versi, di awal **Fase 2** — setelah source berhenti dipatch (patch Fase 1
-membasikan review). Kegagalan tier 1 memicu **loop-balik** ke Fase 1 (tier 0): kembalian lensa
+**Kapan.** Lintas versi, di dua titik. **Fase 0 (review dini)**: sebelum lapis Docker apa pun,
+supaya cacat ketahuan sebelum bukti E2E dibayar (`run-phases.md` > Fase 0). **Awal Fase 2**:
+konfirmasi — hanya bila plan kanonik tak me-reuse, yaitu isi module (cakupan `layers`: tanpa
+dokumentasi dan spec `tests/e2e/`) berubah sejak review terakhir (patch Fase 1 membasikan review). Kegagalan tier 1 memicu **loop-balik** ke Fase 1 (tier 0): kembalian lensa
 yang belum digabung **dibuang** saat itu, tak pernah digabung sesudah patch, dan keempat lensa
 di-spawn lagi di awal Fase 2 berikutnya — kecuali plan kanonik (flag sama tanpa `--per-version`,
 termasuk `--session <t>`) me-reuse adversarial (dan `reviewed.multistore` sama dengan keputusan
 efektif) atau lensa dari `source_fingerprint` plan yang sama
 masih belum digabung (syarat & perintah persisnya: `references/run-phases.md` > Fase 2).
 Kembalian yang di-spawn di bawah `source_fingerprint` lain juga dibuang. Stop konvergensi (dan
-headless yang berhenti sebelum Fase 2) tetap men-spawn lensa sebelum wrap-up. Spawn keempatnya **dalam satu giliran** supaya jalan paralel; selagi
+headless yang berhenti sebelum Fase 2) tetap men-spawn lensa sebelum wrap-up, kecuali plan kanonik me-reuse adversarial (biasanya hasil Fase 0). Spawn keempatnya **dalam satu giliran** supaya jalan paralel; selagi
 mereka bekerja, lanjutkan lapis skrip Fase 2. Agregat **tak boleh** jalan sebelum keempat
 kembalian digabung.
 
@@ -110,7 +112,7 @@ kembalian digabung.
 **Jangan** beri path `<psm_reports_dir>`, output skrip, ringkasan lapis lain, atau temuan
 lensa lain. Satu kalimat "Lapis 1 hijau" saja sudah mencemari konteks yang dibayar mahal.
 
-**Gabung (orkestrator, sekali, di wrap-up).** Setelah keempatnya kembali: validasi tiap kembalian
+**Gabung (orkestrator: di akhir Fase 0, dan sekali di wrap-up bila Fase 2 men-spawn).** "Plan terakhir" di bawah = plan kanonik tempat lensa di-spawn (Fase 0: plan Fase 0-nya). Setelah keempatnya kembali: validasi tiap kembalian
 terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` bila ada, lalu:
 
 1. **Lapis 3 baru menggantikan Lapis 3 lama.** Buang dari `findings` yang ada tiap temuan yang
@@ -127,7 +129,9 @@ terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` 
    **sesudah** gabungan ini, SKILL.md > Lapis 4).
 4. `versions` top-level = **union** cakupan keempat peninjau + cakupan lama **hanya bila** ada
    temuan visual yang dipertahankan.
-5. Cap top-level `reviewed: {"session": "<t>", "source_fingerprint": "<plan terakhir>", "multistore": "<ya|tidak|none>"}`
+5. Cap top-level `reviewed: {"session": "<t>", "source_fingerprint": "<plan terakhir>", "layers_fingerprint": "<layers_fingerprint plan terakhir>", "multistore": "<ya|tidak|none>"}`
+   (`layers_fingerprint` = field plan yang sama namanya; dengannya plan menilai kesegaran review dari isi,
+   bukan mtime — tanpanya plan jatuh ke aturan mtime lama)
    (`multistore` = keputusan efektif yang diterima lensa, selalu ditulis; file tanpa key ini = pra-fitur) —
    menandai review ini dikerjakan di sesi ini; mode rilis (`run-phases.md` > Kesegaran bukti &
    mode rilis) hanya menerima file adversarial ber-`reviewed.session` sesi ini. Tulis balik

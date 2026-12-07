@@ -4,6 +4,15 @@ Dipakai skill produsen yang memanggil psm-validate sebagai gerbang verifikasi (p
 
 `<plan>` = artefak rencana skill pemanggil (`.psm-develop-plan.md`, `.psm-cross-plan.md`, `.psm-optimize-plan.md`); `<by>` = nama skill pemanggil.
 
+## Review dini
+
+psm-validate menjalankan Lapis 3 (review adversarial empat lensa) di **Fase 0**, sebelum lapis
+Docker mana pun (`run-phases.md` > Fase 0) — itu pengganti review kode terpisah sebelum
+validate; jangan tambahkan review lain di antaranya. Temuan `error`-nya dirute dengan kelas di
+bawah (biasanya `kode` atau `desain`). Validate headless yang berhenti di sana mengembalikan
+`stopped_at: "fase-0"` dan path file adversarial: baca temuannya dari file itu, rute, patch, lalu
+panggil validate lagi.
+
 ## Patokan
 
 "Perilaku dan alur program" = yang dinyatakan `<plan>` yang sudah disetujui — fungsi, data, hook, tabel, config, urutan langkah pengguna di FO/BO, pesan, kondisi — bukan kode saat ini. Budi mengizinkan jalur cepat (`infra`, `spec`, `kode`) tanpa review loop dan tanpa gerbang persetujuan **selama perilaku dan alur program tak berubah**: tanpa persetujuan dulu, bukan tanpa laporan.

@@ -1207,6 +1207,23 @@ def layer_versions(payload):
     return None
 
 
+def _reviewed_layers_fp(payload):
+    """`reviewed.layers_fingerprint` file adversarial (Lapis 3), atau None.
+
+    Cap ini ditulis orkestrator saat menggabung lensa (adversarial-lens.md > Gabung) =
+    `layers_fingerprint` plan saat lensa di-spawn — cakupan "layers", jadi spec `tests/e2e/`
+    dan dokumentasi tak membasikan review, sama seperti Lapis 1/2/5. Inilah yang membuat review
+    dini (Fase 0) tetap terpakai di Fase 2 bila sesudahnya hanya spec E2E yang diperbaiki.
+    Hanya file berbentuk list-versi (adversarial); None -> pemanggil jatuh ke gerbang mtime lama
+    (file adversarial lama tanpa cap ini).
+    """
+    if not isinstance(payload.get("versions"), list):
+        return None
+    reviewed = payload.get("reviewed")
+    fp = reviewed.get("layers_fingerprint") if isinstance(reviewed, dict) else None
+    return fp if isinstance(fp, str) and fp else None
+
+
 def _layer_stamps(payload, requested):
     """[(ver, evidence)] untuk tiap versi diminta yang ADA di file lapis, atau None.
 
@@ -1295,11 +1312,16 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None, *, current
         if why:
             return {"reuse": False, "reason": why, "path": str(p)}
     stamps = _layer_stamps(payload, requested) if (current is not None and is_obj) else None
+    reviewed_fp = _reviewed_layers_fp(payload) if (current is not None and is_obj) else None
     if stamps is not None:
         changed = [ver for ver, ev in stamps if ev.get("source_fingerprint") != current]
         if changed:
             return {"reuse": False, "path": str(p),
                     "reason": f"isi module berubah sejak bukti ({', '.join(changed)})"}
+    elif reviewed_fp is not None:
+        if reviewed_fp != current:
+            return {"reuse": False, "path": str(p),
+                    "reason": "isi module berubah sejak review Lapis 3"}
     else:
         try:
             age = p.stat().st_mtime
@@ -1350,7 +1372,7 @@ def plan_layer(path, requested, src_mtime, src_path, provenance=None, *, current
     missing = sorted(set(requested) - covered)
     if missing:
         return {"reuse": False, "reason": f"cakupan kurang: {', '.join(missing)}", "path": str(p)}
-    if stamps is not None:
+    if stamps is not None or reviewed_fp is not None:
         return {"reuse": True, "reason": "isi module sama dgn saat bukti & cakupan versi cocok",
                 "path": str(p)}
     return {"reuse": True, "reason": "lebih baru dari module & cakupan versi cocok", "path": str(p)}
