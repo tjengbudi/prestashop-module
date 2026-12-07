@@ -99,6 +99,9 @@ kembalian digabung.
 - baris keputusan multistore efektif (SKILL.md > On Activation #3), persis salah satu:
   `multistore: ya (source: keputusan)`, `multistore: tidak (source: keputusan)`,
   `multistore: none (source: no decision)` — fallback inline memakai baris yang sama;
+- `document_output_language` dari `<cfg>`: bahasa semua teks temuan (deskripsi, dampak,
+  saran perbaikan); id, enum, dan nama field JSON tetap apa adanya — fallback inline memakai
+  aturan yang sama;
 - perintah: id temuan berawalan `adv-<lensa>-` (`sec`, `cart`, `xver`, `perf`) supaya tak
   bertabrakan, dan kembalikan **HANYA JSON** — jangan menulis file apa pun;
 - perintah: **hanya membaca source** — jangan jalankan uji Docker, skrip psm-validate,

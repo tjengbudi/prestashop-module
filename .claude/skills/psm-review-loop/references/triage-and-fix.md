@@ -9,9 +9,10 @@ The orchestrating agent's prompt gives you these values. Nothing else from that 
 - `{skill-root}`: psm-review-loop's folder, which holds `scripts/review-round.py`.
 - `<round-dir>`: this round's folder. Its `merged.json` holds `run_id`, `round` (N below), and the validated findings.
 - `<skills-dir>`: the folder holding the sibling psm-* skills. `{project-root}`: the project working directory.
-- `communication_language`: the language for your questions to Budi.
+- `communication_language`: the language for your questions to Budi. Follow it exactly as configured, including any constraints it states; do not drift into another language or dialect.
+- `document_output_language`: the language for every fix and memlog entry you write.
 
-Write fixes and memlog entries in the language `<doc>` already uses, and do not translate text you do not change. Append to the memlog only through `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type <type> --text "<doc-tag> <text>"`: every entry you write starts with `<doc-tag>`. Never edit or reorder existing entries.
+Write fixes and memlog entries in `document_output_language`. If `<doc>` is written in another language, only the parts you write or change use it; do not translate text you do not change. Machine tokens (`<!-- psm:… -->` markers, status values such as `direncanakan`, JSON fields) stay as they are. Append to the memlog only through `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type <type> --text "<doc-tag> <text>"`: every entry you write starts with `<doc-tag>`. Never edit or reorder existing entries.
 
 ## Triage a round
 
