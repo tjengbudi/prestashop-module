@@ -7,8 +7,12 @@
 
 Why: skills load `communication_language` once, at activation. A long session gets its context
 compacted, the summary drops the rule, and the model drifts into another language or dialect
-(seen 2026-12-08 on a local model in omp, six minutes after a compaction). `AGENTS.md` (omp, opencode, Codex, ...) and `CLAUDE.md` (Claude Code) are
-re-loaded as standing instructions, so a rule written there survives compaction.
+(seen 2026-12-08 on a local model in omp, six minutes after a compaction). Standing
+instructions survive compaction:
+- `CLAUDE.md` — Claude Code re-reads it from disk after compaction;
+- `AGENTS.md` — omp, opencode, Codex, ... (system prompt; omp task subagents drop it);
+- `.omp/RULES.md` — omp sticky rule, sent with every request and to task subagents. It gets a
+  shorter, differently worded form: omp drops sticky paragraphs already present in a context file.
 
 The rule lives in one marked block; everything else in the file is left untouched:
 
@@ -24,7 +28,7 @@ The rule lives in one marked block; everything else in the file is left untouche
 Values come from resolve-psm-config.py (same resolution every psm skill uses).
 
 Usage:
-  uv run write-agent-rules.py --project-root /abs/path [--files AGENTS.md,CLAUDE.md] [--dry-run]
+  uv run write-agent-rules.py --project-root /abs/path [--files AGENTS.md,CLAUDE.md,.omp/RULES.md] [--dry-run]
 
 Output: JSON {"status": "ok"|"error", "communication_language", "document_output_language",
               "files": [{"path", "action": created|updated|appended|unchanged|error, "error"?}]}
@@ -39,7 +43,11 @@ from pathlib import Path
 START = "<!-- psm:agent-rules:start (managed by psm-setup; change it by re-running psm-setup) -->"
 START_PREFIX = "<!-- psm:agent-rules:start"
 END = "<!-- psm:agent-rules:end -->"
-DEFAULT_FILES = ("AGENTS.md", "CLAUDE.md")
+DEFAULT_FILES = ("AGENTS.md", "CLAUDE.md", ".omp/RULES.md")
+# omp sticky rules: carried on every request and given to task subagents (which drop AGENTS.md).
+# omp omits always-apply paragraphs already contained in a context file, so these get a
+# differently worded one-paragraph form instead of a copy of the AGENTS.md block.
+COMPACT_FILES = (".omp/RULES.md",)
 
 
 def load_resolver():
@@ -52,12 +60,21 @@ def load_resolver():
     return mod
 
 
-def build_block(comm, doc):
+def build_block(comm, doc, compact=False):
     """Return the managed block (no trailing newline).
 
     The language values are copied verbatim from psm-setup's answers — no per-language rules
     here; what to allow or exclude belongs in the configured value itself.
     """
+    if compact:
+        return "\n".join([
+            START,
+            f"Language rule (psm-setup): always talk to the user in {comm}; write every document"
+            f" and artifact in {doc}. Keep to this for the whole session, after every compaction,"
+            " and in every subagent; never drift into another language or dialect unless the user"
+            " asks.",
+            END,
+        ])
     lines = [
         START,
         "## Language",
@@ -90,7 +107,7 @@ def apply_block(text, block):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Write the psm language rule into AGENTS.md/CLAUDE.md.",
+    ap = argparse.ArgumentParser(description="Write the psm language rule into AGENTS.md, CLAUDE.md and .omp/RULES.md.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project-root", required=True, help="Real project root (contains _bmad/)")
     ap.add_argument("--files", default=",".join(DEFAULT_FILES),
@@ -112,11 +129,10 @@ def main(argv=None):
 
     cfg = load_resolver().resolve(root, warn_ms_default=False)
     comm, doc = cfg["communication_language"], cfg["document_output_language"]
-    block = build_block(comm, doc)
-
     results, failed = [], False
     for name in names:
         path = root / name
+        block = build_block(comm, doc, compact=name in COMPACT_FILES)
         text = path.read_text(encoding="utf-8") if path.exists() else None
         try:
             if text is None:
@@ -128,6 +144,7 @@ def main(argv=None):
             failed = True
             continue
         if action != "unchanged" and not args.dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(new, encoding="utf-8")
         results.append({"path": str(path), "action": action})
 
