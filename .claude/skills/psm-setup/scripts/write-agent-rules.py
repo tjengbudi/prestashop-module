@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = ["pyyaml"]
 # ///
-"""Write the psm language rule into the project's agent instruction files.
+"""Write the psm agent rules (language + psm skill files) into the project's agent instruction files.
 
 Why: skills load `communication_language` once, at activation. A long session gets its context
 compacted, the summary drops the rule, and the model drifts into another language or dialect
@@ -48,6 +48,9 @@ DEFAULT_FILES = ("AGENTS.md", "CLAUDE.md", ".omp/RULES.md")
 # omp omits always-apply paragraphs already contained in a context file, so these get a
 # differently worded one-paragraph form instead of a copy of the AGENTS.md block.
 COMPACT_FILES = (".omp/RULES.md",)
+# Where agents park fixes to psm skill files so the next install (which overwrites
+# .claude/skills/psm-*) does not silently drop them; install-psm.py backs up and reports too.
+PATCH_DIR = "_bmad-output/psm-skill-patches"
 
 
 def load_resolver():
@@ -61,7 +64,8 @@ def load_resolver():
 
 
 def build_block(comm, doc, compact=False):
-    """Return the managed block (no trailing newline).
+    """Return the managed block (no trailing newline): the language rule plus the rule that
+    psm skill files are not edited in place without a saved patch.
 
     The language values are copied verbatim from psm-setup's answers — no per-language rules
     here; what to allow or exclude belongs in the configured value itself.
@@ -73,6 +77,9 @@ def build_block(comm, doc, compact=False):
             f" and artifact in {doc}. Keep to this for the whole session, after every compaction,"
             " and in every subagent; never drift into another language or dialect unless the user"
             " asks.",
+            "Skill files (psm-setup): `.claude/skills/psm-*` belong to the psm repo and the next"
+            " install overwrites them, so never leave a change there unrecorded: first save it as a"
+            f" patch in `{PATCH_DIR}/`, log it in the memlog, and tell the user.",
             END,
         ])
     lines = [
@@ -86,6 +93,15 @@ def build_block(comm, doc, compact=False):
         "- Never drift into another language or dialect unless the user asks.",
         "- Machine tokens (code, file names, config keys, JSON fields, `<!-- psm:… -->` markers)"
         " stay as they are.",
+        "",
+        "## psm skill files",
+        "",
+        "- `.claude/skills/psm-*` come from the psm repo; the next psm install overwrites them, so an"
+        " edit made only here is lost.",
+        "- If a psm script or skill blocks the work, first save the change as a patch in"
+        f" `{PATCH_DIR}/<date>-<skill>-<file>.patch` (`git diff --no-index` against the original"
+        " works when the file is untracked), log one memlog line naming the patch, and tell the"
+        " user so it can go into the psm repo. Only then apply it here.",
         END,
     ]
     return "\n".join(lines)

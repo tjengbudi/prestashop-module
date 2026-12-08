@@ -659,6 +659,36 @@ def main():
                               "--session", "BAD"], capture_output=True, text=True)
         ok &= check("--session salah bentuk -> exit 2", rp5.returncode == 2)
 
+    # Artefak kerja BUKAN sasaran Lapis 1. `eval(` di fixture Layer 5 dan kalimat dokumen
+    # rencana pernah memvonis module bersih jadi tidak-siap-rilis; saringannya
+    # (is_artifact) hilang sekali dalam tulis-ulang scanner tanpa ketahuan — tak ada yang
+    # mengujinya.
+    with tempfile.TemporaryDirectory() as td9:
+        t9 = Path(td9)
+        amod = make_module(t9, "artifactmod", GOOD_MAIN)
+        (amod / "tests").mkdir()
+        (amod / "tests" / "index.php").write_text("<?php", encoding="utf-8")
+        (amod / "tests" / "scenarios").mkdir()
+        (amod / "tests" / "scenarios" / "index.php").write_text("<?php", encoding="utf-8")
+        (amod / "tests" / "scenarios" / "stub.json").write_text(
+            json.dumps({"sh": "php -r 'eval(\"class PSM_Stub {}\");'"}), encoding="utf-8")
+        (amod / ".psm-develop-plan.json").write_text(
+            json.dumps({"note": "HOOK_DISPLAYORDERDETAIL digantikan displayOrderDetail di 9.1"}),
+            encoding="utf-8")
+
+        def ids9(mod_dir, ver="9.1"):
+            r, _ = run_scan(mod_dir, ver)
+            return [f["id"] for f in r["versions"][ver]["findings"]]
+
+        ok &= check("fixture tests/ dan dokumen .psm-* tak dinilai Lapis 1",
+                    "fn-eval" not in ids9(amod) and "hook-orderdetail-var" not in ids9(amod))
+        (amod / "artifactmod.php").write_text(
+            GOOD_MAIN + "<?php\neval($src);\n", encoding="utf-8")
+        hits = [f for f in run_scan(amod, "9.1")[0]["versions"]["9.1"]["findings"]
+                if f["id"] == "fn-eval"]
+        ok &= check("eval() di SOURCE module tetap memblok (saringan tak melebar)",
+                    bool(hits) and hits[0]["occurrences"][0]["file"].endswith("artifactmod.php"))
+
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

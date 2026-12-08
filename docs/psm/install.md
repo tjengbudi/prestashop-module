@@ -58,10 +58,12 @@ BMad akan mengunduh module dari GitHub, menyalin skills ke `.claude/skills/`, da
 **Opsi B — manual**
 
 ```bash
-git clone https://github.com/<owner>/prestashop-module /tmp/psm-installer
-cp -r /tmp/psm-installer/.claude/skills/psm-* /path/ke/project-kamu/.claude/skills/
+git clone --depth 1 https://github.com/<owner>/prestashop-module /tmp/psm-installer
+python3 /tmp/psm-installer/install-psm.py --project /path/ke/project-kamu   # --dry-run dulu bila ragu
 rm -rf /tmp/psm-installer
 ```
+
+Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi perbaikan yang dibuat agen langsung di project hilang diam-diam (2026-12-08 di bankwire: harness Lapis 4/5 rusak berjam-jam). `install-psm.py` menyalin dan memperbarui seperti biasa, tapi file project yang berbeda dari install terakhir dicadangkan dulu ke `_bmad-output/psm-skill-backup/<waktu>/` beserta `local-changes.patch` (untuk dibawa ke repo psm), file sisa versi lama dilaporkan (`--prune` mencadangkan lalu menghapusnya), dan manifest `.claude/skills/.psm-install-manifest.json` dicatat supaya install berikutnya bisa membedakan versi lama yang tak disentuh dari editan lokal. Agen sendiri diminta menyimpan patch di `_bmad-output/psm-skill-patches/` sebelum mengubah file skill (aturan di blok `AGENTS.md` yang ditulis psm-setup).
 
 > Bila `.claude/skills/` belum ada: `mkdir -p /path/ke/project-kamu/.claude/skills/`
 

@@ -118,10 +118,15 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
      {"action": "expect_visible", "selector": "#header"}
    ]}
 Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
-| url]; expect_visible, click, click_optional [selector]; expect_text [text]; fill [selector,
-value — "" boleh]; select [selector, value]; wait_for_text [text, timeout_ms opsional];
-expect_no_fatal, expect_no_console_error, screenshot [—]. Kunci lain, kunci wajib yang
-absen/kosong, atau placeholder tak dikenal = spec dilewati dgn catatan (terbaca sebelum boot).
+| url]; expect_visible, click, click_optional, dispatch_click [selector]; expect_absent
+[selector, timeout_ms opsional]; expect_text [text]; fill [selector, value — "" boleh];
+select [selector, value]; wait_for_text [text, timeout_ms opsional]; php [code];
+expect_no_fatal, reset_console_baseline, screenshot [—]; expect_no_console_error [ignore
+opsional = regex pesan yang ditoleransi, tetap dihitung di laporan]. Kunci
+lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewati dgn
+catatan (terbaca sebelum boot). `code` langkah `php` = potongan PHP tanpa `<?php`,
+di-exec MENTAH di container PS — placeholder tak disubstitusi di sana, `require`
+config.inc.php (atau init.php) ditulis oleh spec sendiri bila butuh kerangka PrestaShop.
 Placeholder yang disubstitusi di `path`/`url`/`text`/`value`: {mod} {fo} {bo} {browser}.
 `selector` TIDAK disubstitusi — placeholder di sana ditolak.
 Area default `fo`. {browser} = engine aktif — pakai untuk nama data unik per-browser
@@ -182,9 +187,17 @@ _spec.loader.exec_module(fl)
 DEFAULT_BROWSERS = "chromium,firefox"
 RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")  # bentuk fl.RUN_ID (uuid4 hex 12)
 SUPPORTED_ENGINES = fl.SUPPORTED_ENGINES  # pemilik tunggal: ps-flashlight-run (normalizer sel)
-SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_text",
-                     "expect_no_console_error", "click", "click_optional", "fill", "select",
-                     "wait_for_text", "screenshot")
+SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_absent",
+                     "expect_text", "expect_no_console_error", "click", "click_optional",
+                     "dispatch_click", "fill", "select", "wait_for_text", "screenshot",
+                     # `reset_console_baseline` = pindahkan baseline error console ke titik
+                     # langkah (cabangnya di `run_steps`): infrastruktur pengukuran, BUKAN
+                     # assertion — ia tak masuk ASSERT_ACTIONS sebab tak menegakkan apa pun.
+                     "reset_console_baseline",
+                     # `php` = pasang premis di container PS (cabangnya di `run_steps`):
+                     # bukan assertion browser, jadi tak masuk ASSERT_ACTIONS, tapi
+                     # kegagalannya tetap VONIS — premis yang tak terpasang = uji yang gagal.
+                     "php")
 # Aksi yang benar-benar MENEGAKKAN sesuatu. goto/click/fill/screenshot menggerakkan browser
 # tapi tak menyatakan apa pun soal benar/salah — `click` cuma membuktikan tombolnya ADA, bukan
 # hasilnya benar. Diturunkan dari SUPPORTED_ACTIONS supaya aksi expect_* yang ditambahkan nanti
@@ -204,6 +217,9 @@ ASSERT_ACTIONS = tuple(a for a in SUPPORTED_ACTIONS
 # login gagal itu halaman login, bukan halaman BO module → memblok atas derau console login =
 # misattribusi. Ia konklusif hanya lewat bo_authed (halaman authed benar-benar tercapai).
 # Sisanya (expect_visible/expect_text/click/fill) butuh sesi & tetap tak konklusif tanpa auth.
+# `php` & `reset_console_baseline` BUKAN aksi browser: langkahnya memutuskan sendiri
+# konklusivitasnya di cabangnya (eksekusi container / geser indeks ctx), jadi mereka
+# tak butuh — dan tak boleh — masuk daftar ini.
 SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal")
 # Kunci langkah per aksi: (wajib, opsional) selain `action` dan `note` (komentar bebas). Dicek
 # discover_scenarios SEBELUM boot — dulu langkah tanpa `selector`, kunci salah ketik
@@ -214,14 +230,18 @@ STEP_KEYS = {
     "goto": ((), ("area", "path", "url")),
     "expect_no_fatal": ((), ()),
     "expect_visible": (("selector",), ()),
+    "expect_absent": (("selector",), ("timeout_ms",)),
     "expect_text": (("text",), ()),
-    "expect_no_console_error": ((), ()),
+    "expect_no_console_error": ((), ("ignore",)),
+    "reset_console_baseline": ((), ()),
     "click": (("selector",), ()),
     "click_optional": (("selector",), ()),
+    "dispatch_click": (("selector",), ()),
     "fill": (("selector", "value"), ()),
     "select": (("selector", "value"), ()),
     "wait_for_text": (("text",), ("timeout_ms",)),
     "screenshot": ((), ()),
+    "php": (("code",), ()),
 }
 STEP_COMMON_KEYS = ("action", "note")
 AREAS = ("fo", "bo")
@@ -244,8 +264,21 @@ WAIT_TEXT_TIMEOUT_MS = 15000      # default `wait_for_text`; step boleh menimpan
 WAIT_TEXT_POLL_MS = 250           # jeda antar-cek; polling dipilih agar permukaan `page` yang
                                   # dituntut tetap sama dengan aksi lain (count() saja), jadi
                                   # logika ini tetap teruji dengan page-tiruan.
+REFETCH_TIMEOUT_MS = 15000        # batas `expect_no_fatal` mengambil ulang body mentah lewat
+                                  # APIRequestContext bila listener `response` melewatkan
+                                  # navigasi yang dipicu klik
 SETTLE_TIMEOUT_MS = 15000         # batas tunggu settle (networkidle login BO / 'load'
                                   # sebelum expect_text) — BO polling XHR, jangan tunggu selamanya
+
+# `dispatch_click`: event `click` di-dispatch LANGSUNG ke elemen, tanpa actionability /
+# hit-testing Playwright. Kontrol yang dekorasi CSS-nya menelan pointer — switch Yes/No
+# HelperForm contohnya, knob `<a class="slide-button btn">` plus label berposisi absolut —
+# bikin `page.click` menunggu "receives events" selamanya sementara `expect_visible` dengan
+# senang hati menyebut elemen itu visible. MouseEvent ditulis eksplisit (bukan
+# page.dispatch_event) supaya bubbles/cancelable/view tegas: listener ter-delegasi di
+# document — cara BO PrestaShop memasang handler-nya — ikut kepicu.
+DISPATCH_CLICK_JS = ("(el) => el.dispatchEvent(new MouseEvent('click', "
+                     "{bubbles: true, cancelable: true, view: window}))")
 
 # --- Browser paralel (CAP-7, cell-contract.md > Parallel browsers) -------------------------
 WORKER_FLAG = "--engine-worker"
@@ -321,6 +354,39 @@ def _capture_body(ctx, resp):
         sink[resp.url] = resp.text()
     except Exception:  # noqa: BLE001 — body tak terbaca (redirect/non-teks); degrade jujur
         pass
+
+
+def _refetch_document(page, ctx):
+    """Body MENTAH URL halaman saat ini lewat APIRequestContext, atau None.
+
+    Dipakai hanya bila navigasi yang dipicu KLIK tidak meninggalkan body di `ctx['doc']`:
+    `_track_document` (listener `response`) best-effort, karena Playwright sync baru
+    mendispatch event saat ada panggilan API yang memompa event loop — memompa lewat
+    `wait_for_load_state` di titik pakai kadang tak cukup, dan `expect_no_fatal` lalu jatuh
+    tak-konklusif (versi `ready` ikut jatuh atas sesuatu yang sebenarnya tak diukur).
+
+    `page.context.request` memakai cookie jar konteks yang sama, jadi halaman bersesi (BO,
+    halaman order, guest tracking) dirender sama; yang dibaca `APIResponse.text()` — body
+    MENTAH, BUKAN `page.content()` — karena DOM terserialisasi menutup tag yang terbuka, sehingga
+    fatal yang memotong render justru tak terbaca (lihat `fatal_sign_in`).
+
+    Degradasi sadar: URL yang hanya lahir dari POST (form sekali-pakai dengan pesan flash) bisa
+    dirender beda dari respons aslinya — ini permintaan GET ulang, bukan respons navigasi tadi,
+    jadi pemakainya MENANDAI hasilnya di pesan langkah. Ambil gagal (URL kosong, timeout,
+    non-teks) -> None.
+    """
+    url = getattr(page, "url", None)
+    request = getattr(getattr(page, "context", None), "request", None)
+    if not url or request is None:
+        return None
+    try:
+        text = request.get(url, timeout=REFETCH_TIMEOUT_MS).text()
+    except Exception:  # noqa: BLE001 — tanpa body tak ada yang dinilai
+        return None
+    sink = ctx.get("doc")
+    if sink is not None and text is not None:
+        sink[url] = text
+    return text
 
 # Dijalankan DI DALAM container flashlight setelah healthy: salin + install module
 # (TANPA phpstan — coding-standard adalah wilayah Lapis 2). $MOD_NAME dari env.
@@ -954,6 +1020,14 @@ def run_steps(page, steps, ctx):
     membaca error JS/console yang ditangkap drive_engine (ctx['console_sink'] sejak
     ctx['console_base']). Screenshot otomatis diambil sesudah goto & pada kegagalan bila
     ctx['screenshot_dir'] diset; aksi eksplisit `screenshot` juga tersedia.
+    `expect_absent` = kebalikan `expect_visible`: yang dinilai KETIADAAN yang BERTAHAN, jadi
+    pemindaian berjalan sepanjang batas (`timeout_ms`, default SETTLE_TIMEOUT_MS).
+    `dispatch_click` = event `click` di-dispatch langsung ke elemen lewat DISPATCH_CLICK_JS,
+    tanpa hit-testing. `reset_console_baseline` = geser ctx['console_base'] ke titik langkah.
+    `php` = pasang premis di container PS lewat ctx['shop_exec'] (descriptor eksekusi
+    JSON-safe dari sesi yang di-boot runner); exit != 0 = gagal KONKLUSIF, tanpa eksekutor =
+    tak menilai. Aksi non-browser (`php`, `reset_console_baseline`) konklusivitasnya tak
+    bergantung login BO.
     """
     results = []
     area = "fo"
@@ -986,6 +1060,10 @@ def run_steps(page, steps, ctx):
                     except Exception:  # noqa: BLE001 — pompa best-effort
                         pass
                     body = (ctx.get("doc") or {}).get(getattr(page, "url", None))
+                    via = ""
+                    if body is None:
+                        body = _refetch_document(page, ctx)
+                        via = " (via ulang-ambil GET)" if body is not None else ""
                     if body is None:
                         # Tanpa body mentah halaman ini, tak ada penilaian jujur —
                         # jangan menebak dari page.content() (lihat fatal_sign_in).
@@ -993,11 +1071,38 @@ def run_steps(page, steps, ctx):
                                             "body respons mentah tak tertangkap — fatal tak dinilai", area))
                     else:
                         results.append(_res(action, fatal_sign_in(body) is None, conclusive,
-                                            _fatal_message(last_status, body), area))
+                                            _fatal_message(last_status, body) + via, area))
             elif action == "expect_visible":
                 sel = step.get("selector", "")
                 vis = page.locator(sel).first.is_visible()
                 results.append(_res(action, bool(vis), conclusive, f"visible={bool(vis)} sel={sel}", sel))
+            elif action == "expect_absent":
+                # Kebalikan expect_visible: "tak boleh muncul". Yang dinilai adalah KETIADAAN
+                # yang BERTAHAN, jadi pemindaian berjalan SEPANJANG batas, bukan satu baca di
+                # detik pertama — BO 8/9 dan app FO React menyelipkan opsi setelah dokumen
+                # selesai, dan membaca sekali akan hijau persis pada opsi yang ternyata muncul
+                # 2 detik kemudian. Spec boleh memperpendek lewat timeout_ms (menunggu
+                # ketiadaan = membayar jeda tanpa bukti ekstra bila halaman sudah stabil).
+                sel = step.get("selector", "")
+                limit_ms = int(step.get("timeout_ms", SETTLE_TIMEOUT_MS))
+                try:
+                    page.wait_for_load_state("load", timeout=limit_ms)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion tetap jalan
+                    pass
+                deadline = time.monotonic() + (limit_ms / 1000.0)
+                present = False
+                while True:
+                    try:
+                        # filter(visible=True): yang display:none bukan kehadiran — template
+                        # BO dan FO menaruh kandidat opsi tersembunyi.
+                        present = page.locator(sel).filter(visible=True).count() > 0
+                    except Exception:  # noqa: BLE001 — selector tak cocok = memang absent
+                        present = False
+                    if present or time.monotonic() >= deadline:
+                        break
+                    time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
+                results.append(_res(action, not present, conclusive,
+                                    f"absent={not present} sel={sel}", sel))
             elif action == "expect_text":
                 try:
                     # Settle pasca submit/redirect: tanpa ini konten halaman LAMA
@@ -1014,10 +1119,45 @@ def run_steps(page, steps, ctx):
                 results.append(_res(action, present, conclusive, f"text present={present}: {txt[:50]}", area))
             elif action == "expect_no_console_error":
                 errs = ctx.get("console_sink", [])[ctx.get("console_base", 0):]
-                sample = "; ".join((e.get("text", "") or "")[:60] for e in errs[:3])
-                results.append(_res(action, len(errs) == 0, conclusive,
-                                    f"{len(errs)} error console/JS" + (f": {sample}" if errs else ""),
-                                    "browser-console"))
+                # `ignore` = pola regex (case-insensitive) atas PESAN yang ditoleransi: derau
+                # lingkungan sandbox (host luar tanpa DNS, widget pihak-ketiga, stringifikasi
+                # objek oleh Playwright), bukan cacat halaman. `reset_console_baseline`
+                # memisahkan WAKTU, `ignore` memisahkan IDENTITAS pesan; keduanya dihitung, jadi
+                # tak ada pesan yang lenyap tanpa jejak. Regex rusak = TAK menilai, bukan lulus.
+                ignore = step.get("ignore")
+                pat = None
+                if ignore:
+                    try:
+                        pat = re.compile(str(ignore), re.IGNORECASE)
+                    except re.error:
+                        results.append(_res(action, False, False,
+                                            f"`ignore` bukan regex sah: {ignore} — error console "
+                                            "tak dinilai", "browser-console"))
+                if pat is not None or not ignore:
+                    kept = [e for e in errs if pat is None or not pat.search(e.get("text") or "")]
+                    skipped = len(errs) - len(kept)
+                    sample = "; ".join((e.get("text", "") or "")[:60] for e in kept[:3])
+                    results.append(_res(action, len(kept) == 0, conclusive,
+                                        f"{len(kept)} error console/JS"
+                                        + (f" ({skipped} diabaikan oleh ignore)" if skipped else "")
+                                        + (f": {sample}" if kept else ""),
+                                        "browser-console"))
+            elif action == "reset_console_baseline":
+                # Pindahkan baseline error console ke SINI: derau yang sudah lewat (mis. aset
+                # 404 dari halaman install) berhenti dihitung, TANPA membutkan halaman dari
+                # error baru sesudahnya. Hanya menggeser indeks ctx — bukan interaksi browser,
+                # jadi konklusivitasnya tak bergantung login BO; tanpa penangkap console ia
+                # TAK menilai, bukan pura-pura sukses.
+                sink = ctx.get("console_sink")
+                if sink is None:
+                    results.append(_res(action, False, False,
+                                        "mesin tanpa penangkap console — baseline tak dipindah",
+                                        "browser-console"))
+                else:
+                    ctx["console_base"] = len(sink)
+                    results.append(_res(action, True, True,
+                                        f"baseline error console dimuat ulang di {len(sink)} pesan",
+                                        "browser-console"))
             elif action == "click":
                 page.click(step.get("selector", ""))
                 results.append(_res(action, True, conclusive, "clicked", step.get("selector", "")))
@@ -1031,6 +1171,19 @@ def run_steps(page, steps, ctx):
                     results.append(_res(action, True, conclusive, "clicked (elemen ada)", sel))
                 else:
                     results.append(_res(action, True, conclusive, "dilewati — elemen tak ada", sel))
+            elif action == "dispatch_click":
+                # Klik TANPA actionability/hit-testing: `click` di-dispatch langsung ke elemen
+                # lewat DISPATCH_CLICK_JS, BUKAN page.click. Switch Yes/No HelperForm
+                # contohnya — knob `<a class="slide-button btn">` + label berposisi absolut —
+                # membuat page.click menunggu "receives events" selamanya sementara
+                # expect_visible dengan senang hati menyebutnya visible. Aktivasi tetap jalan
+                # (radio tercentang, `change` terpicu, form terkirim nilai), yang dilewati
+                # hanya hit-testing koordinat. Locator.evaluate: selector Playwright (mis.
+                # `text=`) tetap sah dan hanya "attached" yang ditunggu, bukan actionable.
+                sel = step.get("selector", "")
+                page.locator(sel).evaluate(DISPATCH_CLICK_JS)
+                results.append(_res(action, True, conclusive,
+                                    "clicked (dispatch, tanpa hit-testing)", sel))
             elif action == "fill":
                 page.fill(step.get("selector", ""), substitute(step.get("value", ""), ctx))
                 results.append(_res(action, True, conclusive, "filled", step.get("selector", "")))
@@ -1063,6 +1216,32 @@ def run_steps(page, steps, ctx):
             elif action == "screenshot":
                 _snap(page, ctx, f"{idx:02d}-shot")
                 results.append(_res(action, True, conclusive, "screenshot diambil", ctx.get("screenshot_dir", "")))
+            elif action == "php":
+                # INFRASTRUKTUR premis, bukan assertion browser: menjalankan potongan PHP
+                # (tanpa `<?php`, boleh multi-baris) di CONTAINER PS yang sama dengan sesi
+                # browser ini — ctx['shop_exec'] = descriptor eksekusi JSON-safe yang dibangun
+                # runner dari sesi yang ia boot, jadi worker paralel memakai container yang
+                # sama tanpa menyalakan sesi baru. Spec butuh ini untuk state yang tak pernah
+                # terbentuk lewat browser (baris ps_configuration, marker, trigger DB) atau
+                # yang bentuk BO-nya beda total antar versi. Exit != 0 / PHP fatal = premis
+                # uji TAK terpasang → gagal KONKLUSIF: memasang premis adalah bagian dari
+                # test, bukan scaffolding yang layak dimaafkan. Tanpa eksekutor (mode manual
+                # tanpa handle container) ia TAK menilai. `code` dipakai MENTAH: whitelist
+                # substitusi tetap `path`/`url`/`text`/`value` saja.
+                code = step.get("code", "")
+                exec_spec = ctx.get("shop_exec")
+                if not code.strip():
+                    results.append(_res(action, False, False,
+                                        "langkah php tanpa `code` — tak dieksekusi", "shop"))
+                elif not exec_spec:
+                    results.append(_res(action, False, False,
+                                        "mesin tanpa eksekutor container — langkah php tak "
+                                        "dijalankan", "shop"))
+                else:
+                    ok, out = _exec_in_shop(exec_spec, code, int(exec_spec.get("timeout", 120)))
+                    results.append(_res(action, bool(ok), True,
+                                        "php ok" if ok else f"php gagal: {str(out)[:160]}",
+                                        "shop"))
             else:
                 # Backstop discover_scenarios: aksi tak dikenal TIDAK boleh terbaca lolos —
                 # ok=False + conclusive=False -> masuk kanal inconclusive, bukan silent pass.
@@ -1981,6 +2160,40 @@ def _step_error(sub_phase, reason):
     return f"{sub_phase}: {' '.join(str(reason).split())[:200]}"
 
 
+def _exec_in_shop(exec_spec, code, timeout):
+    """Jalankan potongan PHP (tanpa `<?php`) di container PS — infrastruktur langkah `php`.
+
+    Return (ok, output). Badan PHP naik lewat env (`-e PSM_PHP_CODE=...`) lalu dipanggil
+    `php -r "$PSM_PHP_CODE"`: ekspansi parameter shell TIDAK rekursif, jadi `$` di badan PHP
+    aman tanpa quoting, dan `php -r` tak meninggalkan file sementara di container.
+    `exec_spec` = descriptor dari `_shop_exec_spec`; hanya kunci yang benar-benar dibaca
+    `fl._exec` yang terisi.
+    """
+    try:
+        cp = fl._exec(exec_spec, {"PSM_PHP_CODE": code}, 'php -r "$PSM_PHP_CODE"', timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"timeout {timeout}s menjalankan php di container"
+    return cp.returncode == 0, ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+
+
+def _shop_exec_spec(session, timeout):
+    """Descriptor eksekusi container yang BISA menyeberang ke worker paralel (serial JSON-safe).
+
+    ctx diserialisasi ke `<engine>.spec.json` (pass lockstep), jadi ia tak boleh membawa
+    closure maupun objek session hidup: yang dibawa cuma kunci yang dibaca `fl._exec`, lalu
+    tiap worker mengeksekusi di container yang sama dari situ. `session` None (tanpa handle
+    container) -> None, dan langkah `php` menandai dirinya tak menilai alih-alih pura-pura
+    sukses.
+    """
+    if not session:
+        return None
+    return {"mode": session.get("mode") or "docker",
+            "ps_container": session.get("ps_container"),
+            "compose_file": session.get("compose_file"),
+            "project": session.get("project"),
+            "timeout": int(timeout)}
+
+
 def container_step(session, name, script_fn, timeout, mod_name, sentinel=None):
     """Satu sub-fase snapshot/reset = SATU fl._exec di fase `name` (timeout `--timeout`, env
     MOD_NAME). Return None bila sukses, else entri errors. Gagal = timeout, exception (memuat
@@ -2596,7 +2809,12 @@ def _post_boot(res, session, mod_name, full_ver, browsers, scenarios, *, ps_doma
             Path(screenshot_dir) / re.sub(r"[^A-Za-z0-9_.-]", "_", full_ver))
     ctx = {"fo": fo, "bo": bo, "mod": mod_name, "nav_timeout": nav_timeout,
            "admin_email": admin_email, "admin_password": admin_password, "bo_authed": False,
-           "screenshot_dir": ver_shot_dir}
+           "screenshot_dir": ver_shot_dir,
+           # Eksekutor container untuk langkah `php`: SESI YANG SAMA dengan yang di-drive
+           # browser ini (descriptor JSON-safe, bukan objek session — ctx ikut terserialisasi
+           # ke <engine>.spec.json milik worker paralel). Runner tak pernah menyalakan
+           # container kedua; tanpa sesi (mode manual) None => langkah `php` tak menilai.
+           "shop_exec": _shop_exec_spec(session, op_timeout)}
 
     def reset():
         return reset_routine(session, mod_name, fo, bo, scenarios, op_timeout=op_timeout,

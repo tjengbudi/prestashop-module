@@ -36,9 +36,11 @@ karena toko nyata sering memakai prefix lain dan skenario yang mengetiknya akan 
 (query menunjuk tabel yang tak ada -> error -> tertangkap, tapi hanya kalau kita menggerbang;
 lebih baik tak punya permukaannya).
 
-ISOLASI: DB di-snapshot SEKALI sesudah install, lalu DIPULIHKAN sebelum tiap skenario. Tanpa
-itu skenario jadi urut-bergantung — yang satu meninggalkan jejak untuk berikutnya — dan
-"deterministik" tinggal klaim. Snapshot/restore memakai mysqldump/mysql yang ada di image.
+ISOLASI: DB di-snapshot SEKALI sesudah install, lalu DIPULIHKAN — bersama cache runtime di
+`var/cache` — sebelum tiap skenario. Tanpa itu skenario jadi urut-bergantung — yang satu
+meninggalkan jejak untuk berikutnya — dan "deterministik" tinggal klaim. Snapshot/restore
+memakai mysqldump/mysql yang ada di image; cache dikuras dengan rm -rf folder cache milik
+container itu sendiri (php-fpm tidak dihentikan, cache dibangun ulang proses berikutnya).
 
 Exit: 0 = jalan (atau degrade jujur: Docker/image absen), 1 = ada skenario gagal,
 2 = error input (skenario cacat bentuk, module bukan folder, versi tak dikenal).
@@ -76,7 +78,30 @@ fl = load_sibling(_HERE / "ps-flashlight-run.py", "ps_flashlight_run")
 SCENARIO_DIR = "tests/scenarios"
 WHEN_ACTIONS = ("none", "install", "upgrade", "uninstall", "reset")
 BASELINE_PATH = "/tmp/psm-scenario-baseline.sql"
+# Restore MySQL saja tidak cukup: var/cache/prod bertahan lintas proses PHP dan berisi keadaan
+# SEBELUM restore — container Symfony ter-compile, class_index, pool terjemahan, dan (bila toko
+# menyalakan `ps_cache_enable`) nilai `ps_configuration` lewat adapter Filesystem. Kode core
+# (`Configuration::get()`, `Module::getHooks()`, rantai `runUpgradeModule`) lalu membaca dunia
+# lama padahal DB sudah kembali ke snapshot: fixture yang menanam baris lewat SQL tak terlihat,
+# dan `when: upgrade` memutuskan dari state yang salah. Yang dikuras hanya jalur cache container
+# ini (bukan folder container lain); `test` di ujungnya adalah beban bukti — rc!=0 berarti
+# direktorinya masih ada, jadi kegagalan terbaca sebagai "cache belum kosong", bukan asumsi.
+# Dibuktikan di 1.7.8.11 + 8.1.6 + 9.1.4: sesudah dikuras HTTP BO/FO tetap melayang dan
+# `bin/console prestashop:module upgrade bankwire` pulang "succeeded" — folder dibangun ulang
+# dengan pemilik www-data yang sama.
+CACHE_PURGE = ('rm -rf /var/www/html/var/cache/prod /var/www/html/var/cache/dev; '
+               'test ! -e /var/www/html/var/cache/prod -a ! -e /var/www/html/var/cache/dev')
 SQL_TIMEOUT = 120
+
+# Batas potongan detail langkah & pesan galat. 200/400 pernah memotong pesan intinya:
+# `bin/console` menaruh notice/exception di depan lalu blok usage Symfony di belakang, jadi
+# laporan cuma menyisakan baris usage — alasan sebenarnya hilang sebelum sampai ke laporan.
+DETAIL_LIMIT = 2000
+
+# Penanda console ABORT DI CORE (galat PHP/Symfony, bukan module yang menolak aksi). Muncul di
+# output `when` berarti aksinya tidak pernah selesai: menilai `then` di atasnya akan melaporkan
+# kegagalan produk atas puing yang ditinggalkan core, bukan atas aksi yang diuji.
+CORE_ABORT_MARKS = ("Undefined index", "Error thrown while running command")
 
 # Prelude shell: baca kredensial DB dari parameters.php (seragam di 1.7.8/8.1/9.1) lalu
 # ekspor sebagai variabel. Host bisa berbentuk "host:port" — dipisah di sini, bukan di tiap
@@ -227,15 +252,24 @@ def snapshot_db(session):
     """Dump DB sekali sesudah install. Return (ok, pesan)."""
     cp = _sh(session, f'$MYSQLDUMP --single-transaction --routines > {BASELINE_PATH} 2>/dev/null')
     if cp.returncode != 0:
-        return False, f"mysqldump gagal (rc={cp.returncode}): {(cp.stderr or '').strip()[-200:]}"
+        return False, f"mysqldump gagal (rc={cp.returncode}): {(cp.stderr or '').strip()[-DETAIL_LIMIT:]}"
     return True, ""
 
 
 def restore_db(session):
-    """Pulihkan DB ke snapshot. Inilah yang membuat skenario tak urut-bergantung."""
+    """Pulihkan DB ke snapshot + kuras cache runtime. Return (ok, pesan).
+
+    Restore MySQL saja membuat skenario tak urut-bergantung, tapi belum membuatnya membaca
+    keadaan `given`: cache runtime masih berisi keadaan sebelum restore (lihat CACHE_PURGE).
+    Purge yang gagal pulang (False, pesan) — runner menandainya tak konklusif dengan sebab
+    yang jelas, bukan sebagai kegagalan module.
+    """
     cp = _sh(session, f'$MYSQL < {BASELINE_PATH} 2>/dev/null')
     if cp.returncode != 0:
         return False, f"restore snapshot gagal (rc={cp.returncode})"
+    cp = _sh(session, CACHE_PURGE)
+    if cp.returncode != 0:
+        return False, f"cache runtime gagal dikuras (rc={cp.returncode})"
     return True, ""
 
 
@@ -243,7 +277,7 @@ def run_sql(session, sql):
     """Jalankan satu pernyataan SQL. Return (ok, stderr-terpotong)."""
     payload = sql.replace("'", "'\\''")
     cp = _sh(session, f"$MYSQL -e '{payload}' 2>&1")
-    return cp.returncode == 0, (cp.stdout or "").strip()[-200:]
+    return cp.returncode == 0, (cp.stdout or "").strip()[-DETAIL_LIMIT:]
 
 
 def query_scalar(session, sql):
@@ -255,20 +289,50 @@ def query_scalar(session, sql):
     cp = _sh(session, f"$MYSQL -N -B -e '{payload}'")
     out = (cp.stdout or "").strip()
     if cp.returncode != 0:
-        return False, ((cp.stderr or "") + " " + out).strip()[-200:]
+        return False, ((cp.stderr or "") + " " + out).strip()[-DETAIL_LIMIT:]
     # -N -B: tanpa header, dipisah tab. Ambil sel pertama baris pertama.
     first = out.splitlines()[0] if out.splitlines() else ""
     return True, first.split("\t")[0] if first else ""
+
+
+def _step_detail(cp, limit=DETAIL_LIMIT):
+    """Detail langkah shell: stdout DAN stderr, terpotong dari ekor.
+
+    Mengambil stdout-saja membuang pesan intinya: `given` berupa shell/PHP menulis galat
+    (parse error, permission denied) di stderr sementara stdout terisi keluaran lain, jadi
+    langkah terbaca baik padahal programnya tidak pernah jalan.
+    """
+    parts = [p for p in ((cp.stdout or "").strip(), (cp.stderr or "").strip()) if p]
+    return "\n".join(parts)[-limit:]
+
+
+def _core_abort(detail):
+    """Penanda abort-core di output `when` ('' bila bersih)."""
+    for mark in CORE_ABORT_MARKS:
+        if mark in (detail or ""):
+            return mark
+    return ""
 
 
 def module_action(session, mod_name, action, timeout):
     """Jalankan aksi siklus-hidup module lewat bin/console. Return (ok, output-terpotong)."""
     if action == "none":
         return True, ""
+    if action in ("upgrade", "reset"):
+        # Hangatkan Module::$_INSTANCE sebelum console jalan. ModuleCore::__construct() (1.7.8
+        # classes/module/Module.php:346-360) men-null-kan Module::$modules_cache bila
+        # Context::controller BUKAN Controller; dengan instance dingin buku yang ditulis
+        # initUpgradeModule() (:525) cuma berisi 2 kunci, runUpgradeModule() lalu membaca
+        # `number_upgraded` (:572) dan `upgraded_to` (:589) yang tidak ada, notice PHP 7 berubah
+        # jadi exception, dan upgradeModuleVersion() (:590) tidak pernah jalan — rantai upgrade
+        # mati di tengah. Menyentuh file utama module membuat
+        # ModuleRepository::getModule() mengambil cabang filemtime -> rebuild ->
+        # LegacyModule::getInstanceByName(), yang mengisi $_INSTANCE sebelum initUpgradeModule.
+        fl._exec(session, {}, f'touch /var/www/html/modules/{mod_name}/{mod_name}.php', timeout)
     cmd = (f'cd /var/www/html && php -d memory_limit=-1 bin/console prestashop:module '
            f'--no-interaction {action} {mod_name} 2>&1')
     cp = fl._exec(session, {}, cmd, timeout)
-    return cp.returncode == 0, (cp.stdout or "").strip()[-400:]
+    return cp.returncode == 0, _step_detail(cp)
 
 
 def run_scenario(session, scenario, mod_name, prefix, timeout):
@@ -284,7 +348,7 @@ def run_scenario(session, scenario, mod_name, prefix, timeout):
     for g in scenario.get("given", []):
         if isinstance(g, dict):
             cp = fl._exec(session, {}, g["sh"], timeout)
-            good, detail = cp.returncode == 0, (cp.stdout or cp.stderr or "").strip()[-200:]
+            good, detail = cp.returncode == 0, _step_detail(cp)
             label = f"sh: {g['sh'][:60]}"
         else:
             good, detail = run_sql(session, substitute_prefix(g, prefix))
@@ -301,7 +365,13 @@ def run_scenario(session, scenario, mod_name, prefix, timeout):
     good, detail = module_action(session, mod_name, when, timeout)
     out["steps"].append({"phase": "when", "step": when, "ok": good, "detail": detail})
     # `when` yang gagal BUKAN otomatis tak konklusif: "upgrade menolak jalan di kondisi ini"
-    # bisa jadi persis yang diuji. Biarkan `then` yang memutuskan.
+    # bisa jadi persis yang diuji. Biarkan `then` yang memutuskan — KECUALI console-nya abort
+    # di core (CORE_ABORT_MARKS): aksinya tidak pernah selesai, jadi `then` akan menilai puing
+    # yang ditinggalkan core, bukan keadaan yang dimaksud skenario.
+    abort = _core_abort(detail)
+    if abort:
+        out.update(ok=False, conclusive=False, note=f"core abort: {abort}")
+        return out
 
     for a in scenario.get("then", []):
         good, actual = query_scalar(session, substitute_prefix(a["query"], prefix))
