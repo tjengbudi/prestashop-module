@@ -56,9 +56,15 @@ def main():
         root = project(td)
         rc, res, _ = run(["--project-root", str(root)])
         agents = (root / "AGENTS.md").read_text()
-        ok &= check("file absen -> AGENTS.md & CLAUDE.md dibuat",
-                    rc == 0 and [f["action"] for f in res["files"]] == ["created", "created"]
+        rules = (root / ".omp" / "RULES.md").read_text()
+        ok &= check("file absen -> AGENTS.md, CLAUDE.md & .omp/RULES.md dibuat",
+                    rc == 0 and [f["action"] for f in res["files"]] == ["created"] * 3
                     and (root / "CLAUDE.md").read_text() == agents)
+        ok &= check(".omp/RULES.md: satu paragraf, kalimat beda dari AGENTS.md, isian sama",
+                    "always talk to the user in standard Indonesian, no javanese;" in rules
+                    and "write every document and artifact in English" in rules
+                    and not any(ln and ln in agents for ln in rules.splitlines()
+                                if not ln.startswith("<!--")))
         ok &= check("bahasa percakapan dari config.user.yaml (overlay menang)",
                     "Talk to the user in: standard Indonesian, no javanese" in agents
                     and res["communication_language"] == "standard Indonesian, no javanese")
@@ -98,7 +104,7 @@ def main():
         rc, res, _ = run(["--project-root", str(root)])
         ok &= check("penanda rusak -> file tak disentuh, exit 1, file lain tetap diproses",
                     rc == 1 and res["status"] == "error" and (root / "AGENTS.md").read_text() == broken
-                    and res["files"][0]["action"] == "error" and res["files"][1]["action"] == "created")
+                    and [f["action"] for f in res["files"]] == ["error", "created", "created"])
 
     with tempfile.TemporaryDirectory() as td:
         root = project(td)
