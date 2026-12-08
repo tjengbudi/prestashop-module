@@ -18,6 +18,7 @@ Installs and configures a BMad module into a project. Module identity (name, cod
 - **`{project-root}/_bmad/config.yaml`** — shared project config: core settings at root (e.g. `output_folder`, `document_output_language`) plus a section per module with metadata and module-specific values.
 - **`{project-root}/_bmad/config.user.yaml`** — personal settings intended to be gitignored. `user_name`, `communication_language`, and any module variable marked `user_setting: true` in `assets/module.yaml` live exclusively here; the merge script routes them, so they never land in `config.yaml`.
 - **`{project-root}/_bmad/module-help.csv`** — registers module capabilities for the help system.
+- **`{project-root}/AGENTS.md`** and **`{project-root}/CLAUDE.md`** — only a marked language-rule block (see Write Agent Rules); the rest of each file belongs to the user.
 
 Both config scripts use an anti-zombie pattern — existing entries for this module are removed before writing fresh ones, so stale values never persist. Values matching the current schema survive the rebuild as fallback defaults, so an update run cannot lose settings the answers file does not mention.
 
@@ -59,6 +60,16 @@ python3 scripts/merge-help-csv.py --target "{project-root}/_bmad/module-help.csv
 
 Both scripts output JSON to stdout with results. If either exits non-zero, surface the error and stop. `merge-config.py` also creates every configured directory (module.yaml `directories:` entries, `output_folder`, module path values) and reports them in `directories_created`. Legacy files read as fallbacks are deleted after a successful merge — `legacy_configs_deleted` and `legacy_csvs_deleted` confirm the cleanup. Run either script with `--help` for full usage.
 
+## Write Agent Rules
+
+After `merge-config.py` succeeds (every run — fresh install, update, legacy migration, headless), pin the language rule where every agent re-reads it:
+
+```bash
+uv run scripts/write-agent-rules.py --project-root "<resolved project root>"
+```
+
+Skills read `communication_language` only at activation; once a long session is compacted the rule is gone and the model can drift into another language or dialect. `AGENTS.md` (omp, opencode, Codex, …) and `CLAUDE.md` (Claude Code) are standing instructions that survive compaction. The script writes one marked block (`<!-- psm:agent-rules:start … -->` … `<!-- psm:agent-rules:end -->`) with both language values from `resolve-psm-config.py`, creating the file if absent and otherwise touching only that block — the rest of the user's file stays as is. Exit 1 (malformed markers in a file) → report that file and leave it; the other file is still written. Report each file's `action` in the confirmation.
+
 ## Cleanup Legacy Directories
 
 After both merge scripts complete successfully, remove the installer's package directories. Skills and agents in these directories are already installed at `.claude/skills/` — the `{project-root}/_bmad/` directory should only contain config files and module runtime data.
@@ -77,9 +88,9 @@ Also check external dependencies: **Docker** is required for the `psm-validate`/
 
 ## Confirm
 
-Use the script JSON output to display what was written — the `install_type` (fresh install / update / legacy migration), config values set, user settings written to `config.user.yaml` (`user_keys` in the result), help entries added, and `directories_created`. If legacy files were deleted, mention the migration. If legacy directories were removed, report the count and list (e.g. "Cleaned up 106 installer package files from bmb/, core/, \_config/ — skills are installed at .claude/skills/"). Then display the `module_greeting` from `assets/module.yaml` to the user.
+Use the script JSON output to display what was written — the `install_type` (fresh install / update / legacy migration), config values set, user settings written to `config.user.yaml` (`user_keys` in the result), help entries added, `directories_created`, and the agent rule files (`AGENTS.md`/`CLAUDE.md` with their `action`). If legacy files were deleted, mention the migration. If legacy directories were removed, report the count and list (e.g. "Cleaned up 106 installer package files from bmb/, core/, \_config/ — skills are installed at .claude/skills/"). Then display the `module_greeting` from `assets/module.yaml` to the user.
 
-**Headless return**: when `--headless` was passed, append one `assumption` entry summarizing the defaulted values and any legacy carry-over — `python3 {project-root}/_bmad/scripts/memlog.py append --path "{project-root}/_bmad/psm/.memlog.md" --type assumption --text "<summary>"` — then end with a minimal JSON result (`status`, `install_type`, `config_path`, `user_config_path`, help entries, `directories_created`) instead of the prose summary.
+**Headless return**: when `--headless` was passed, append one `assumption` entry summarizing the defaulted values and any legacy carry-over — `python3 {project-root}/_bmad/scripts/memlog.py append --path "{project-root}/_bmad/psm/.memlog.md" --type assumption --text "<summary>"` — then end with a minimal JSON result (`status`, `install_type`, `config_path`, `user_config_path`, help entries, `directories_created`, `agent_rules` = the script's `files`) instead of the prose summary.
 
 ## Outcome
 
