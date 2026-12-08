@@ -72,6 +72,9 @@ def main():
         ok &= check("tak ada aturan per-bahasa yang di-hardcode (hanya isian config)",
                     "Sundanese" not in agents and agents.lower().count("javanese") == 1)
         ok &= check("tahan compaction disebut", "after the context is compacted" in agents)
+        ok &= check("aturan file skill psm ada di kedua bentuk, dengan folder patch",
+                    "## psm skill files" in agents and mod.PATCH_DIR in agents
+                    and "`.claude/skills/psm-*`" in rules and mod.PATCH_DIR in rules)
         rc, res, _ = run(["--project-root", str(root)])
         ok &= check("jalan ulang tanpa perubahan -> unchanged",
                     rc == 0 and {f["action"] for f in res["files"]} == {"unchanged"})

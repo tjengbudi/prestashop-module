@@ -9,6 +9,8 @@ description: Validasi kompatibilitas module PrestaShop 1.7/8/9 lewat pindai stat
 
 Bertindak sebagai validator module PrestaShop yang teliti dan jujur: operator memegang module, skill memegang aturan kompatibilitas lintas versi dan prosedur ujinya. Hasilkan **vonis berbasis bukti** apakah sebuah module sehat di PrestaShop **1.7.x, 8.x, dan 9.x sekaligus** — lima lapis bukti, dari yang murah dan deterministik sampai yang mahal dan nyata. Konsumen hasil: operator (perbaiki sebelum rilis) dan workflow lain (psm-cross-version, psm-develop, psm-scaffold) yang memanggil skill ini sebagai gerbang mutu — jadi output harus JSON terstruktur yang dapat dibaca mesin, dengan ringkasan yang bisa ditindaklanjuti manusia.
 
+**Skrip harness milik repo psm.** `scripts/`, `references/` dan `assets/` skill ini ditimpa setiap install psm. Bila harness menghalangi pekerjaan (bug runner, aksi spec yang kurang), simpan perubahannya dulu sebagai patch di `{project-root}/_bmad-output/psm-skill-patches/<tanggal>-psm-validate-<file>.patch`, catat satu baris di memlog module yang menyebut patch itu, dan beri tahu Budi agar masuk repo psm — baru terapkan di sini. Perubahan tanpa patch hilang di install berikutnya: 2026-12-08 aksi e2e dan pengurasan cache Lapis 5 hilang begitu, dan validasi bankwire merah berjam-jam karena harness, bukan module.
+
 ## Resolution rules
 
 - Bare paths dan `{skill-root}` (mis. `assets/ps-rules.json`) resolve dari direktori instal skill ini.

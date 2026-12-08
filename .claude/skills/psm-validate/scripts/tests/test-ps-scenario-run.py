@@ -8,9 +8,12 @@ Fokus kontrak: (1) bentuk skenario digerbang SEBELUM dijalankan, dan yang cacat 
 dengan catatan alih-alih menggagalkan lapis; (2) tiga kanal hasil dibedakan — `given` gagal
 = TAK KONKLUSIF (kondisi rusaknya tak terbentuk, jadi apa pun sesudahnya bicara tentang
 keadaan lain), `then` meleset = GAGAL, query error = TAK KONKLUSIF; (3) `when` yang gagal
-TIDAK otomatis menggagalkan — "upgrade menolak jalan di kondisi ini" bisa jadi yang diuji;
-(4) restore snapshot terjadi SEBELUM `given`, karena itu satu-satunya yang membuat skenario
-tak urut-bergantung; (5) perbandingan `expect` string, bukan numerik.
+TIDAK otomatis menggagalkan — "upgrade menolak jalan di kondisi ini" bisa jadi yang diuji —
+tapi console yang ABORT DI CORE (notice/exception PHP) berarti aksinya tak pernah selesai:
+TAK KONKLUSIF; (4) restore snapshot + kuras cache runtime terjadi SEBELUM `given`, karena itu
+satu-satunya yang membuat skenario tak urut-bergantung DAN tak membaca cache yang lebih tua
+dari DB-nya; (5) perbandingan `expect` string, bukan numerik; (6) detail langkah memuat stdout
+DAN stderr dengan potongan cukup panjang, supaya alasan aslinya ikut laporan.
 
 Lapisan container dipalsukan lewat injeksi `_sh`/`_exec` — logika diuji tanpa Docker.
 Jalankan: uv run scripts/tests/test-ps-scenario-run.py
@@ -193,11 +196,101 @@ def main():
     ok &= check("kegagalan when tetap tercatat di langkah (tak disembunyikan)",
                 any(s["phase"] == "when" and s["ok"] is False for s in r["steps"]))
 
+    # --- module_action: instance hangat + potongan yang muat alasan ---
+    calls, restore = _install_fakes([("prestashop:module", _CP(0, "upgrade selesai"))])
+    mod.module_action({}, "bankwire", "upgrade", 10)
+    restore()
+    sentuh = [i for i, (k, c) in enumerate(calls) if "touch /var/www/html/modules/bankwire/bankwire.php" in c]
+    aksi = [i for i, (k, c) in enumerate(calls) if "prestashop:module" in c]
+    ok &= check("upgrade menyentuh file utama module SEBELUM console (Module::$_INSTANCE hangat)",
+                bool(sentuh) and bool(aksi) and sentuh[0] < aksi[0])
+
+    calls, restore = _install_fakes([("prestashop:module", _CP(0, "selesai"))])
+    mod.module_action({}, "bankwire", "install", 10)
+    restore()
+    ok &= check("aksi non-upgrade/reset TIDAK menyentuh file module (hangat cuma perlu di sana)",
+                not any("touch " in c for kind, c in calls))
+
+    calls, restore = _install_fakes([("prestashop:module",
+                                      _CP(1, "In Module.php line 589: Notice: Undefined index: upgraded_to\n"
+                                             + "x" * 1500))])
+    good, detail = mod.module_action({}, "bankwire", "upgrade", 10)
+    restore()
+    ok &= check("potongan output `when` masih memuat pesan inti (bukan dipotong 400 karakter)",
+                good is False and "Undefined index: upgraded_to" in detail)
+
+    # --- detail langkah `given`: stderr ikut, bukan stdout saja ---
+    calls, restore = _install_fakes([("chmod", _CP(127, "c1=1 f1=2",
+                                     "sh: syntax error: unexpected end of file"))])
+    r = mod.run_scenario({}, _scen(given=[{"sh": "chmod 0555 /x && echo c1=1 f1=2"}]), "m", "ps_", 10)
+    restore()
+    ok &= check("galat stderr langkah `given` ikut tercatat walau stdout terisi",
+                any(s["phase"] == "given" and "syntax error" in s["detail"] for s in r["steps"]))
+
+    # --- guard abort-core: console mati di core bukan kegagalan produk ---
+    calls, restore = _install_fakes([("prestashop:module", _CP(1, "Notice: Undefined index: number_upgraded")),
+                                     ("-N -B", _CP(0, "0"))])
+    r = mod.run_scenario({}, _scen(when="upgrade", then=[{"query": "SELECT 1", "expect": "1"}]),
+                         "m", "ps_", 10)
+    restore()
+    ok &= check("console abort di core -> TAK KONKLUSIF beralasan, `then` tak dinilai",
+                r["conclusive"] is False and r["note"].startswith("core abort:")
+                and "Undefined index" in r["note"]
+                and not any(s["phase"] == "then" for s in r["steps"]))
+
+    calls, restore = _install_fakes([("prestashop:module",
+                                      _CP(1, 'Error thrown while running command "prestashop:module upgrade"'))])
+    r = mod.run_scenario({}, _scen(when="upgrade"), "m", "ps_", 10)
+    restore()
+    ok &= check("penanda 'Error thrown while running command' juga dibaca abort",
+                r["conclusive"] is False and "Error thrown" in r["note"])
+
+    calls, restore = _install_fakes([("prestashop:module", _CP(1, "module menolak: kondisi tak sah")),
+                                     ("-N -B", _CP(0, "1"))])
+    r = mod.run_scenario({}, _scen(when="upgrade"), "m", "ps_", 10)
+    restore()
+    ok &= check("penolakan aksi OLEH module tetap KONKLUSIF (bukan abort core)",
+                r["conclusive"] is True and r["ok"] is True)
+
     calls, restore = _install_fakes([(mod.BASELINE_PATH, _CP(1, "restore gagal"))])
     r = mod.run_scenario({}, _scen(), "m", "ps_", 10)
     restore()
     ok &= check("restore gagal -> TAK KONKLUSIF & given tak dijalankan",
                 r["conclusive"] is False and not any(s["phase"] == "given" for s in r["steps"]))
+
+    # --- restore_db: DB + cache runtime, bukan DB saja ---
+    calls, restore = _install_fakes([])
+    good, note = mod.restore_db({})
+    restore()
+    urut_db = [i for i, (kind, c) in enumerate(calls) if mod.BASELINE_PATH in c]
+    urut_cache = [i for i, (kind, c) in enumerate(calls) if 'var/cache' in c]
+    ok &= check("restore_db: DB dipulihkan dulu, cache runtime dikuras sesudahnya",
+                good and note == "" and len(urut_db) == 1 and len(urut_cache) == 1
+                and urut_db[0] < urut_cache[0])
+    ok &= check("purge TIDAK ikut memulihkan DB (MySQL < baseline cuma sekali, purge tanpa $MYSQL)",
+                len(urut_db) == 1
+                and all('$MYSQL' not in c for kind, c in calls if 'var/cache' in c))
+
+    calls, restore = _install_fakes([("var/cache", _CP(1, "read-only file system"))])
+    good, note = mod.restore_db({})
+    restore()
+    ok &= check("purge rc!=0 -> (False, pesan) yang menyebut cache + rc, bukan pesan hampa",
+                good is False and "cache" in note and "rc=1" in note)
+
+    calls, restore = _install_fakes([("var/cache", _CP(1, "read-only file system"))])
+    r = mod.run_scenario({}, _scen(given=["UPDATE {prefix}configuration SET value = 1"]), "m", "ps_", 10)
+    restore()
+    ok &= check("cache gagal dikuras -> TAK KONKLUSIF beralasan & `given` tak dijalankan",
+                r["ok"] is False and r["conclusive"] is False and "cache" in r["note"]
+                and not any(s["phase"] == "given" for s in r["steps"]))
+
+    calls, restore = _install_fakes([])
+    r = mod.run_scenario({}, _scen(given=["UPDATE {prefix}configuration SET value = 1"]), "m", "ps_", 10)
+    restore()
+    idx_cache = [i for i, (kind, c) in enumerate(calls) if 'var/cache' in c]
+    idx_given = [i for i, (kind, c) in enumerate(calls) if 'UPDATE' in c]
+    ok &= check("cache dikuras SEBELUM `given` (fixture menanam di atas cache kosong)",
+                bool(idx_cache) and bool(idx_given) and idx_cache[0] < idx_given[0])
 
     ok &= test_no_slot_label()
 

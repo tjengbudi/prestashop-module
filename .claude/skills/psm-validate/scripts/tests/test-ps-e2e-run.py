@@ -61,12 +61,32 @@ class _LocFirst:
 
 
 class _Loc:
-    def __init__(self, visible, n=1):
+    """Locator elemen: visibilitas & jumlah sebagai sumbu TERPISAH, plus `evaluate` (JS pada
+    elemen) — permukaan yang dituntut `expect_absent` (filter) dan `dispatch_click`
+    (evaluate), jadi keduanya teruji dengan tiruan yang sama seperti aksi browser lainnya."""
+    def __init__(self, visible, n=1, log=None, sel=None):
         self.first = _LocFirst(visible)
         self._n = n
+        self._visible = visible
+        self._log = log
+        self._sel = sel
 
     def count(self):
         return self._n
+
+    def filter(self, visible=False):
+        # Locator asli: filter(visible=True) hanya menghitung yang TERLIHAT — yang
+        # display:none tetap ada di count() tapi hilang di sini. Inilah yang memungkinkan
+        # expect_absent membedakan "ada tapi tersembunyi" dari "benar-benar muncul".
+        return _Loc(self._visible, self._n if (not visible or self._visible) else 0,
+                    self._log, self._sel)
+
+    def evaluate(self, script, arg=None):
+        # JS jalan dengan elemen sebagai argumen pertama; Playwright hanya menunggu
+        # "attached", bukan actionable — persis permukaan yang dipakai dispatch_click.
+        if self._log is not None:
+            self._log.append(("locator_evaluate", self._sel, script, arg))
+        return None
 
 
 class _TextLoc:
@@ -157,7 +177,7 @@ class FakePage:
     def locator(self, sel):
         if "visible" in self._raise_on:
             raise RuntimeError("locator gagal")
-        return _Loc(self._visible, self._loc_count)
+        return _Loc(self._visible, self._loc_count, self.log, sel)
 
     def click(self, sel):
         self.log.append(("click", sel))
@@ -203,6 +223,24 @@ class LatePage(FakePage):
         self.checks += 1
         hit = 1 if (txt == self._text and self.checks > self._appear_after) else 0
         return _TextLoc(hit, 0)
+
+
+class LateLocatorPage(FakePage):
+    """Halaman whose locator baru menunjukkan `n` elemen sesudah `appear_after` pembacaan.
+
+    Inilah yang memisahkan `expect_absent` yang MENGAMATI sepanjang batas dari yang membaca
+    sekali: membaca sekali akan hijau pada opsi yang ternyata muncul 2 detik kemudian —
+    persis arah galat yang membuat assertion "tak boleh muncul" tak berguna.
+    """
+    def __init__(self, appear_after, n=1, **kw):
+        super().__init__(**kw)
+        self._appear_after = appear_after
+        self._n = n
+        self.checks = 0
+
+    def locator(self, sel):
+        self.checks += 1
+        return _Loc(True, self._n if self.checks > self._appear_after else 0, self.log, sel)
 
 
 class _FakeContext:
@@ -1937,9 +1975,30 @@ def test_cap7_worker_spawn():
 # ---------------------------------------------------------------------------
 _ABSENT = object()
 _BANKWIRE_E2E = Path(__file__).resolve().parents[5] / "modules" / "bankwire" / "tests" / "e2e"
-_BW_SEED_RUN = ["psm-universal-smoke", "bankwire-bo-activate-indonesia",
-                "bankwire-bo-allow-indonesia-payment", "bankwire-checkout-empty-banks-safe",
-                "bankwire-checkout-with-bank"]
+
+
+def _expected_run(bw, seed_name):
+    """Nama yang DIHARAPKAN ter-drive untuk seed `seed_name` — DIHITUNG dari hasil discovery,
+    BUKAN daftar nama telanjang (pin telanjang membusuk tiap spec bankwire bertambah).
+
+    Aturan `select_scenarios` (docstring `ps-e2e-run.py`): seed + `requires` transitifnya;
+    seed TANPA kunci `requires` (discovery: `requires is None`) juga menarik tiap spec sah
+    ber-nama-file lebih kecil — aturan itu HANYA untuk seed; `requires: []` yang ditulis
+    eksplisit berarti "tanpa prasyarat", bukan kunci absen. Urutan keluaran = urutan jalan
+    `bw`. `bw` = hasil `discover_scenarios` (tiap dict punya `name`, `source`, `requires`).
+    """
+    by = {s["name"]: s for s in bw}
+    src = {s["name"]: s["source"] for s in bw}
+    keep, frontier = set(), [seed_name]
+    if seed_name in by and by[seed_name]["requires"] is None:
+        frontier += [m for m, o in src.items() if o < src[seed_name]]
+    while frontier:
+        n = frontier.pop()
+        if n in keep or n not in by:
+            continue
+        keep.add(n)
+        frontier += list(by[n]["requires"] or [])
+    return [s["name"] for s in bw if s["name"] in keep]
 
 
 def _sp(name=None, requires=_ABSENT, expect=True):
@@ -2038,7 +2097,8 @@ def test_step_problems():
     ok &= check("spec yang requires spec cacat ikut dilewati (prasyarat dilewati)",
                 found == [] and any("prasyarat dilewati (b)" in n for n in notes))
     found, notes = _disc(_bankwire_specs())
-    ok &= check("spec bankwire lolos tanpa catatan", notes == [] and len(found) == 5)
+    ok &= check("spec bankwire lolos tanpa catatan",
+                notes == [] and len(found) == len(_bankwire_specs()))
     return ok
 
 
@@ -2177,19 +2237,16 @@ def test_cap4_discover():
         import shutil as _sh
         _sh.copytree(_BANKWIRE_E2E, mdir / "tests" / "e2e")
         found, notes = mod.discover_scenarios(mdir)
-    ok &= check("bankwire asli: tanpa catatan, urutan sumber = urutan hari ini",
+    ok &= check("bankwire asli: tanpa catatan, urutan sumber = urutan nama file",
                 notes == [] and [s["source"] for s in found]
-                == ["admin-config-reachable.json", "bo-setup-country.json",
-                    "bo-setup-payment-country.json", "checkout-empty-banks.json",
-                    "checkout-with-bank.json"])
-    ok &= check("bankwire asli: requires sesuai kontrak",
-                {s["source"]: s["requires"] for s in found} == {
-                    "admin-config-reachable.json": [], "bo-setup-country.json": [],
-                    "bo-setup-payment-country.json": ["bankwire-bo-activate-indonesia"],
-                    "checkout-empty-banks.json": [],
-                    "checkout-with-bank.json": ["bankwire-bo-activate-indonesia",
-                                                "bankwire-bo-allow-indonesia-payment",
-                                                "bankwire-checkout-empty-banks-safe"]})
+                == sorted(f.name for f in _BANKWIRE_E2E.glob("*.json")))
+    # Kontrak yang JAGA di sini = tiap langkah spec nyata sah menurut skema runner
+    # (aksi ∈ SUPPORTED_ACTIONS, kunci ⊆ STEP_KEYS[aksi]). Dulu ini pinned ke daftar
+    # `requires` per file — kontrak yang sudah mati: nol spec bankwire memakai `requires`,
+    # jadi pin itu hanya busuk tiap folder uji bertambah, tanpa menangkap apa pun.
+    ok &= check("bankwire asli: tiap langkah sah (aksi ∈ SUPPORTED_ACTIONS, kunci ⊆ skema)",
+                all(s["action"] in mod.SUPPORTED_ACTIONS and not mod.step_problems(s)
+                    for sk in found for s in sk["steps"]))
     return ok
 
 
@@ -2233,9 +2290,11 @@ def test_cap4_select():
     ok &= check("fallback menyebut tiap fragmen tak cocok, urutan seed, repr",
                 why == "unknown: 'g1', 'g2'")
     bw, _ = _disc(_bankwire_specs())
-    sel, why = mod.select_scenarios(bw, "bankwire-bo-activate-indonesia")
-    ok &= check("Leaf seed bankwire: hanya spec itu", _names(sel) == ["bankwire-bo-activate-indonesia"]
-                and why is None)
+    daun = next((s["name"] for s in bw if not s["requires"]), None)
+    sel, why = mod.select_scenarios(bw, daun)
+    ok &= check("Leaf seed bankwire: daun (tanpa requires) terpilih, tanpa fallback, "
+                "closure = aturan nama-file-lebih-kecil",
+                daun is not None and why is None and _names(sel) == _expected_run(bw, daun))
     sel, why = mod.select_scenarios(bw, "bo-setup-country")
     ok &= check("seed = stem bankwire (name beda) -> fallback unknown",
                 sel == bw and why == "unknown: 'bo-setup-country'")
@@ -2256,22 +2315,28 @@ def test_cap4_main():
         return rc, data, seen, sel_calls
 
     bw = _bankwire_specs()
+    # `bw` = dict {nama file: JSON} (masukan `run()`); yang DIHITUNG = daftar hasil
+    # discovery, jadi harapan seleksi diturunkan dari runner, bukan dari angka telanjang.
+    bw_found, _ = _disc(bw)
     rc, data, seen, sel = run(["--scenarios", "bankwire-checkout-with-bank"], bw)
-    ok &= check("Bankwire seed: scenarios_run persis (admin-config-reachable ditinggal), partial",
-                seen["names"] == _BW_SEED_RUN and seen["scenario_set"] == "partial" and sel == [])
+    seed = "bankwire-checkout-with-bank"
+    exp = _expected_run(bw_found, seed)
+    ok &= check("Bankwire seed: scenarios_run = smoke + closure seed (urutan jalan), partial",
+                seen["names"] == ["psm-universal-smoke"] + exp
+                and seen["scenario_set"] == "partial" and sel == [])
     ok &= check("scenario_sources run partial = smoke + sumber spec yang di-drive (urutan jalan)",
-                data["scenario_sources"] == ["builtin:psm-universal-smoke", "bo-setup-country.json",
-                                             "bo-setup-payment-country.json",
-                                             "checkout-empty-banks.json", "checkout-with-bank.json"])
-    rc, data, seen, sel = run(["--scenarios", "bankwire-bo-activate-indonesia"], bw)
-    ok &= check("Leaf seed: smoke + spec itu, partial",
-                seen["names"] == ["psm-universal-smoke", "bankwire-bo-activate-indonesia"]
+                data["scenario_sources"] == ["builtin:psm-universal-smoke"]
+                + [s["source"] for s in bw_found if s["name"] in set(exp)])
+    daun_main = next((s["name"] for s in bw_found if not s["requires"]), None)
+    rc, data, seen, sel = run(["--scenarios", daun_main], bw)
+    ok &= check("Leaf seed: smoke + daun itu (closure nama-file), partial",
+                seen["names"] == ["psm-universal-smoke"] + _expected_run(bw_found, daun_main)
                 and seen["scenario_set"] == "partial")
     rc, data, seen, sel = run([], bw)
     ok &= check("tanpa --scenarios: set penuh, full, tanpa log select-scenarios",
-                len(seen["names"]) == 6 and seen["scenario_set"] == "full" and sel == []
-                and "select-scenarios" not in seen["stderr"]
-                and len(data["scenario_sources"]) == 6)
+                len(seen["names"]) == len(bw_found) + 1 and seen["scenario_set"] == "full"
+                and sel == [] and "select-scenarios" not in seen["stderr"]
+                and len(data["scenario_sources"]) == len(bw_found) + 1)
     nr = {"a.json": _sp(requires=["c"]), "b.json": _sp(), "c.json": _sp(requires=[])}
     rc, data, seen, sel = run(["--scenarios", "b"], nr)
     ok &= check("No requires (main): scenarios_run smoke, b, c, a = urutan run penuh, full",
@@ -2287,7 +2352,7 @@ def test_cap4_main():
                 seen["notes"] == [] and data["scenario_notes"] == [])
     rc, data, seen, sel = run(["--scenarios=bo-setup-country"], bw)
     ok &= check("seed = stem bankwire bo-setup-country: fallback unknown, full",
-                seen["scenario_set"] == "full" and len(seen["names"]) == 6
+                seen["scenario_set"] == "full" and len(seen["names"]) == len(bw_found) + 1
                 and len(sel) == 1 and "unknown: 'bo-setup-country'" in sel[0][2])
     rc, data, seen, sel = run(["--scenarios=gh\nost"], nr)
     ok &= check("fragmen ber-\\n: tepat satu panggilan select-scenarios, detail repr, tanpa \\n/\\r",
@@ -3166,6 +3231,315 @@ def test_input_error_sentinel():
     return ok
 
 
+def test_pulih_aksi_e2e():
+    """Gerbang pytest: ASSERTION, bukan `return bool` — pytest mengabaikan nilai return
+    (PytestReturnNotNoneWarning) sehingga check di dalamnya tak ikut memvonis. Check aslinya
+    tetap bentuk skrip (mencetak PASS/FAIL & mengembalikan bool) di `_cek_aksi_e2e`."""
+    assert _cek_aksi_e2e(), "baris FAIL: tercetak di atas"
+
+
+def test_pulih_ignore_dan_ulang_ambil():
+    """Gerbang pytest untuk `_cek_ignore_dan_ulang_ambil` (lihat test_pulih_aksi_e2e)."""
+    assert _cek_ignore_dan_ulang_ambil(), "baris FAIL: tercetak di atas"
+
+
+class _Req:
+    """APIRequestContext tiruan: `get(url, timeout)` -> objek ber-`text()`, atau raise."""
+    def __init__(self, body=None, raises=False):
+        self.body, self.raises, self.hits = body, raises, []
+
+    def get(self, url, timeout=None):
+        self.hits.append((url, timeout))
+        if self.raises:
+            raise RuntimeError("timeout")
+        return type("R", (), {"text": lambda _s: self.body})()
+
+
+class _ReqPage(FakePage):
+    """FakePage + `context.request` (ulang-ambil body mentah) — permukaan Playwright asli."""
+    def __init__(self, *, req=None, **kw):
+        super().__init__(**kw)
+        self.context = type("C", (), {})()
+        self.context.request = req
+
+
+def _cek_ignore_dan_ulang_ambil():
+    """Dua fitur yang hilang saat skill di bankwire ditimpa salinan repo (2026-12-08 11:34):
+    kunci `ignore` di expect_no_console_error dan ulang-ambil body untuk expect_no_fatal
+    sesudah navigasi lewat klik. Dibuktikan lewat `run_steps`/`step_problems` yang ASLI."""
+    ok = True
+    print("\n[PULIH: ignore, ulang-ambil body]")
+    sp = mod.step_problems
+    ok &= check("ignore: kunci opsional sah di expect_no_console_error, tak sah di aksi lain",
+                sp({"action": "expect_no_console_error", "ignore": "GraphQL"}) == []
+                and any("kunci tak dikenal (ignore" in x
+                        for x in sp({"action": "expect_no_fatal", "ignore": "x"})))
+
+    def _console(errs, ignore):
+        pg = FakePage()
+        ctx = {**_wired(pg), "console_sink": errs, "console_base": 0}
+        return _by_action(mod.run_steps(pg, [{"action": "expect_no_console_error", "ignore": ignore}],
+                                        ctx), "expect_no_console_error")[0]
+
+    g = _console([{"text": "GraphQL execution errors for 'lists'"}], "graphql")
+    ok &= check("ignore: derau sesuai pola ditoleransi (case-insensitive) DAN dilaporkan",
+                g["ok"] and "1 diabaikan oleh ignore" in g["message"])
+    g = _console([{"text": "GraphQL x"}, {"text": "TypeError y"}], "GraphQL")
+    ok &= check("ignore: error di luar pola tetap memblok", not g["ok"] and "TypeError" in g["message"])
+    g = _console([{"text": "x"}], "([")
+    ok &= check("ignore rusak: tak menilai, bukan lulus diam-diam", not g["ok"] and not g["conclusive"])
+
+    req = _Req(body="<html><b>Fatal error</b>: Uncaught TypeError in x.php")
+    pg = _ReqPage(url_after_click="http://fo/setelan", raw_body=None, req=req)
+    g = _by_action(mod.run_steps(pg, [{"action": "goto", "path": "/mula"},
+                                      {"action": "click", "selector": "#a"},
+                                      {"action": "expect_no_fatal"}], _wired(pg)),
+                   "expect_no_fatal")[0]
+    ok &= check("expect_no_fatal: body navigasi-klik diulang-ambil, fatal tertangkap, ditandai",
+                not g["ok"] and g["conclusive"] and "via ulang-ambil GET" in g["message"]
+                and req.hits == [("http://fo/setelan", mod.REFETCH_TIMEOUT_MS)])
+    pg = _ReqPage(url_after_click="http://fo/setelan", raw_body=None, req=_Req(body="<html>ok</html>"))
+    g = _by_action(mod.run_steps(pg, [{"action": "goto", "path": "/mula"},
+                                      {"action": "click", "selector": "#a"},
+                                      {"action": "expect_no_fatal"}], _wired(pg)),
+                   "expect_no_fatal")[0]
+    ok &= check("expect_no_fatal: body ulang-ambil bersih -> lulus konklusif", g["ok"] and g["conclusive"])
+    for label, page in (("ulang-ambil gagal", _ReqPage(url_after_click="http://fo/s", raw_body=None,
+                                                         req=_Req(raises=True))),
+                        ("tanpa APIRequestContext", FakePage(url_after_click="http://fo/s", raw_body=None))):
+        g = _by_action(mod.run_steps(page, [{"action": "goto", "path": "/mula"},
+                                            {"action": "click", "selector": "#a"},
+                                            {"action": "expect_no_fatal"}], _wired(page)),
+                       "expect_no_fatal")[0]
+        ok &= check(f"expect_no_fatal: {label} -> tak menilai", not g["ok"] and not g["conclusive"])
+    return ok
+
+
+def _cek_aksi_e2e():
+    """Aksi spec yang pernah hilang dari runner, dibuktikan lewat `run_steps`/`discover_scenarios`
+    yang ASLI — bukan cuma namanya ada di SUPPORTED_ACTIONS.
+
+    Regresinya senyap: spec yang menyebut aksi tak dikenal DILEWATI dengan catatan, bukan
+    digagalkan — satu run bisa melaporkan `state: pass` sambil men-drive sebagian kecil
+    skenario. Yang diuji: tiap cabang benar-benar berbuat, skema param menerima bentuk yang
+    dipakai spec bankwire, dan vonisnya (konklusif / tak menilai) benar.
+    """
+    ok = True
+    print("\n[PULIH: expect_absent, dispatch_click, reset_console_baseline, php]")
+
+    # --- kosakata aksi + derivasi cakupan (gerbang e2e_smoke_only) ---
+    ok &= check("SUPPORTED_ACTIONS memuat keempat aksi; STEP_KEYS menutupinya",
+                all(a in mod.SUPPORTED_ACTIONS for a in
+                    ("expect_absent", "dispatch_click", "reset_console_baseline", "php"))
+                and set(mod.STEP_KEYS) == set(mod.SUPPORTED_ACTIONS))
+    ok &= check("ASSERT_ACTIONS: hanya expect_absent yang terhitung (expect_* turunan otomatis)",
+                "expect_absent" in mod.ASSERT_ACTIONS
+                and not ({"dispatch_click", "reset_console_baseline", "php"}
+                         & set(mod.ASSERT_ACTIONS)))
+
+    def _eng(action):
+        return [{"browser": "chromium", "scenarios": [
+            {"name": "s", "source": "s.json", "results": [
+                {"action": action, "ok": True, "conclusive": True, "message": "",
+                 "location": ""}]}]}]
+
+    ok &= check("expect_absent terhitung authored assertion (cakupan + gerbang smoke)",
+                mod.count_authored_assertions(_eng("expect_absent")) == 1)
+    ok &= check("php/reset_console_baseline TIDAK dihitung sebagai cakupan",
+                mod.count_authored_assertions(_eng("php")) == 0
+                and mod.count_authored_assertions(_eng("reset_console_baseline")) == 0)
+
+    # --- skema parameter (step_problems): bentuk yang dipakai spec bankwire harus sah ---
+    sp = mod.step_problems
+    ok &= check("expect_absent: selector wajib, timeout_ms opsional (spec pakai 4000)",
+                sp({"action": "expect_absent", "selector": "text=Banner gagal"}) == []
+                and sp({"action": "expect_absent", "selector": "#opt",
+                       "timeout_ms": 4000}) == []
+                and any("`selector` wajib" in x for x in sp({"action": "expect_absent"}))
+                and any("timeout_ms" in x for x in sp({"action": "expect_absent",
+                                                       "selector": "#o", "timeout_ms": "cepat"})))
+    ok &= check("dispatch_click: selector wajib, tanpa opsional (value = aksi salah pilih)",
+                sp({"action": "dispatch_click", "selector": "#active_off"}) == []
+                and any("kunci tak dikenal (value" in x
+                        for x in sp({"action": "dispatch_click", "selector": "#s",
+                                     "value": "No"})))
+    ok &= check("php: `code` wajib string; `code` TIDAK diperiksa placeholder (lewat mentah)",
+                sp({"action": "php", "code": "require '/var/www/html/config/config.inc.php';\n"
+                                             "exit(0);\n"}) == []
+                and sp({"action": "php", "code": "$x = '{mod}';"}) == []
+                and any("`code` wajib" in x for x in sp({"action": "php"})))
+    ok &= check("reset_console_baseline: tanpa param; kunci lain ditolak",
+                sp({"action": "reset_console_baseline"}) == []
+                and any("kunci tak dikenal (selector" in x
+                        for x in sp({"action": "reset_console_baseline", "selector": "#x"})))
+    _, notes_ukn = _disc({"z.json": {"name": "z", "steps": [{"action": "teleport"}]}})
+    ok &= check("pesan 'aksi tak dikenal ... sah:' mendaftarkan keempat aksi",
+                len(notes_ukn) == 1 and all(
+                    a in notes_ukn[0] for a in ("expect_absent", "dispatch_click",
+                                                "php", "reset_console_baseline")))
+    ok &= check("spec memakai keempat aksi lolos validasi tanpa catatan",
+                _disc({"a-empat-aksi.json": {"name": "empat", "steps": [
+                    {"action": "php", "code": "require_once "
+                                              "'/var/www/html/config/config.inc.php';\n"
+                                              "Db::getInstance()->execute(\"DELETE FROM `t`\");"},
+                    {"action": "goto", "area": "bo", "path": "/index.php"},
+                    {"action": "dispatch_click", "selector": "#active_off"},
+                    {"action": "expect_absent", "selector": "text=could not be completed",
+                     "timeout_ms": 4000},
+                    {"action": "reset_console_baseline"},
+                    {"action": "expect_no_console_error"}]}})[1] == [])
+
+    # --- expect_absent ---
+    r = mod.run_steps(FakePage(visible=False, loc_count=2),
+                      [{"action": "expect_absent", "selector": "#opt", "timeout_ms": 20}],
+                      _ctx())
+    ok &= check("expect_absent: elemen ADA tapi display:none -> lulus (bukan kehadiran)",
+                _by_action(r, "expect_absent")[0]["ok"])
+    r = mod.run_steps(FakePage(visible=True, loc_count=1),
+                      [{"action": "expect_absent", "selector": "#opt", "timeout_ms": 20}],
+                      _ctx())
+    ok &= check("expect_absent: elemen terlihat -> merah & konklusif",
+                not _by_action(r, "expect_absent")[0]["ok"]
+                and _by_action(r, "expect_absent")[0]["conclusive"])
+    pg_late = LateLocatorPage(appear_after=1)
+    r = mod.run_steps(pg_late, [{"action": "expect_absent", "selector": "#opt",
+                                 "timeout_ms": 500}], _ctx())
+    ok &= check("expect_absent MENGAMATI sepanjang batas: opsi yang menyusul -> merah",
+                not _by_action(r, "expect_absent")[0]["ok"] and pg_late.checks > 1)
+    pg_never = LateLocatorPage(appear_after=99)
+    r = mod.run_steps(pg_never, [{"action": "expect_absent", "selector": "#opt",
+                                  "timeout_ms": 300}], _ctx())
+    ok &= check("expect_absent lulus setelah mengamati sepanjang batas (bukan hijau sekali baca)",
+                _by_action(r, "expect_absent")[0]["ok"] and pg_never.checks >= 2)
+    r = mod.run_steps(FakePage(raise_on={"visible"}),
+                      [{"action": "expect_absent", "selector": "#opt", "timeout_ms": 20}],
+                      _ctx())
+    ok &= check("expect_absent: selector tak cocok (locator raise) = memang absent -> lulus",
+                _by_action(r, "expect_absent")[0]["ok"])
+    r = mod.run_steps(FakePage(visible=True),
+                      [{"action": "goto", "area": "bo", "path": "/x"},
+                       {"action": "expect_absent", "selector": "#o", "timeout_ms": 20}],
+                      _ctx(bo_authed=False))
+    ok &= check("expect_absent di BO tanpa login -> merah TAPI tak konklusif (gerbang sesi)",
+                not r[-1]["ok"] and not r[-1]["conclusive"])
+
+    # --- dispatch_click ---
+    ok &= check("DISPATCH_CLICK_JS = MouseEvent 'click' dengan bubbles/cancelable/view",
+                "el.dispatchEvent(new MouseEvent('click'" in mod.DISPATCH_CLICK_JS
+                and "bubbles: true" in mod.DISPATCH_CLICK_JS
+                and "cancelable: true" in mod.DISPATCH_CLICK_JS
+                and "view: window" in mod.DISPATCH_CLICK_JS)
+    pg_dc = FakePage()
+    r = mod.run_steps(pg_dc, [{"action": "dispatch_click", "selector": "#active_off"}], _ctx())
+    ev = [e for e in pg_dc.log if e[0] == "locator_evaluate"]
+    ok &= check("dispatch_click: JS di-dispatch ke elemen via locator, BUKAN page.click",
+                _by_action(r, "dispatch_click")[0]["ok"] and len(ev) == 1
+                and ev[0][1] == "#active_off" and mod.DISPATCH_CLICK_JS in ev[0][2])
+    ok &= check("dispatch_click tak memanggil page.click (hit-testing dilewati)",
+                not any(e[0] == "click" for e in pg_dc.log))
+    r = mod.run_steps(FakePage(raise_on={"visible"}),
+                      [{"action": "dispatch_click", "selector": "#x"}], _ctx())
+    ok &= check("dispatch_click elemen tak tersentuh -> ok False (bukan lulus diam-diam)",
+                not _by_action(r, "dispatch_click")[0]["ok"])
+
+    # --- reset_console_baseline ---
+    sink = [{"text": "404 aset install"}]
+    ctx_ce = {**_ctx(), "console_sink": sink, "console_base": 0}
+    r = mod.run_steps(FakePage(), [{"action": "reset_console_baseline"}], ctx_ce)
+    ok &= check("reset_console_baseline: lulus & baseline digeser ke ujung sink",
+                r[0]["ok"] and r[0]["conclusive"] and ctx_ce["console_base"] == 1)
+    sink.append({"text": "TypeError sesudah baseline"})
+    r = mod.run_steps(FakePage(), [{"action": "expect_no_console_error"}], ctx_ce)
+    ok &= check("gerbang sesudah baseline: derau LAMA tak dihitung, error BARU tetap memblok",
+                not r[0]["ok"] and "TypeError" in r[0]["message"])
+    sink2 = [{"text": "404 lawas"}, {"text": "boom lawas"}]
+    ctx_ce2 = {**_ctx(), "console_sink": sink2, "console_base": 0}
+    r = mod.run_steps(FakePage(), [{"action": "expect_no_console_error"}], ctx_ce2)
+    ok &= check("kontrol tanpa baseline: derau sejak awal skenario dihitung (merah)",
+                not _by_action(r, "expect_no_console_error")[0]["ok"])
+    r = mod.run_steps(FakePage(), [{"action": "reset_console_baseline"},
+                                   {"action": "expect_no_console_error"}], ctx_ce2)
+    ok &= check("reset_console_baseline + gerbang: derau sebelumnya dilepas -> lulus",
+                ctx_ce2["console_base"] == 2
+                and _by_action(r, "expect_no_console_error")[0]["ok"])
+    r = mod.run_steps(FakePage(), [{"action": "reset_console_baseline"}], _ctx())
+    ok &= check("reset_console_baseline tanpa penangkap console: tak menilai (non-konklusif)",
+                not r[0]["ok"] and not r[0]["conclusive"])
+    r = mod.run_steps(FakePage(), [{"action": "goto", "area": "bo", "path": "/x"},
+                                   {"action": "reset_console_baseline"}],
+                      {**_ctx(bo_authed=False), "console_sink": [], "console_base": 0})
+    ok &= check("reset_console_baseline di BO tanpa login tetap konklusif (hanya geser indeks)",
+                r[-1]["ok"] and r[-1]["conclusive"])
+
+    # --- php (eksekutor container; fl._exec di-stub) ---
+    ok &= check("_shop_exec_spec: descriptor serial JSON-safe; session absen -> None",
+                json.loads(json.dumps(mod._shop_exec_spec(
+                    {"mode": "compose", "ps_container": "p", "compose_file": "/c.yml",
+                     "project": "prj"}, 5))) == {"mode": "compose", "ps_container": "p",
+                                                 "compose_file": "/c.yml", "project": "prj",
+                                                 "timeout": 5}
+                and mod._shop_exec_spec(None, 5) is None
+                and mod._shop_exec_spec({"ps_container": "p"}, 5)["mode"] == "docker")
+    asli = mod.fl._exec
+    try:
+        lihat = {}
+
+        def _ok_exec(session, env, inner, timeout):
+            lihat.update(session=session, env=env, inner=inner, timeout=timeout)
+            return type("CP", (), {"returncode": 0, "stdout": "ok", "stderr": ""})()
+
+        mod.fl._exec = _ok_exec
+        ctx_php = {**_ctx(), "shop_exec": {"mode": "docker", "ps_container": "ps-x",
+                                           "timeout": 30}}
+        r = mod.run_steps(FakePage(), [{"action": "php", "code": "$a = 1;"}], ctx_php)
+        ok &= check("php: jalan di container sesi ini, code lewat env, inner php -r, timeout spec",
+                    _by_action(r, "php")[0]["ok"]
+                    and lihat["env"] == {"PSM_PHP_CODE": "$a = 1;"}
+                    and lihat["session"]["ps_container"] == "ps-x"
+                    and lihat["inner"] == 'php -r "$PSM_PHP_CODE"' and lihat["timeout"] == 30)
+        ok &= check("php: `code` multi-baris lewat MENTAH (tanpa substitusi placeholder)",
+                    mod.run_steps(FakePage(), [{"action": "php",
+                                                "code": "$b = '{browser}';\nexit(0);\n"}],
+                                  ctx_php)[0]["ok"]
+                    and lihat["env"]["PSM_PHP_CODE"] == "$b = '{browser}';\nexit(0);\n")
+
+        def _bad_exec(session, env, inner, timeout):
+            return type("CP", (), {"returncode": 255, "stdout": "",
+                                   "stderr": "PHP Fatal error: uncaught exception"})()
+
+        mod.fl._exec = _bad_exec
+        g = mod.run_steps(FakePage(), [{"action": "php", "code": "throw new Exception();"}],
+                          {**_ctx(), "shop_exec": {"ps_container": "ps-x"}})[0]
+        ok &= check("php exit != 0 -> langkah gagal KONKLUSIF (premis = bagian dari test)",
+                    not g["ok"] and g["conclusive"] and "php gagal" in g["message"]
+                    and "PHP Fatal error" in g["message"])
+        g = mod.run_steps(FakePage(), [{"action": "goto", "area": "bo", "path": "/x"},
+                                       {"action": "php", "code": "exit(1);"}],
+                          {**_ctx(bo_authed=False),
+                           "shop_exec": {"ps_container": "ps-x"}})[-1]
+        ok &= check("php di BO tanpa login tetap konklusif (dieksekusi di container, bukan "
+                    "lewat sesi browser)", not g["ok"] and g["conclusive"])
+        g = mod.run_steps(FakePage(), [{"action": "php", "code": "echo 1;"}], _ctx())[0]
+        ok &= check("php tanpa eksekutor container -> tak menilai (bukan pura-pura sukses)",
+                    not g["ok"] and not g["conclusive"])
+        g = mod.run_steps(FakePage(), [{"action": "php", "code": "   "}],
+                          {**_ctx(), "shop_exec": {"ps_container": "p"}})[0]
+        ok &= check("php `code` kosong -> tak dieksekusi, tak menilai",
+                    not g["ok"] and not g["conclusive"])
+
+        def _slow_exec(session, env, inner, timeout):
+            raise subprocess.TimeoutExpired(cmd=["docker", "exec"], timeout=timeout)
+
+        mod.fl._exec = _slow_exec
+        g = mod.run_steps(FakePage(), [{"action": "php", "code": "sleep(999);"}],
+                          {**_ctx(), "shop_exec": {"ps_container": "p", "timeout": 7}})[0]
+        ok &= check("php timeout -> langkah gagal konklusif dengan alasan timeout",
+                    not g["ok"] and g["conclusive"] and "timeout" in g["message"])
+    finally:
+        mod.fl._exec = asli
+    return ok
+
+
 def main():
     ok = True
 
@@ -4007,6 +4381,8 @@ def main():
         ok &= check("bukan repo git -> [] (tak bisa tahu; jangan menebak)",
                     mod.deleted_specs(plain) == [])
     ok &= test_input_error_sentinel()
+    ok &= _cek_aksi_e2e()
+    ok &= _cek_ignore_dan_ulang_ambil()
 
     # --- architecture-1 (analyze 2026-07-17-1024): nama screenshot deterministik + tanpa
     # cleanup = folder datar yang menumpuk PNG run-run lama, termasuk versi yang tak lagi

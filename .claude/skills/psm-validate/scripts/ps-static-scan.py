@@ -42,6 +42,45 @@ def is_skipped(path, module_dir):
     except ValueError:
         return False
     return bool(SKIP_DIRS & parts)
+
+
+# Artefak kerja builder yang masih tertinggal di dalam folder module: dokumen
+# rencana/ide (ps-plan, psm-develop, psm-ideate) dan fixture Layer 5/e2e. Bukan kode
+# yang dikirim ke PrestaShop, bukan sasaran vonis Lapis 1. Tak bisa dititipkan ke
+# SKIP_DIRS: ps-plan-layers.py justru MEMBACA artefak ini sebagai input.
+ARTIFACT_DIRS = {"tests"}
+ARTIFACT_NAMES = (".psm-", "README")
+
+
+def _rel_parts(path, module_dir):
+    """Komponen `path` RELATIF ke `module_dir`; None bila path di luar module_dir.
+
+    Pemilik tunggal komponen relatif untuk kedua gerbang pemilih cakupan
+    (is_skipped, is_artifact) — dua-duanya harus melihat komponen relatif, bukan
+    substring dan bukan path absolut.
+    """
+    try:
+        return Path(path).relative_to(module_dir).parts
+    except ValueError:
+        return None
+
+
+def is_artifact(path, module_dir):
+    """True bila `path` dokumen rencana atau fixture uji, BUKAN source module.
+
+    Aturan pola tanpa kunci `files` jatuh ke cabang fallback `iter_files` yang mengambil
+    APA SAJA berkas bersambungan dikenal — kalimat dokumen rencana di
+    `.psm-develop-plan.json` dan fixture `tests/scenarios/*.json` ikut dinilai, padahal
+    keduanya artefak kerja. Komponen RELATIF + awalan nama, sama seperti `is_skipped`:
+    `notes.php`/`tests.php` tidak kena, module yang tinggal di bawah ancestor bernama
+    `tests/` tetap terpindai penuh, dan berkas DI LUAR `module_dir` selalu False.
+    """
+    parts = _rel_parts(path, module_dir)
+    if parts is None:
+        return False
+    return bool(ARTIFACT_DIRS & set(parts[:-1])) or path.name.startswith(ARTIFACT_NAMES)
+
+
 RULE_GROUPS = [
     "forbidden_dependencies_ps9", "removed_classes_methods", "removed_hooks",
     "removed_constants", "forbidden_functions", "structure", "smarty",
@@ -175,8 +214,15 @@ def iter_files(module_dir, glob_filters):
                     seen.add(p)
                     yield p
         return
+    # Fallback (aturan TANPA `files`): berkas bersambungan-suffix apa pun, termasuk
+    # dokumen rencana & fixture uji — artefak kerja, bukan source, disaring is_artifact.
+    # Cabang glob di ATAS sengaja TAK memakai saringan ini: aturan yang menyebut `files`
+    # memilih cakupannya sendiri (mis. aturan `composer.json`).
     for p in module_dir.rglob("*"):
-        if p.is_file() and p.suffix.lower() in SCANNED_SUFFIXES and not is_skipped(p, module_dir):
+        if (p.is_file()
+                and p.suffix.lower() in SCANNED_SUFFIXES
+                and not is_skipped(p, module_dir)
+                and not is_artifact(p, module_dir)):
             yield p
 
 
