@@ -46,19 +46,23 @@ def triage(rd, ch, fixed, questions=(), ml=(), escalated=None):
 def test_next(td):
     print("next")
     code, a, _ = run("next", "--doc", td / "mod" / ".psm-develop-plan.md", "--out-root", td / "out",
-                     "--max-rounds", 2)
+                     "--max-rounds", 2, "--project-root", td)
     run_dir = Path(a["run_dir"])
     check("first call creates run dir named after doc", code == 0 and run_dir.name.startswith("psm-develop-plan-"))
     check("round 1 allocated", a["round"] == 1 and Path(a["round_dir"]).is_dir() and not a["cap_reached"])
     check("run_id is a timestamp", len(a["run_id"]) == 15 and a["run_id"][8] == "-")
     check("doc_tag names the doc file", a["doc_tag"] == "[doc:.psm-develop-plan.md]")
-    _, b, _ = run("next", "--doc", "x.md", "--out-root", td / "out", "--max-rounds", 2, "--run-dir", run_dir)
+    _, b, _ = run("next", "--doc", "x.md", "--out-root", td / "out", "--max-rounds", 2, "--run-dir", run_dir,
+                  "--project-root", td)
     check("round 2 is final", b["round"] == 2 and b["final_round"])
-    _, c, _ = run("next", "--doc", "x.md", "--out-root", td / "out", "--max-rounds", 2, "--run-dir", run_dir)
+    _, c, _ = run("next", "--doc", "x.md", "--out-root", td / "out", "--max-rounds", 2, "--run-dir", run_dir,
+                  "--project-root", td)
     check("cap reached creates no dir", c["cap_reached"] and c["round"] is None and not (run_dir / "round-3").exists())
-    _, d, _ = run("next", "--doc", td / "mod" / ".psm-develop-plan.md", "--out-root", td / "out", "--max-rounds", 2)
+    _, d, _ = run("next", "--doc", td / "mod" / ".psm-develop-plan.md", "--out-root", td / "out", "--max-rounds", 2,
+                  "--project-root", td)
     check("second run never reuses a run dir", d["run_dir"] != a["run_dir"])
-    code, _, err = run("next", "--doc", "x.md", "--out-root", td, "--max-rounds", 2, "--run-dir", td / "nope")
+    code, _, err = run("next", "--doc", "x.md", "--out-root", td, "--max-rounds", 2, "--run-dir", td / "nope",
+                       "--project-root", td)
     check("missing run dir is an error (exit 2)", code == 2 and "not found" in err)
 
 
@@ -165,7 +169,7 @@ def test_carry_scoped(td):
     check("no --doc keeps every entry", len(c["decisions"]) == 2 and len(c["escalated_pending"]) == 2)
 
 
-def close_case(td, name, rounds, memlog="", applied=0, max_rounds=5, complete=True, doc=None):
+def close_case(td, name, rounds, memlog="", applied=0, max_rounds=None, complete=True, doc=None):
     """rounds: list of (critical_high, fixed, questions, medium_low)."""
     base = td / name / "doc-20261122-120000"
     for n, (ch, fixed, qs, ml) in enumerate(rounds, 1):
@@ -176,8 +180,8 @@ def close_case(td, name, rounds, memlog="", applied=0, max_rounds=5, complete=Tr
                                    "missing": [] if complete else ["edge-case"], "invalid": []})
     mem = td / name / ".memlog.md"
     write(mem, memlog)
-    extra = ["--doc", doc, "--project-root", td] if doc else []
-    return run("close", base / f"round-{len(rounds)}", "--memlog", mem, "--max-rounds", max_rounds,
+    extra = (["--doc", doc] if doc else []) + (["--max-rounds", max_rounds] if max_rounds else [])
+    return run("close", base / f"round-{len(rounds)}", "--memlog", mem, "--project-root", td,
                "--applied", applied, *extra)
 
 
@@ -214,7 +218,7 @@ def test_close(td):
     rd.mkdir(parents=True)
     write(rd / "merged.json", {"complete": True, "missing": [], "invalid": []})
     write(rd / "triage.json", {"fixed": 0})
-    code, _, err = run("close", rd, "--memlog", td / "none.md", "--max-rounds", 5)
+    code, _, err = run("close", rd, "--memlog", td / "none.md", "--project-root", td)
     check("malformed triage.json is an error", code == 2 and "lacks" in err)
     check("no --doc gives no result line", c["result"] is None)
 
@@ -237,6 +241,64 @@ def test_close_scoped(td):
     check("result line for a blocked stop", c["result"].startswith("review-loop result: butuh intervensi (awaiting_decision) for "))
     _, c, _ = close_case(td, "s3", [(2, 2, [], [])], doc=doc)
     check("no result line while the loop continues", not c["stop"] and c["result"] is None)
+
+
+def pin_cap(root, value, user=None):
+    """Team (and optional personal) override of max_rounds under <root>/_bmad/custom/."""
+    custom = root / "_bmad" / "custom"
+    custom.mkdir(parents=True, exist_ok=True)
+    write(custom / "psm-review-loop.toml", f"[workflow]\nmax_rounds = {value}\n")
+    if user is not None:
+        write(custom / "psm-review-loop.user.toml", f"[workflow]\nmax_rounds = {user}\n")
+
+
+def test_cap(td):
+    print("cap")
+    shipped = SCRIPT.parent.parent / "customize.toml"
+    want = int(next(ln.split("=")[1] for ln in shipped.read_text().splitlines() if ln.startswith("max_rounds")))
+    bare = td / "cap-bare"
+    bare.mkdir()
+    _, a, _ = run("next", "--doc", "x.md", "--out-root", bare / "out", "--project-root", bare)
+    check("cap comes from the shipped customize.toml when nothing overrides it",
+          a["max_rounds"] == want == a["cap"]["configured"] and want == 3)
+
+    root = td / "cap-root"
+    pin_cap(root, 3)
+    out = root / "out"
+    _, a, _ = run("next", "--doc", "x.md", "--out-root", out, "--project-root", root, "--max-rounds", 9)
+    check("--max-rounds above the cap is ignored, with a note",
+          a["max_rounds"] == 3 and a["cap"]["requested"] == 9 and "ignored" in a["cap"]["note"])
+    rid, run_dir = a["run_id"], a["run_dir"]
+    nxt = lambda *extra: run("next", "--doc", "x.md", "--out-root", out, "--project-root", root,
+                             "--run-dir", run_dir, *extra)[1]
+    nxt(), nxt()
+    c = nxt("--max-rounds", 99)
+    check("an agent cannot buy a 4th round by passing a bigger --max-rounds",
+          c["cap_reached"] and c["round"] is None and not (Path(run_dir) / "round-4").exists())
+    mem = root / ".memlog.md"
+    write(mem, f"- (escalated) [doc:x.md] review-loop extend +5 run={rid}\n"
+               f"- (decision) [doc:x.md] review-loop extend +5 run=20990101-000000 Budi: other run\n")
+    c = nxt("--memlog", mem)
+    check("extension needs a decision entry for this very run", c["cap_reached"] and c["cap"]["extended"] == 0)
+    write(mem, mem.read_text() + f"- (decision) [doc:x.md] review-loop extend +1 run={rid} Budi: tambah satu\n"
+                                 f"- (decision) [doc:x.md] review-loop extend +1 run={rid} Budi: satu lagi\n")
+    c = nxt("--memlog", mem)
+    check("Budi's extensions add up per run", c["round"] == 4 and c["max_rounds"] == 5 and c["cap"]["extended"] == 2)
+    rd = Path(c["round_dir"])
+    for k, ch in ((1, 10), (2, 8), (3, 6), (4, 4)):
+        triage(rd.parent / f"round-{k}", ch, ch)
+    write(rd / "merged.json", {"complete": True, "missing": [], "invalid": []})
+    _, cl, _ = run("close", rd, "--memlog", mem, "--project-root", root)
+    check("close honours the extension (round 4 of 5 is not a cap stop)", not cl["stop"] and cl["max_rounds"] == 5)
+    _, cl, _ = run("close", rd, "--memlog", td / "none.md", "--project-root", root)
+    check("close without the extension stops on cap", cl["reason"] == "cap" and cl["max_rounds"] == 3)
+
+    pin_cap(root, 3, user=1)
+    _, a, _ = run("next", "--doc", "y.md", "--out-root", out, "--project-root", root)
+    check("personal override wins over the team override", a["max_rounds"] == 1 and a["final_round"])
+    pin_cap(root, 0)
+    code, _, err = run("next", "--doc", "y.md", "--out-root", out, "--project-root", root)
+    check("a non-positive max_rounds is an error (exit 2)", code == 2 and "positive" in err)
 
 
 def test_reviewed(td):
@@ -268,6 +330,7 @@ def test_reviewed(td):
 def main():
     with tempfile.TemporaryDirectory() as t:
         td = Path(t)
+        pin_cap(td, 5)  # the pre-existing cases assume a 5-round cap
         test_next(td)
         test_merge(td)
         test_carry(td)
@@ -275,6 +338,7 @@ def main():
         test_close(td)
         test_close_scoped(td)
         test_reviewed(td)
+        test_cap(td)
     print(f"{len(_checks) - len(_failures)}/{len(_checks)} passed")
     if _failures:
         print(f"FAILED: {_failures}")

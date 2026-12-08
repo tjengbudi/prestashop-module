@@ -249,7 +249,10 @@ def pair_check(module_dir):
         issues.append({"function": None, "kind": "md_missing",
                        "detail": f"{PLAN_MD} tak ada padahal {PLAN_JSON} ada"})
         return result()
-    md_statuses = parse_md_statuses(md_path.read_text(encoding="utf-8", errors="replace"))
+    md_text = md_path.read_text(encoding="utf-8", errors="replace")
+    md_statuses = parse_md_statuses(md_text)
+    if not md_statuses and not json_statuses and "<!-- psm:plan-archive -->" in md_text:
+        return result()  # siklus lama sudah diarsip (ps-plan-archive.py), belum ada item baru
     if not md_statuses:
         issues.append({"function": None, "kind": "no_markers",
                        "detail": f"tak ada marker 'Status:' per seksi '## <function>' di {PLAN_MD} "
