@@ -67,6 +67,8 @@ Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi 
 
 > Bila `.claude/skills/` belum ada: `mkdir -p /path/ke/project-kamu/.claude/skills/`
 
+**Memperbarui** memakai perintah yang sama. Sesudahnya jalankan ulang `uv run .claude/skills/psm-setup/scripts/write-agent-rules.py --project-root /path/ke/project-kamu` supaya aturan agen ikut baru, lalu mulai session agen baru.
+
 ### 4. Sambungkan harness ke pohon skill
 
 Skill `psm-*` hidup di **satu** pohon: `.claude/skills/`. Tak ada yang perlu disalin per harness — yang berbeda cuma cara tiap harness menemukannya.
@@ -108,6 +110,7 @@ Skill akan:
 - Menulis config ke `_bmad/config.yaml` dan `_bmad/config.user.yaml`
 - Mendaftarkan skill ke help system (`_bmad/module-help.csv`)
 - Membuat folder output yang diperlukan
+- Menulis aturan agen (bahasa + larangan mengedit skill psm diam-diam) ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md`
 - Membersihkan file installer sementara
 
 Terima default dengan mengetik "semua default oke" — atau sebutkan hanya nilai yang ingin diubah. Daftar key config & default-nya ada di [README module](README.md#konfigurasi-config-section-psm).
@@ -180,7 +183,7 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 
 ---
 
-## Sepuluh skill
+## Sebelas skill
 
 | Skill | Perintah | Fungsi |
 |---|---|---|
@@ -193,6 +196,7 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 | psm-validate | `/psm-validate` | Validasi & audit kompatibilitas (4 lapis) |
 | psm-optimize | `/psm-optimize` | Optimasi performa module |
 | psm-module-context | `/psm-module-context` | Rawat konteks per-module lintas sesi + rekonsiliasi |
+| psm-review-loop | `/psm-review-loop` | Review rencana/spec berulang sampai bersih (otomatis untuk rencana berisiko) |
 | psm-setup | `/psm-setup` | Install & konfigurasi module ini |
 
 Tabel ini sengaja ringkas. Deskripsi lengkap, kapan memanggil, contoh invokasi, dan artefak yang dihasilkan tiap skill ada di [Referensi per skill](README.md#referensi-per-skill).

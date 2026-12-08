@@ -8,7 +8,7 @@ Module BMad untuk membuat, mengembangkan, meng-cross-version-kan, memvalidasi, d
 
 ## Apa isinya
 
-Satu agent konsultan + delapan workflow + satu setup skill, berbagi knowledge base PrestaShop yang hidup.
+Satu agent konsultan + sembilan workflow + satu setup skill, berbagi knowledge base PrestaShop yang hidup.
 
 | Skill | Peran | Panggil | Menghasilkan |
 |---|---|---|---|
@@ -22,12 +22,15 @@ Satu agent konsultan + delapan workflow + satu setup skill, berbagi knowledge ba
 | **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas | `/psm-optimize <module>` | module teroptimasi + metrik |
 | **psm-validate** | Validasi module di 1.7/8/9 (4 lapis bukti) | `/psm-validate <module>` | laporan JSON per versi |
 | **psm-module-context** | Rawat konteks per-module lintas sesi (konvensi, keputusan, fakta, jurnal) | `/psm-module-context <module>` | `memory/projects/<module>.md` |
+| **psm-review-loop** | Review dokumen (rencana/spec) berulang sampai tak ada temuan berat; dipanggil plan/develop/cross-version/optimize untuk rencana berisiko | `/psm-review-loop <dokumen>` | dokumen yang sama, diperbaiki + jejak ronde di memlog |
 
 Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referensi-per-skill).
 
 ---
 
 ## Instalasi & setup
+
+0. **Salin skill ke project** — pakai `install-psm.py` dari repo ini, untuk pasang pertama maupun update ([langkah 3 panduan instal](install.md#3-tambahkan-module-psm)). Jangan `cp -r`: editan lokal hilang tanpa jejak. Installer mencadangkan file yang berbeda dari install terakhir ke `_bmad-output/psm-skill-backup/<waktu>/` dan tak pernah menimpa `.memlog.md` skill.
 
 1. **Pasang module** — jalankan setup skill:
    ```
@@ -155,6 +158,12 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 Sekali di awal project. Menanyakan nilai konfigurasi (semua ada default), menulis section `psm` ke `_bmad/config.yaml`, mendaftarkan capability ke help system, dan membuat folder KB. Idempoten — aman dijalankan ulang untuk mengubah konfigurasi.
 
+Setup juga menulis **aturan agen** ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh) lewat `write-agent-rules.py`:
+- **bahasa** — bahasa percakapan & dokumen dari config, supaya tak bergeser ke bahasa/dialek lain setelah context dipadatkan (compaction);
+- **file skill** — `.claude/skills/psm-*` milik repo psm; sebelum mengubahnya agen menyimpan patch di `_bmad-output/psm-skill-patches/`, mencatatnya di memlog, dan memberi tahu kamu.
+
+Jalankan ulang skrip itu setelah update skill. Session agen yang sedang jalan tak membaca ulang aturannya — mulai session baru.
+
 ```
 /psm-setup
 > "pakai default semua"
@@ -223,6 +232,8 @@ Bisa mulai dari nol (merancang sendiri) atau melanjutkan rencana psm-plan — bi
 ```
 
 **Hasil:** module bertambah fungsi + artefak rencana ter-update (item jadi `diterapkan`) + vonis psm-validate. Tak ada yang disebut selesai sebelum validate hijau di ketiga versi.
+
+**Review dan arsip rencana.** Rencana berisiko (data yang sudah ada atau multistore, atau kamu memintanya) direview `psm-review-loop` sebelum diterapkan; rencana berisiko rendah melewatinya dan mencatat `review-loop skipped: low risk — <alasan>`. Saat resume, siklus yang sudah tertutup (semua item `diterapkan`/`batal`) dipindah dulu ke `.psm-develop-plan.archive.md` + `.archive.json` lewat `ps-plan-archive.py`, jadi rencana aktif tak terus membengkak. psm-plan, psm-cross-version, dan psm-optimize memakai aturan yang sama.
 
 ---
 
@@ -297,6 +308,22 @@ Yang membuatnya bukan sekadar catatan: **rekonsiliasi deterministik**. Fakta yan
 
 ---
 
+### psm-review-loop — review rencana sampai bersih
+
+QA dokumen sebelum implementasi. Reviewer independen mencari celah, editor triase memperbaiki yang nyata, lalu diulang sampai satu ronde segar tak menemukan temuan berat. Hasilnya dokumen yang sama, diperbaiki di tempat, plus jejak tiap ronde di memlog.
+
+```
+/psm-review-loop <module-path>/.psm-develop-plan.md
+```
+
+- **Batas ronde dikunci skrip** (`review-round.py`): default 3 (`max_rounds` di `customize.toml`). Agen hanya boleh menurunkannya. Menambah ronde hanya atas permintaanmu, dicatat di memlog — tak pernah di run headless.
+- **Berhenti** saat bersih, menunggu keputusanmu, berputar-putar (oscillation), tak ada kemajuan, lensa gagal, atau batas tercapai.
+- Dipanggil otomatis oleh psm-plan, psm-develop, psm-cross-version, dan psm-optimize **hanya untuk rencana berisiko**.
+
+**Hasil:** dokumen yang diperbaiki + status penutupan (`clean`, `awaiting_decision`, `cap`, …).
+
+---
+
 ## Alur kerja umum
 
 **Module lama → cross-version → rilis**
@@ -344,7 +371,7 @@ psm-validate <module>        # vonis 4 lapis
 
 ## Bagaimana skill saling memanggil
 
-Sepuluh skill ini bukan sepuluh alat terpisah yang kebetulan senama. Sebagian besar pekerjaan tiap workflow justru dikerjakan **milik skill lain** — dan itu disengaja: satu kemampuan punya satu pemilik, sisanya memakai, supaya tak ada dua implementasi yang boleh berbeda jawaban.
+Sebelas skill ini bukan sebelas alat terpisah yang kebetulan senama. Sebagian besar pekerjaan tiap workflow justru dikerjakan **milik skill lain** — dan itu disengaja: satu kemampuan punya satu pemilik, sisanya memakai, supaya tak ada dua implementasi yang boleh berbeda jawaban.
 
 Ada **tiga bentuk keterkaitan** yang berbeda, dan membedakannya penting saat kamu memodifikasi skill:
 
@@ -435,7 +462,11 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-develop/           # + ps-module-inventory.py, references/ecommerce-function-catalog.md
   psm-optimize/          # + ps-hotspot-scan.py, references/optimization-catalog.md
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)
-  psm-setup/             # setup skill (module.yaml, merge scripts, resolver config runtime)
+  psm-review-loop/       # + review-round.py (ronde review, batas dikunci, penutupan)
+  psm-setup/             # setup skill (module.yaml, merge scripts, resolver config runtime,
+                         #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md)
+
+install-psm.py           # pasang/update skill ke project dengan cadangan editan lokal
 
 .pi/settings.json        # menunjuk pi ke pohon .claude/skills/ lewat path relatif
                          # (portabel & aman di-commit; opencode tak perlu apa pun)
@@ -460,4 +491,6 @@ _bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed ol
 - **Mau ubah versi target** → jalankan ulang `/psm-setup` atau sunting `psm_target_versions` di `_bmad/config.yaml`.
 - **Mau melewati uji browser E2E** → set `psm_e2e_enabled: 'false'` di section `psm` pada `_bmad/config.yaml` (atau batasi engine via `psm_e2e_browsers`).
 - **Skill `psm-*` tak muncul di pi** → tersangka pertama bukan path, tapi trust: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya (`/trust`). Sesudah itu cek `skills` menunjuk `../.claude/skills`, dan ingat commandnya `/skill:<nama>`. Detail: [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill).
+- **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py` (atau `/psm-setup`), lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser.
+- **Perbaikan di skill hilang setelah update** → cari salinannya di `_bmad-output/psm-skill-backup/<waktu>/` (lengkap dengan `local-changes.patch`) atau `_bmad-output/psm-skill-patches/`, lalu bawa ke repo psm.
 - **Skill `psm-*` tak muncul di opencode** → discovery-nya native, jadi biasanya soal izin: cek `permission.skill` di `opencode.json` (default bisa `ask`/`deny`) dan pastikan `tools.skill` tidak dimatikan untuk agent yang kamu pakai.

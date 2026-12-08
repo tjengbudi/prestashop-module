@@ -6,6 +6,7 @@ Module BMad untuk membuat, mengembangkan, meng-cross-version-kan, memvalidasi, d
 — konfigurasi, [cara pakai + alur kerja](docs/psm/README.md#cara-pakai), [referensi per skill](docs/psm/README.md#referensi-per-skill), [knowledge base](docs/psm/install.md#knowledge-base), dan troubleshooting. Panduan pasang dari nol: [`docs/psm/install.md`](docs/psm/install.md).
 
 Mulai cepat:
+0. Salin skill ke project — `install-psm.py` (perintah yang sama untuk update; **jangan** `cp -r`, lihat [Memperbarui skill](#memperbarui-skill))
 1. Sambungkan harness ke pohon skill — **Claude Code** & **opencode** nol konfigurasi; **pi** butuh satu baris di `.pi/settings.json` ([langkah 4](docs/psm/install.md#4-sambungkan-harness-ke-pohon-skill))
 2. `/psm-setup` — pasang & konfigurasi module
 3. `/psm-agent-expert` — seed knowledge base (10 file `tech/` termasuk standar UI default + 3 `ecommerce/`) & mulai berkonsultasi
@@ -13,7 +14,7 @@ Mulai cepat:
 
 > Sintaks perintah mengikuti harness: `/psm-setup` di Claude Code, `/skill:psm-setup` di pi.
 
-## Sepuluh skill
+## Sebelas skill
 
 | Skill | Fungsi | Panggil |
 |---|---|---|
@@ -27,6 +28,7 @@ Mulai cepat:
 | **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas | `/psm-optimize <module>` |
 | **psm-validate** | Vonis berbasis bukti lewat 4 lapis (statis, flashlight, adversarial, E2E) | `/psm-validate <module>` |
 | **psm-module-context** | Rawat konteks per-module lintas sesi + rekonsiliasi terhadap kode | `/psm-module-context <module>` |
+| **psm-review-loop** | Review rencana/spec berulang sampai tak ada temuan berat (dipanggil otomatis untuk rencana berisiko) | `/psm-review-loop <dokumen>` |
 
 Apa yang dihasilkan tiap skill, contoh pemakaian, dan kapan memanggilnya: [Referensi per skill](docs/psm/README.md#referensi-per-skill). Skill mana memanggil skill mana, skrip milik siapa dipakai siapa, dan artefak apa yang menjembatani keduanya: [Bagaimana skill saling memanggil](docs/psm/README.md#bagaimana-skill-saling-memanggil).
 
@@ -41,4 +43,25 @@ Module lambat     psm-optimize (profil → terapkan → validate + metrik)
 
 Tiap panah boleh jadi sesi terpisah — backlog dan artefak rencana bertahan lintas sesi. Semua workflow yang mengubah source bekerja **rencana → konfirmasi → terapkan → verifikasi**; tak ada yang disebut selesai sebelum `psm-validate` hijau di ketiga versi — dan vonis itu bukan penilaian mereka sendiri, melainkan JSON dari `psm-validate` yang dibaca apa adanya.
 
+Rencana yang **berisiko** (menyentuh data yang sudah ada — tabel/kolom/index/`$definition`, upgrade/uninstall yang menulis ulang data — atau multistore) direview dulu oleh `psm-review-loop` sebelum diterapkan. Jumlah ronde dikunci skrip (default 3, `max_rounds` di `psm-review-loop/customize.toml`); rencana berisiko rendah melewatinya dan mencatat alasannya. Siklus rencana yang sudah tertutup dipindah ke `<rencana>.archive.md` (`ps-plan-archive.py`), jadi rencana aktif tetap kecil.
+
 Skill-nya mengikuti Agent Skills open standard, jadi bukan cuma Claude Code: **opencode** membacanya tanpa konfigurasi apa pun dan **pi** lewat `.pi/settings.json` — detail & status **droid** di [Harness lain](docs/psm/README.md#harness-lain-opencode-pi-droid).
+
+## Memperbarui skill
+
+```bash
+git clone --depth 1 https://github.com/tjengbudi/prestashop-module /tmp/psm-installer
+python3 /tmp/psm-installer/install-psm.py --project /path/ke/project --dry-run   # lihat dulu
+python3 /tmp/psm-installer/install-psm.py --project /path/ke/project
+rm -rf /tmp/psm-installer
+```
+
+Sesudah update, jalankan ulang aturan agen supaya `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` ikut baru:
+`uv run .claude/skills/psm-setup/scripts/write-agent-rules.py --project-root /path/ke/project`
+
+- File project yang berbeda dari install terakhir **dicadangkan dulu** ke `_bmad-output/psm-skill-backup/<waktu>/` (plus `local-changes.patch`), baru ditimpa.
+- `.memlog.md` di folder skill (catatan agen di project) tak pernah ditimpa.
+- File sisa versi lama hanya dilaporkan; `--prune` mencadangkan lalu menghapusnya.
+- Agen tak boleh diam-diam mengedit `.claude/skills/psm-*`: editan disimpan dulu sebagai patch di `_bmad-output/psm-skill-patches/` untuk dibawa ke repo ini.
+
+Detail: [panduan instal, langkah 3](docs/psm/install.md#3-tambahkan-module-psm).
