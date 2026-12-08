@@ -17,8 +17,11 @@ on_complete = ""
 
 # --- Skill-specific points ---
 
-# Maximum review rounds before stopping and reporting what is left.
-max_rounds = 5
+# Maximum review rounds before stopping and reporting what is left. review-round.py reads
+# this itself; agents cannot raise it per call. Budi extends one run with a memlog decision
+# "review-loop extend +N run=<run_id>" (see SKILL.md, Stop). Measured on bankwire and
+# iqitelementor: rounds 3-5 rarely reached clean and cost ~1M tokens each.
+max_rounds = 3
 
 # Extra review lenses, run as additional parallel subagents every round on top of
 # the three core lenses (adversarial, edge case, implementer simulation), which

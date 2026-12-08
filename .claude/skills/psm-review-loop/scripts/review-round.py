@@ -22,6 +22,13 @@ Subcommands (all print one JSON object to stdout):
   reviewed  {"clean", "sha256", "last_result"}: clean iff the latest result line for this doc
          (matched by file name) is selesai and its sha256 equals the doc's current hash.
 
+Round cap (next, close): the script reads max_rounds itself from this skill's customize.toml,
+then {project-root}/_bmad/custom/psm-review-loop.toml and .user.toml (last layer wins).
+--max-rounds can only lower it. The cap rises only through a memlog decision entry
+"review-loop extend +N run=<run_id>" (one per extension, written after Budi asked for it);
+extensions are summed per run. Output carries "max_rounds" and "cap" (configured, extended,
+requested, effective, note).
+
 Doc scoping (--doc on carry/close): the memlog is shared by the documents of one folder and
 by the calling skill. Entries tagged [doc:<name>] count only for that document; untagged
 entries (the caller's own decisions, loop entries written before tags) count for every
@@ -44,6 +51,9 @@ ID_RE = re.compile(r"\[(\d{8}-\d{6}(?:-\d+)?\.r\d+-q\d+)\]")
 ROUND_RE = re.compile(r"^round-(\d+)$")
 TAG_RE = re.compile(r"^\[doc:([^\]]+)\] ?(.*)$")
 RESULT_RE = re.compile(r"^review-loop result: (.+?) \((.+?)\) for (.+) sha256=([0-9a-f]{64})$")
+EXTEND_RE = re.compile(r"review-loop extend \+(\d+) run=(\S+)")
+SKILL_ROOT = Path(__file__).resolve().parent.parent
+MAX_ROUNDS_RE = re.compile(r"^\s*max_rounds\s*=\s*(\S+)")
 
 
 def norm(text):
@@ -64,6 +74,72 @@ def display_path(doc, root):
         return str(Path(doc).resolve().relative_to(Path(root).resolve()))
     except ValueError:
         return str(doc)
+
+
+def read_max_rounds(path):
+    """max_rounds under [workflow] in one TOML layer, or None when the layer does not set it."""
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10: [workflow] is the only table that sets max_rounds
+        tomllib = None
+    if tomllib:
+        value = tomllib.loads(text).get("workflow", {}).get("max_rounds")
+    else:
+        section, value = None, None
+        for line in text.splitlines():
+            head = re.match(r"^\s*\[([^\]]+)\]", line)
+            if head:
+                section = head.group(1).strip()
+                continue
+            m = MAX_ROUNDS_RE.match(line)
+            if m and section == "workflow":
+                value = m.group(1).split("#")[0].strip()
+                value = int(value) if value.isdigit() else value
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(f"max_rounds in {path} must be a positive integer, got {value!r}")
+    return value
+
+
+def run_extensions(memlog, run_id):
+    """Rounds Budi added to this run: sum of decision entries 'review-loop extend +N run=<id>'."""
+    if not memlog:
+        return 0
+    return sum(int(m.group(1)) for t, x, _ in read_memlog(memlog) if t == "decision"
+               for m in [EXTEND_RE.search(x)] if m and m.group(2) == run_id)
+
+
+def resolve_cap(project_root, run_id, memlog=None, requested=None):
+    """Effective round cap. Agents cannot raise it: only config layers and Budi's extensions do."""
+    root = Path(project_root or ".")
+    configured = None
+    for layer in (SKILL_ROOT / "customize.toml", root / "_bmad" / "custom" / "psm-review-loop.toml",
+                  root / "_bmad" / "custom" / "psm-review-loop.user.toml"):
+        if layer.is_file():
+            value = read_max_rounds(layer)
+            configured = value if value is not None else configured
+    if configured is None:
+        raise ValueError(f"max_rounds not set in {SKILL_ROOT / 'customize.toml'}")
+    extended = run_extensions(memlog, run_id)
+    allowed = configured + extended
+    effective, note = allowed, None
+    if requested is not None:
+        if requested < 1:
+            raise ValueError(f"--max-rounds must be positive, got {requested}")
+        if requested <= allowed:
+            effective = requested
+        else:
+            note = (f"--max-rounds {requested} ignored: above the allowed {allowed}; only Budi can "
+                    f"extend, via a memlog decision 'review-loop extend +N run={run_id}'")
+    return {"configured": configured, "extended": extended, "requested": requested,
+            "effective": effective, "note": note}
+
+
+def run_id_of(run_dir):
+    m = re.search(r"\d{8}-\d{6}(?:-\d+)?$", Path(run_dir).name)
+    return m.group(0) if m else Path(run_dir).name
 
 
 def rounds_in(run_dir):
@@ -87,15 +163,18 @@ def cmd_next(a):
         while run_dir.exists():
             run_dir, k = Path(a.out_root) / f"{name}-{stamp}-{k}", k + 1
         run_dir.mkdir(parents=True)
-    run_id = re.search(r"\d{8}-\d{6}(?:-\d+)?$", run_dir.name)
+    run_id = run_id_of(run_dir)
+    cap = resolve_cap(a.project_root, run_id, a.memlog, a.max_rounds)
+    max_rounds = cap["effective"]
     existing = rounds_in(run_dir)
     n = (existing[-1][0] if existing else 0) + 1
-    out = {"run_id": run_id.group(0) if run_id else run_dir.name, "run_dir": str(run_dir),
-           "doc_tag": doc_tag(a.doc), "round": None, "round_dir": None, "cap_reached": n > a.max_rounds, "final_round": False}
-    if n <= a.max_rounds:
+    out = {"run_id": run_id, "run_dir": str(run_dir), "doc_tag": doc_tag(a.doc), "round": None,
+           "round_dir": None, "cap_reached": n > max_rounds, "final_round": False,
+           "max_rounds": max_rounds, "cap": cap}
+    if n <= max_rounds:
         rd = run_dir / f"round-{n}"
         rd.mkdir()
-        out.update(round=n, round_dir=str(rd), final_round=n == a.max_rounds)
+        out.update(round=n, round_dir=str(rd), final_round=n == max_rounds)
     return out, 0
 
 
@@ -252,6 +331,7 @@ def cmd_close(a):
     if not m or not rd.is_dir():
         raise ValueError(f"not a round dir: {rd}")
     n = int(m.group(1))
+    cap = resolve_cap(a.project_root, run_id_of(rd.parent), a.memlog, a.max_rounds)
     merged_path = rd / "merged.json"
     if not merged_path.is_file():
         raise ValueError(f"merged.json missing in {rd}; run merge first")
@@ -285,7 +365,7 @@ def cmd_close(a):
         reason = "oscillation" if oscillation_ids & set(pending) else "awaiting_decision"
     elif len(history) >= 3 and history[-1] >= history[-2] >= history[-3]:
         reason = "no_progress"
-    elif n >= a.max_rounds:
+    elif n >= cap["effective"]:
         reason = "cap"
     stop = clean or reason is not None
     lens_note = "complete" if merged["complete"] else "incomplete (" + ", ".join(
@@ -296,7 +376,8 @@ def cmd_close(a):
              f"{len(t['medium_low'])} medium/low; lenses {lens_note}")
     ml_path = rd.parent / "medium-low.json"
     ml_path.write_text(json.dumps(ml, indent=1, ensure_ascii=False), encoding="utf-8")
-    out = {"round": n, "event": event, "stop": stop, "clean": clean, "reason": reason,
+    out = {"round": n, "max_rounds": cap["effective"], "cap": cap, "event": event, "stop": stop,
+           "clean": clean, "reason": reason,
            "critical_high_by_round": history, "escalations": len(pending), "pending_escalations": pending,
            "remaining_critical_high": 0 if clean else len(pending) + fixed + applied,
            "medium_low_open": len(ml), "medium_low_path": str(ml_path), "gap": None, "result": None}
@@ -317,7 +398,9 @@ def main(argv=None):
     p = sub.add_parser("next", help="allocate the run dir and the next round dir")
     p.add_argument("--doc", required=True, help="target document path (names the run dir)")
     p.add_argument("--out-root", required=True, help="{project-root}/_bmad-output/psm-review-loop")
-    p.add_argument("--max-rounds", type=int, required=True)
+    p.add_argument("--project-root", default=".", help="reads _bmad/custom/psm-review-loop*.toml overrides")
+    p.add_argument("--memlog", help="<doc-dir>/.memlog.md: Budi's 'review-loop extend +N run=<id>' decisions")
+    p.add_argument("--max-rounds", type=int, help="optional; can only lower the configured cap")
     p.add_argument("--run-dir", help="existing run dir; omit on the first round")
     p = sub.add_parser("merge", help="validate and merge one round's lens files")
     p.add_argument("round_dir")
@@ -330,10 +413,11 @@ def main(argv=None):
     p = sub.add_parser("close", help="close a round: event line, totals, stop verdict")
     p.add_argument("round_dir")
     p.add_argument("--memlog", required=True)
-    p.add_argument("--max-rounds", type=int, required=True)
+    p.add_argument("--max-rounds", type=int, help="optional; can only lower the configured cap")
     p.add_argument("--applied", type=int, default=0, help="approved answers applied after triage")
     p.add_argument("--doc", help="target document: scopes pending escalations, tags lines, enables result")
-    p.add_argument("--project-root", default=".", help="result path is shown relative to this when under it")
+    p.add_argument("--project-root", default=".",
+                   help="reads _bmad/custom/psm-review-loop*.toml; result path is shown relative to it")
     p = sub.add_parser("reviewed", help="is the doc already reviewed clean and unchanged?")
     p.add_argument("--doc", required=True)
     p.add_argument("--memlog", required=True)

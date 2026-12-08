@@ -28,7 +28,7 @@ Act as a pre-implementation document QA editor. Independent reviewers hunt for g
 
 `scripts/review-round.py` keeps the round bookkeeping exact. If it cannot run, do its work by hand as its `--help` describes. Each round:
 
-1. **Allocate** with `uv run scripts/review-round.py next --doc <doc> --out-root {project-root}/_bmad-output/psm-review-loop --max-rounds {workflow.max_rounds}`. From round 2 on, add `--run-dir <run_dir>` from the first call. Start every memlog entry you write with its `doc_tag`, so siblings sharing `<memlog>` stay apart.
+1. **Allocate** with `uv run scripts/review-round.py next --doc <doc> --out-root {project-root}/_bmad-output/psm-review-loop --project-root {project-root} --memlog <memlog>`. From round 2 on, add `--run-dir <run_dir>` from the first call. The script reads the round cap itself (`max_rounds` in the customize layers, plus Budi's extensions in the memlog); never pass `--max-rounds` to raise it and never edit the customize files to get more rounds. Start every memlog entry you write with its `doc_tag`, so siblings sharing `<memlog>` stay apart.
 2. **Carry forward** with `uv run scripts/review-round.py carry --memlog <memlog> --doc <doc>`. Reviewers are fresh: they never see earlier rounds' findings, fixes, files or the memlog, so their judgment is not anchored. They receive only this output: `rejected` and `decisions` labeled "already decided — do not raise again", and `escalated_pending` labeled "already escalated — do not raise again". Interactive: on the first round, also put `escalated_pending` in front of Budi with the first questions.
 3. **Review.** Run these lenses as parallel subagents, giving each only paths. Each writes a JSON array `[{"location": "...", "issue": "...", "implementation_impact": "...", "suggestion": "..."}]` to `<round_dir>/<lens>.json` and returns ONLY `{"count": N, "path": "..."}`. Tell every lens that this file schema and return override the invoked skill's own output format, and that no user is present: where the skill would HALT to ask, it writes `[]` and returns count 0.
    - `adversarial`: skill `bmad-review-adversarial-general` on `<doc>`.
@@ -39,7 +39,7 @@ Act as a pre-implementation document QA editor. Independent reviewers hunt for g
 5. **Triage.** Hand the round to one fresh subagent with the path `{skill-root}/references/triage-and-fix.md` and its section "Triage a round". Also give it `<doc>`, `<doc_tag>`, `<doc-dir>`, `{skill-root}`, companions, sources, `<memlog>`, `<round_dir>`, `<skills-dir>`, `{project-root}`, `communication_language`, `document_output_language`, and which skill produced `<doc>`. It returns the round's counts and `questions_for_budi`.
 6. **Ask Budi** all questions in one batch, each with its options and recommendation, in `communication_language` (headless: skip this step). Log each answer: approved as `--type decision --text "<doc_tag> [<id>] Budi: <answer>"`, ignored as `--type rejected --text "<doc_tag> [<id>] Budi: ignore — <finding>"`, using `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog>`. An unanswered question stays pending.
 7. **Apply approved answers**, if there are any, before the next round's reviewers start: dispatch a fresh subagent with the same reference, its section "Apply approved answers", the same values, and the approved list.
-8. **Close** with `uv run scripts/review-round.py close <round_dir> --memlog <memlog> --doc <doc> --project-root {project-root} --max-rounds {workflow.max_rounds} --applied <applied>`. Append its `event` to the memlog with `--type event`. If `stop` is true, go to Stop. Otherwise start the next round.
+8. **Close** with `uv run scripts/review-round.py close <round_dir> --memlog <memlog> --doc <doc> --project-root {project-root} --applied <applied>`. Append its `event` to the memlog with `--type event`. If `stop` is true, go to Stop. Otherwise start the next round.
 
 Without subagents, run everything sequentially and record in the memlog that the rounds were not independent (weaker assurance).
 
@@ -50,9 +50,20 @@ Without subagents, run everything sequentially and record in the memlog that the
 - `awaiting_decision`: nothing was fixed or applied and a critical/high awaits a human, so another round would review the same document. It is `oscillation` instead when a pending item reverses or repeats an earlier fix.
 - `lens_failure`: nothing is left to fix, but the round was incomplete.
 - `no_progress`: the verified critical/high count did not decrease for two rounds in a row.
-- `cap`: `{workflow.max_rounds}` rounds are done.
+- `cap`: the run used its round cap (`max_rounds` in `close`'s output; default 3).
+
+**Extending a run.** Only Budi adds rounds, and only by asking for it in this conversation after seeing the stop report. Then log `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type decision --text "<doc_tag> review-loop extend +<N> run=<run_id> Budi: <his words>"` and continue with `next --run-dir <run_dir>`; the script adds N to this run's cap. Never write that entry on your own judgment, from an earlier or general instruction, or headless.
 
 On stop, append `close`'s `result` line with `--type event` (the line `reviewed` checks next time), then its `gap` line (if any) with `--type gap`. Report briefly to Budi in `communication_language`: the number of rounds, a summary of fixes, unanswered escalations, and the medium/low list from `medium_low_path`. Offer to fix the medium/low items, but start no new round unless Budi asks. Then run `{workflow.on_complete}` if non-empty.
+
+## When callers run it
+
+psm-plan, psm-develop, psm-cross-version and psm-optimize call this loop only for a risky plan. Measured on bankwire and iqitelementor, the loop took a quarter to half of the agent's working time, rarely ended clean, and did not stop Layer 3 and the runtime layers from finding problems after implementation; validation catches most of what it would. A plan is risky when its new or changed items do any of these:
+
+- **Existing data**: add or change a table, column, index or the `$definition` of an ObjectModel already in use, or ship an upgrade/uninstall step that rewrites, moves or deletes rows, configuration values or files a shop already has.
+- **Multistore**: change shop or shop-group scoping, or the plan's `Multistore:` decision.
+
+Also run it when Budi asks (in words, or with `--review-loop`). Otherwise the caller skips it and logs one line, `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type event --text "<doc_tag> review-loop skipped: low risk — <one-line reason>"`, and names the skip at its approval gate. `--no-review-loop` always skips. A redesign after a `desain`-class failure follows the same test.
 
 ## Gotchas
 
