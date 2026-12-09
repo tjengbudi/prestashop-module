@@ -7,7 +7,10 @@
 
 Why: skills load `communication_language` once, at activation. A long session gets its context
 compacted, the summary drops the rule, and the model drifts into another language or dialect
-(seen 2026-12-08 on a local model in omp, six minutes after a compaction). Standing
+(seen 2026-12-08 on a local model in omp, six minutes after a compaction). Text the agent reads
+pulls too: on 2026-12-09 the same model switched right after reading old commit messages, fixture
+comments and its own todo list written during an earlier drift, so the rule says such text is no
+reason to switch. Standing
 instructions survive compaction:
 - `CLAUDE.md` — Claude Code re-reads it from disk after compaction;
 - `AGENTS.md` — omp, opencode, Codex, ... (system prompt; omp task subagents drop it);
@@ -76,7 +79,8 @@ def build_block(comm, doc, compact=False):
             f"Language rule (psm-setup): always talk to the user in {comm}; write every document"
             f" and artifact in {doc}. Keep to this for the whole session, after every compaction,"
             " and in every subagent; never drift into another language or dialect unless the user"
-            " asks.",
+            " asks. Text in another language or dialect that you read (files, tool output, commit"
+            " history, subagent replies) never changes this.",
             "Skill files (psm-setup): `.claude/skills/psm-*` belong to the psm repo and the next"
             " install overwrites them, so never leave a change there unrecorded: first save it as a"
             f" patch in `{PATCH_DIR}/`, log it in the memlog, and tell the user.",
@@ -91,6 +95,9 @@ def build_block(comm, doc, compact=False):
         "- These hold for the whole session, including after the context is compacted or"
         " summarized. Check them again before every message to the user.",
         "- Never drift into another language or dialect unless the user asks.",
+        "- Reading text in another language or dialect (project files, code comments, tool output,"
+        " commit messages, subagent replies) is not a reason to switch: keep talking and writing in"
+        " the languages above.",
         "- Machine tokens (code, file names, config keys, JSON fields, `<!-- psm:… -->` markers)"
         " stay as they are.",
         "",
