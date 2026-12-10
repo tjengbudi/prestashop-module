@@ -112,7 +112,7 @@ Satu file = satu skenario `{ "name", "requires", "steps":[...] }` (`requires` op
 |---|---|---|
 | `goto` | `area` (`fo`\|`bo`), `path` atau `url` | navigasi; area `bo` konklusif hanya bila login admin sukses |
 | `expect_no_fatal` | — | halaman tanpa PHP fatal / white-screen / HTTP ≥ 500 |
-| `expect_visible` | `selector` | elemen tampak |
+| `expect_visible` | `selector`, `timeout_ms` opsional | elemen tampak; skrip menunggu `load` settle lalu mem-poll sampai batas (engine yang lambat menyelesaikan navigasi tak lagi gagal palsu) |
 | `expect_text` | `text` | teks TERLIHAT di halaman — locator teks ter-render, bukan substring HTML (teks yang cuma ada di `<script>`/atribut tak dihitung); skrip menunggu `load` settle dulu |
 | `click` | `selector` | klik |
 | `click_optional` | `selector` | klik bila elemen ada, lewati tanpa gagal bila tidak (interstitial yang muncul hanya di sebagian versi, mis. "Invalid security token" BO 1.7/8) |

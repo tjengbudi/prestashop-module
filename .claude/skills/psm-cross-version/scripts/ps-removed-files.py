@@ -186,12 +186,18 @@ def git_deleted_paths(top, prefix):
 
 
 def upgrade_mentions(module):
-    """{versi: isi} skrip upgrade yang ada — untuk menandai path yang sudah dibersihkan."""
+    """{versi: isi} skrip upgrade yang ada — untuk menandai path yang sudah dibersihkan.
+
+    Dua konvensi penamaan pembersih dikenali: `upgrade-<versi>.php` dan
+    `install-<versi>.php` (module psm); kedua prefiks sama-sama 8 karakter
+    sehingga irisan kunci versi di bawah tetap benar.
+    """
     upgrade_dir = module / "upgrade"
     if not upgrade_dir.is_dir():
         return {}
+    cleaners = sorted(set(upgrade_dir.glob("upgrade-*.php")) | set(upgrade_dir.glob("install-*.php")))
     return {p.stem[len("upgrade-"):]: p.read_text(encoding="utf-8", errors="replace")
-            for p in sorted(upgrade_dir.glob("upgrade-*.php"))}
+            for p in cleaners}
 
 
 def build(module, base_ref=None, old_dirs=(), git_history=False):

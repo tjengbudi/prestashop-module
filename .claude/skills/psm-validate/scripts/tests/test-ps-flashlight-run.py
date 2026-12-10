@@ -201,6 +201,29 @@ def main():
     ok &= check("canary dijamin ber-error di level phpstan berapa pun (fungsi tak dikenal)",
                 "psm_canary_undefined_fn_xyz();" in mod.INNER_SH)
 
+    # --- BASELINE per versi (kontrak §C15-12): neon module meng-include baseline dgn
+    #     NAMA TETAP, jadi HANYA baseline versi yang diuji yang boleh mendarat di nama
+    #     itu. Tanpa bukti ini, run "hijau" bisa berarti baseline versi lain yang kepakai
+    #     atau tak ada baseline sama sekali (lalu vonis konklusif dijual tanpa dasar).
+    ok &= check("INNER_SH menyalin baseline versi ini ke nama tetap phpstan-baseline.neon",
+                'cp "$BL" "modules/$MOD_NAME/phpstan-baseline.neon"' in mod.INNER_SH)
+    ok &= check("INNER_SH melaporkan baseline yang kepakai via sentinel",
+                'echo "PSM_PHPSTAN_BASELINE=$v"' in mod.INNER_SH)
+    ok &= check("baseline terbaca dari sentinel (bukti run konklusif pakai baseline versi ini)",
+                mod.parse_phpstan("PSM_PHPSTAN_GEN=0\nPSM_PHPSTAN_BASELINE=8.1\n"
+                                  f"PSM_PHPSTAN_JSON_START {PHPSTAN_JSON} PSM_PHPSTAN_JSON_END")
+                .get("baseline") == "8.1")
+    ok &= check("tanpa sentinel -> baseline None (bukan diam-diam dianggap ada)",
+                conc.get("baseline") is None)
+    ok &= check("gagal salin baseline terpetasi (tak jatuh jadi 'bersih')",
+                mod.parse_phpstan("PSM_PHPSTAN_GEN=0\nPSM_PHPSTAN_BASELINE_COPY_FAIL\n"
+                                  f"PSM_PHPSTAN_JSON_START {PHPSTAN_JSON} PSM_PHPSTAN_JSON_END")
+                .get("baseline_copy_fail") is True)
+    ok &= check("kandidat nama baseline: versi penuh dulu, lalu bentuk pendek",
+                mod.baseline_candidates("1.7.8.11") == ["1.7.8.11", "1.7.8", "1.7", "1"])
+    ok &= check("kandidat baseline dikirim ke container lewat env satu kanal dgn MOD_NAME",
+                '"PSM_BASELINE_CANDIDATES"' in MOD_PATH.read_text())
+
     # --- Seam sentinel: WRITER dibagi, bukan cuma reader ---
     # Sentinel install berpasangan dgn parse_install. Reader-nya sudah dibagi lewat impor sejak
     # awal; writer-nya disalin ke INSTALL_SH milik Lapis 4 — jadi rename satu sentinel di satu

@@ -136,6 +136,16 @@ def main():
         ok &= check("skrip upgrade yang menyebut path -> covered_by berisi versinya",
                     by_path(r5)["controllers/front/address.php"]["covered_by"] == ["2.0.0"])
         ok &= check("uncovered berkurang satu", r5["uncovered"] == r4["uncovered"] - 1)
+
+        # --- pembersih bergaya `install-<versi>.php` (penamaan module psm) ikut terbaca
+        write(mdir / "upgrade/install-2.1.0.php",
+              "<?php $files = array('views/js/old.js' => array());")
+        r6 = mod.build(mdir.resolve(), git_history=True)
+        ok &= check("skrip pembersih install-<versi> -> covered_by berisi versinya",
+                    by_path(r6)["views/js/old.js"]["covered_by"] == ["2.1.0"])
+        ok &= check("install-<versi> dan upgrade-<versi> sama-sama terdaftar",
+                    "2.1.0" in r6["existing_upgrade_versions"] and "2.0.0" in r6["existing_upgrade_versions"])
+        ok &= check("uncovered berkurang lagi", r6["uncovered"] == r5["uncovered"] - 1)
         ok &= check("--git-history di luar repo git -> exit 2",
                     mod.main([str(root / "backup-1x"), "--git-history"]) == 2)
 

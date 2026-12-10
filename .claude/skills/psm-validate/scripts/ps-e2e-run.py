@@ -118,8 +118,9 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
      {"action": "expect_visible", "selector": "#header"}
    ]}
 Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
-| url]; expect_visible, click, click_optional, dispatch_click [selector]; expect_absent
-[selector, timeout_ms opsional]; expect_text [text]; fill [selector, value — "" boleh];
+| url]; expect_visible [selector, timeout_ms opsional], click, click_optional,
+dispatch_click [selector]; expect_absent [selector, timeout_ms opsional]; expect_text
+[text]; fill [selector, value — "" boleh];
 select [selector, value]; wait_for_text [text, timeout_ms opsional]; php [code];
 expect_no_fatal, reset_console_baseline, screenshot [—]; expect_no_console_error [ignore
 opsional = regex pesan yang ditoleransi, tetap dihitung di laporan]. Kunci
@@ -229,7 +230,7 @@ SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal")
 STEP_KEYS = {
     "goto": ((), ("area", "path", "url")),
     "expect_no_fatal": ((), ()),
-    "expect_visible": (("selector",), ()),
+    "expect_visible": (("selector",), ("timeout_ms",)),
     "expect_absent": (("selector",), ("timeout_ms",)),
     "expect_text": (("text",), ()),
     "expect_no_console_error": ((), ("ignore",)),
@@ -1022,6 +1023,9 @@ def run_steps(page, steps, ctx):
     ctx['screenshot_dir'] diset; aksi eksplisit `screenshot` juga tersedia.
     `expect_absent` = kebalikan `expect_visible`: yang dinilai KETIADAAN yang BERTAHAN, jadi
     pemindaian berjalan sepanjang batas (`timeout_ms`, default SETTLE_TIMEOUT_MS).
+    `expect_visible` settle `load` lebih dulu lalu mem-poll keterlihatan sepanjang
+    `timeout_ms` — satu baca `is_visible()` kalah balapan pada engine yang menyelesaikan
+    navigasi belakangan, jadi `visible=False` padahal elemennya tergambar.
     `dispatch_click` = event `click` di-dispatch langsung ke elemen lewat DISPATCH_CLICK_JS,
     tanpa hit-testing. `reset_console_baseline` = geser ctx['console_base'] ke titik langkah.
     `php` = pasang premis di container PS lewat ctx['shop_exec'] (descriptor eksekusi
@@ -1073,9 +1077,28 @@ def run_steps(page, steps, ctx):
                         results.append(_res(action, fatal_sign_in(body) is None, conclusive,
                                             _fatal_message(last_status, body) + via, area))
             elif action == "expect_visible":
+                # Satu baca `is_visible()` kalah balapan: `expect_text` dan `expect_absent`
+                # sudah settle/mem-poll duluan, `expect_visible` belum — Firefox 9.1
+                # menyelesaikan navigasi form BO lebih lambat dan jawabannya `visible=False`
+                # padahal form-nya tergambar di screenshot kegagalan. Settle `load` lalu poll
+                # keterlihatan, sama bentuknya dengan dua aksi itu; `timeout_ms` spec menyusul.
                 sel = step.get("selector", "")
-                vis = page.locator(sel).first.is_visible()
-                results.append(_res(action, bool(vis), conclusive, f"visible={bool(vis)} sel={sel}", sel))
+                limit_ms = int(step.get("timeout_ms", SETTLE_TIMEOUT_MS))
+                try:
+                    page.wait_for_load_state("load", timeout=limit_ms)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion tetap dievaluasi
+                    pass
+                deadline = time.monotonic() + (limit_ms / 1000.0)
+                vis = False
+                while True:
+                    try:
+                        vis = bool(page.locator(sel).first.is_visible())
+                    except Exception:  # noqa: BLE001 — selector tak cocok = belum terlihat
+                        vis = False
+                    if vis or time.monotonic() >= deadline:
+                        break
+                    time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
+                results.append(_res(action, vis, conclusive, f"visible={vis} sel={sel}", sel))
             elif action == "expect_absent":
                 # Kebalikan expect_visible: "tak boleh muncul". Yang dinilai adalah KETIADAAN
                 # yang BERTAHAN, jadi pemindaian berjalan SEPANJANG batas, bukan satu baca di
