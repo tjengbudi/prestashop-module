@@ -32,16 +32,27 @@ The rule lives in one marked block; everything else in the file is left untouche
 
 Values come from resolve-psm-config.py (same resolution every psm skill uses).
 
+Language guard (omp only): when `psm_language_guard_words` is set, the script also writes
+`.omp/rules/psm-language-guard.md`, an omp TTSR rule. omp watches the model's output (prose and
+every tool argument, not thinking) while it streams; two of those words close together abort the
+output, discard it, and inject the rule, and the model writes it again in the configured
+languages. Rules alone did not hold very long local-model sessions; this catches the first
+drifted sentence before it spreads. The word list is project config, never part of the skill.
+Empty list -> the managed guard file is removed. A guard file without the psm marker is never
+touched (reported as error).
+
 Usage:
   uv run write-agent-rules.py --project-root /abs/path [--files AGENTS.md,CLAUDE.md,.omp/RULES.md] [--dry-run]
 
 Output: JSON {"status": "ok"|"error", "communication_language", "document_output_language",
-              "files": [{"path", "action": created|updated|appended|unchanged|error, "error"?}]}
-Exit: 0 ok, 1 a file had malformed markers, 2 input error.
+              "files": [{"path", "action": created|updated|appended|unchanged|error, "error"?}],
+              "language_guard": {"path", "words", "action": created|updated|unchanged|removed|absent|error, "error"?}}
+Exit: 0 ok, 1 a file had malformed markers or the guard could not be written, 2 input error.
 """
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -56,6 +67,11 @@ COMPACT_FILES = (".omp/RULES.md",)
 # Where agents park fixes to psm skill files so the next install (which overwrites
 # .claude/skills/psm-*) does not silently drop them; install-psm.py backs up and reports too.
 PATCH_DIR = "_bmad-output/psm-skill-patches"
+GUARD_FILE = ".omp/rules/psm-language-guard.md"
+GUARD_MARK = "<!-- psm:language-guard (managed by psm-setup; generated from psm_language_guard_words) -->"
+GUARD_WORD = re.compile(r"^[^\W\d_]+$")
+# Words a marker may be separated by: up to this many other tokens on the same line.
+GUARD_GAP = 5
 
 
 def load_resolver():
@@ -121,6 +137,77 @@ def build_block(comm, doc, compact=False):
     return "\n".join(lines)
 
 
+def guard_words(raw):
+    """Split the configured list (commas and/or spaces); return (words, invalid)."""
+    items = [w.strip() for w in re.split(r"[,\s]+", str(raw or "")) if w.strip()]
+    words, invalid, seen = [], [], set()
+    for w in items:
+        if not GUARD_WORD.match(w):
+            invalid.append(w)
+        elif w.lower() not in seen:
+            seen.add(w.lower())
+            words.append(w.lower())
+    return words, invalid
+
+
+def guard_condition(words):
+    """Regex for omp TTSR: two marker words on one line, at most GUARD_GAP tokens apart.
+
+    One stray word is not a drift; two close together are. Words count only as whole tokens
+    (not inside identifiers or hyphenated slugs such as `unit-ora-kiwo`), and the gap is
+    spaces/tabs only, so a match never spans lines (omp then re-checks one line per delta).
+    """
+    alt = "|".join(words)
+    return (f"(?i)(?<![\\w-])(?:{alt})(?![\\w-])[^ \\t\\n]*(?:[ \\t]+[^ \\t\\n]+){{0,{GUARD_GAP}}}?"
+            f"[ \\t]+[(*_`\"]*(?:{alt})(?![\\w-])")
+
+
+def build_guard(words, comm, doc):
+    """Content of the omp TTSR rule file (frontmatter + managed marker + reminder)."""
+    cond = guard_condition(words).replace("'", "''")
+    return "\n".join([
+        "---",
+        "description: psm language guard — stops output in a language or dialect the user did not ask for",
+        f"condition: '{cond}'",
+        "interruptMode: always",
+        "repeatMode: always",
+        "---",
+        GUARD_MARK,
+        f"Language rule (psm-setup): the output you just started is in a language or dialect the user"
+        f" did not ask for. Write it again: messages to the user in {comm}; everything else — files,"
+        f" documents, code comments, messages and task prompts to other agents, todo items, commit"
+        f" messages — in {doc}. Reading text in that language is no reason to write it. Machine"
+        " tokens (file names, slugs, config keys, literals that existing code depends on) stay as"
+        " they are.",
+        "",
+    ])
+
+
+def apply_guard(root, raw_words, comm, doc, dry_run):
+    """Create/update/remove the managed guard file. Returns a result dict (action may be error)."""
+    path = root / GUARD_FILE
+    words, invalid = guard_words(raw_words)
+    res = {"path": str(path), "words": len(words)}
+    existing = path.read_text(encoding="utf-8") if path.exists() else None
+    if existing is not None and GUARD_MARK not in existing:
+        return {**res, "action": "error", "error": "file exists without the psm marker; left as is"}
+    if invalid:
+        return {**res, "action": "error",
+                "error": f"psm_language_guard_words: not a single word: {', '.join(invalid)}"}
+    if not words:
+        if existing is None:
+            return {**res, "action": "absent"}
+        if not dry_run:
+            path.unlink()
+        return {**res, "action": "removed"}
+    new = build_guard(words, comm, doc)
+    action = "created" if existing is None else ("unchanged" if existing == new else "updated")
+    if action != "unchanged" and not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(new, encoding="utf-8")
+    return {**res, "action": action}
+
+
 def apply_block(text, block):
     """Return (new_text, action) or raise ValueError for malformed markers."""
     starts = [i for i, ln in enumerate(text.splitlines()) if ln.strip().startswith(START_PREFIX)]
@@ -178,9 +265,11 @@ def main(argv=None):
             path.write_text(new, encoding="utf-8")
         results.append({"path": str(path), "action": action})
 
+    guard = apply_guard(root, cfg.get("psm_language_guard_words", ""), comm, doc, args.dry_run)
+    failed = failed or guard["action"] == "error"
     print(json.dumps({"status": "error" if failed else "ok", "dry_run": args.dry_run,
                       "communication_language": comm, "document_output_language": doc,
-                      "files": results}, ensure_ascii=False, indent=2))
+                      "files": results, "language_guard": guard}, ensure_ascii=False, indent=2))
     return 1 if failed else 0
 
 

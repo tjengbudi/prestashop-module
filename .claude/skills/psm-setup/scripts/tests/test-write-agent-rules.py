@@ -13,6 +13,7 @@ Jalankan: uv run scripts/tests/test-write-agent-rules.py
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -30,14 +31,15 @@ def check(name, cond):
     return bool(cond)
 
 
-def project(td, comm="standard Indonesian, no javanese", doc="English"):
+def project(td, comm="standard Indonesian, no javanese", doc="English", guard=None):
     root = Path(td)
-    (root / "_bmad").mkdir()
+    (root / "_bmad").mkdir(exist_ok=True)
     (root / "_bmad" / "config.yaml").write_text(
         f"document_output_language: {doc}\ncommunication_language: English\npsm:\n  name: x\n",
         encoding="utf-8")
+    extra = f"psm_language_guard_words: '{guard}'\n" if guard is not None else ""
     (root / "_bmad" / "config.user.yaml").write_text(
-        f"user_name: Budi\ncommunication_language: {comm}\n", encoding="utf-8")
+        f"user_name: Budi\ncommunication_language: {comm}\n{extra}", encoding="utf-8")
     return root
 
 
@@ -126,8 +128,80 @@ def main():
         rc, _, err = run(["--project-root", str(Path(td) / "nope")])
         ok &= check("tanpa _bmad/config.yaml -> exit 2", rc == 2 and "config.yaml" in err)
 
+    ok &= guard_tests()
     print("\nSEMUA TEST LOLOS" if ok else "\nADA TEST GAGAL")
     return 0 if ok else 1
+
+
+def guard_condition_of(text):
+    """Pull the TTSR condition out of the rule frontmatter (single-quoted YAML)."""
+    m = re.search(r"^condition: '(.*)'$", text, re.M)
+    return m.group(1).replace("''", "'") if m else ""
+
+
+def guard_tests():
+    ok = True
+    print("\n[language guard]")
+    words = "ora, wis iki,kuwi, mung, sing, mlaku, banjur, Ora"
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td)
+        rc, res, _ = run(["--project-root", str(root)])
+        guard = root / mod.GUARD_FILE
+        ok &= check("tanpa daftar kata -> tak ada penjaga (absent)",
+                    rc == 0 and res["language_guard"]["action"] == "absent" and not guard.exists())
+
+        project(td, guard=words)
+        rc, res, _ = run(["--project-root", str(root)])
+        text = guard.read_text() if guard.exists() else ""
+        ok &= check("daftar kata -> .omp/rules/psm-language-guard.md dibuat, kata unik",
+                    rc == 0 and res["language_guard"]["action"] == "created"
+                    and res["language_guard"]["words"] == 8)
+        ok &= check("aturan TTSR: memotong output, berulang tiap giliran, tanpa scope (prosa + semua tool)",
+                    text.startswith("---\n") and "\ninterruptMode: always\n" in text
+                    and "\nrepeatMode: always\n" in text and "\nscope:" not in text
+                    and mod.GUARD_MARK in text)
+        ok &= check("pengingat memakai bahasa dari config",
+                    "messages to the user in standard Indonesian, no javanese" in text
+                    and "in English. Reading text" in text)
+        cond = guard_condition_of(text)
+        pat = re.compile(cond[4:], re.I) if cond.startswith("(?i)") else None
+        hit = lambda s: bool(pat and pat.search(s))
+        ok &= check("kondisi diawali (?i) dan terbaca sebagai regex", pat is not None)
+        ok &= check("dua kata penanda berdekatan -> kena",
+                    hit("Sisih rong gawe sing mlaku; iki sing kelakon")
+                    and hit("Kucerocokkan properti (deprecation PHP 8.1 kuwi bug tenanan, ora mung crita)")
+                    and hit("Layer 5 lagi mlaku; banjur 6 sel E2E."))
+        ok &= check("tanda baca/markdown di antara kata tetap kena",
+                    hit("**Ora** mung spec") and hit("hasilnya `ora` mung"))
+        ok &= check("satu kata saja, slug berstrip, atau identifier -> tak kena",
+                    not hit("Validasi belum ijo, kuwi saja.") and not hit("adv-alur-koreksi-unit-ora-kiwo-mung-x")
+                    and not hit("$ora_mung = sing_x;") and not hit("Rencana ini sudah selesai dan diuji."))
+        ok &= check("kata berjauhan (> celah) atau beda baris -> tak kena",
+                    not hit("ora a b c d e f mung") and not hit("selesai ora\nmung lanjut"))
+        ok &= check("daftar kata tak di-hardcode di skrip",
+                    not any(w in Path(mod.__file__).read_text().split() for w in ("kuwi", "mung", "mlaku")))
+        rc, res, _ = run(["--project-root", str(root)])
+        ok &= check("jalan ulang -> unchanged", rc == 0 and res["language_guard"]["action"] == "unchanged")
+
+        project(td, guard="")
+        rc, res, _ = run(["--project-root", str(root)])
+        ok &= check("daftar dikosongkan -> file penjaga milik psm dihapus",
+                    rc == 0 and res["language_guard"]["action"] == "removed" and not guard.exists())
+
+        project(td, guard="ora, o-ra")
+        rc, res, _ = run(["--project-root", str(root)])
+        ok &= check("kata tak sah -> error, exit 1, tak menulis",
+                    rc == 1 and res["language_guard"]["action"] == "error" and "o-ra" in
+                    res["language_guard"]["error"] and not guard.exists())
+
+        project(td, guard="ora, mung")
+        guard.parent.mkdir(parents=True, exist_ok=True)
+        guard.write_text("my own rule\n")
+        rc, res, _ = run(["--project-root", str(root)])
+        ok &= check("file penjaga tanpa penanda psm -> tak disentuh, exit 1",
+                    rc == 1 and res["language_guard"]["action"] == "error"
+                    and guard.read_text() == "my own rule\n")
+    return ok
 
 
 if __name__ == "__main__":

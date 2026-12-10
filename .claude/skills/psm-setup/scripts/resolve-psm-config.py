@@ -70,6 +70,12 @@ PSM_DEFAULTS = {
     # normalize_multistore — jawaban setup tersimpan apa adanya, dan suntingan tangan bisa
     # berupa bool/int YAML.
     "psm_multistore_default": "tidak",
+    # Penjaga bahasa omp (write-agent-rules.py -> .omp/rules/psm-language-guard.md): kata penanda
+    # bahasa/dialek yang TIDAK diminta, dipisah koma. Kosong = tak ada penjaga. Isinya milik
+    # pengguna (skill tak memuat daftar kata bahasa apa pun). Tak ditanyakan saat install; tulis
+    # di config.user.yaml (root, di samping communication_language) — overlay itu menang dan
+    # bertahan saat setup diulang, sedangkan key section psm di luar module.yaml dibuang merge.
+    "psm_language_guard_words": "",
     "psm_modules_dir": "{project-root}/modules",
     "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",
 }
@@ -82,6 +88,8 @@ CORE_DEFAULTS = {
 
 # Key psm yang di-surface (metadata name/description/version section tak relevan bagi skill).
 _PSM_KEYS = tuple(PSM_DEFAULTS.keys())
+# Key psm yang juga boleh ditimpa dari root config.user.yaml (preferensi pribadi pengguna).
+_PSM_USER_OVERLAY_KEYS = ("psm_language_guard_words",)
 # Core key yang di-surface dari root config (+ overlay user).
 _CORE_KEYS = tuple(CORE_DEFAULTS.keys())
 
@@ -167,6 +175,9 @@ def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = 
     for key in _PSM_KEYS:
         value = psm_section.get(key)
         resolved[key] = value if value is not None else PSM_DEFAULTS[key]
+    for key in _PSM_USER_OVERLAY_KEYS:
+        if user.get(key) is not None:
+            resolved[key] = user[key]
     resolved["psm_multistore_default"] = normalize_multistore(
         resolved["psm_multistore_default"], warn=warn_ms_default)
     # core keys: user overlay wins -> base root -> default
