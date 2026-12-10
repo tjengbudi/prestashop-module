@@ -60,6 +60,10 @@ Untuk `{user_name}` (kosong → "operator"), ringkas dalam percakapan (bahasa: `
 
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-validate --type vonis --text "<satu baris>"` (auto-init bila belum ada). Satu entri per run — ini bukan laporan.
 
+## Titik aman
+
+Aturan pindah sesi dan permintaan "simpan dan berhenti": `<skills-dir>/psm-setup/references/safe-stop.md`. Di tiap titik berikut, sampaikan satu baris titik aman beserta perintah lanjutnya, lalu teruskan alur. Titik aman skill ini: (1) akhir Fase 0, sesudah temuan Lapis 3 digabung; (2) di Fase 1, sesudah satu versi bersih, keeper sesi ini dihentikan, dan tak ada entri visual-pending sesi ini; (3) sesudah vonis agregat. Bukti lapis menetap dan dinilai dari isi module, jadi sesi baru tak mengulang lapis yang masih segar. Lanjutannya `/psm-validate <module>`, atau skill pemanggilnya bila psm-validate dipanggil skill lain.
+
 ## Mode headless
 
 Dipanggil workflow lain atau dengan `--headless`? Kontrak input, kembalian JSON, dan aturan memlog: `references/headless.md`. Satu aturan yang berlaku bahkan bila reference itu tak dibuka: jalankan Lapis 2 & Lapis 4 **tanpa** `--allow-image-pull` — jangan pernah tarik image tanpa manusia.

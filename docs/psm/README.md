@@ -365,6 +365,8 @@ psm-validate <module>        # vonis 4 lapis
 
 > Rantai ini sengaja bisa dipotong di mana saja. Backlog dan artefak rencana bertahan lintas sesi, jadi menggali hari ini dan menerapkan minggu depan adalah alur yang didukung, bukan penyimpangan. Kalau maksudmu sudah jelas, lompat langsung ke `psm-develop` — psm-ideate dan psm-plan opsional.
 
+> **Titik aman untuk ganti sesi.** Alur panjang (develop, cross-version, optimize, validate) menyebut sendiri tiap kali mencapai titik aman: rencana disetujui, semua item diterapkan, Fase 0 tergabung, satu versi bersih, vonis keluar. Di titik itu agen menampilkan satu baris berisi apa yang tersimpan dan perintah untuk melanjutkan. Mau berhenti? Ketik "simpan dan berhenti": agen menyelesaikan langkah yang sedang jalan, mencatat status, lalu berhenti. Setelah itu buka sesi baru (`omp`, bukan `omp -c`) dan jalankan perintah tadi. Jangan memutus agen di tengah edit file atau uji Docker. Aturannya: `psm-setup/references/safe-stop.md`.
+
 > **Pola keamanan:** semua workflow yang mengubah source (cross-version, develop, optimize) bekerja **rencana → konfirmasi → terapkan → verifikasi**. Perubahan tak diterapkan tanpa persetujuanmu, dan tak ada yang dinyatakan "selesai" sebelum lolos `psm-validate` di ketiga versi. Gunakan git untuk pembatalan.
 
 ---
@@ -464,7 +466,8 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)
   psm-review-loop/       # + review-round.py (ronde review, batas dikunci, penutupan)
   psm-setup/             # setup skill (module.yaml, merge scripts, resolver config runtime,
-                         #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md)
+                         #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md,
+                         #   references/safe-stop.md: titik aman untuk ganti sesi)
 
 install-psm.py           # pasang/update skill ke project dengan cadangan editan lokal
 
@@ -491,6 +494,6 @@ _bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed ol
 - **Mau ubah versi target** → jalankan ulang `/psm-setup` atau sunting `psm_target_versions` di `_bmad/config.yaml`.
 - **Mau melewati uji browser E2E** → set `psm_e2e_enabled: 'false'` di section `psm` pada `_bmad/config.yaml` (atau batasi engine via `psm_e2e_browsers`).
 - **Skill `psm-*` tak muncul di pi** → tersangka pertama bukan path, tapi trust: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya (`/trust`). Sesudah itu cek `skills` menunjuk `../.claude/skills`, dan ingat commandnya `/skill:<nama>`. Detail: [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill).
-- **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py` (atau `/psm-setup`), lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser. Teks lama berbahasa lain di project (komentar fixture, pesan commit, rencana, memlog) ikut memancing; aturannya menyebut itu bukan alasan pindah bahasa, tapi model lokal tetap terpengaruh. Arsipkan rencana yang tertutup (`ps-plan-archive.py`) dan terjemahkan teks itu ke bahasa dokumen saat sempat. Pergeseran juga bisa mulai di teks yang tak dilihat user — pesan agen ke subagent, todo, pesan commit — lalu menular bolak-balik; aturannya mewajibkan semua teks itu memakai bahasa dokumen. Untuk model lokal, pakai session pendek: `omp` baru per tahap (rencana, terapkan, validasi/rilis), bukan satu session belasan jam.
+- **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py` (atau `/psm-setup`), lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser. Teks lama berbahasa lain di project (komentar fixture, pesan commit, rencana, memlog) ikut memancing; aturannya menyebut itu bukan alasan pindah bahasa, tapi model lokal tetap terpengaruh. Arsipkan rencana yang tertutup (`ps-plan-archive.py`) dan terjemahkan teks itu ke bahasa dokumen saat sempat. Pergeseran juga bisa mulai di teks yang tak dilihat user — pesan agen ke subagent, todo, pesan commit — lalu menular bolak-balik; aturannya mewajibkan semua teks itu memakai bahasa dokumen. Untuk model lokal, pakai session pendek: `omp` baru per tahap (rencana, terapkan, validasi/rilis), bukan satu session belasan jam. Pindahlah di titik aman yang disebut agen (lihat *Alur kerja umum*).
 - **Perbaikan di skill hilang setelah update** → cari salinannya di `_bmad-output/psm-skill-backup/<waktu>/` (lengkap dengan `local-changes.patch`) atau `_bmad-output/psm-skill-patches/`, lalu bawa ke repo psm.
 - **Skill `psm-*` tak muncul di opencode** → discovery-nya native, jadi biasanya soal izin: cek `permission.skill` di `opencode.json` (default bisa `ask`/`deny`) dan pastikan `tools.skill` tidak dimatikan untuk agent yang kamu pakai.

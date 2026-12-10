@@ -64,6 +64,10 @@ Tampilkan rencana tervalidasi ke Budi dan minta persetujuan. Bila Budi minta rev
 
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-plan --type decision --text "<satu baris>"` (auto-init bila belum ada). Satu entri per run — ini bukan laporan; satu-satunya pengecualian: catatan skip di **Multistore**.
 
+## Titik aman
+
+Aturan pindah sesi dan permintaan "simpan dan berhenti": `<skills-dir>/psm-setup/references/safe-stop.md`. Di tiap titik berikut, sampaikan satu baris titik aman beserta perintah lanjutnya, lalu teruskan alur. Titik aman skill ini: sesudah rencana disetujui. Lanjutannya `/psm-develop <module>` di sesi baru.
+
 ## Mode headless
 
 Saat dipanggil dengan `--headless` atau oleh workflow/agent lain: ambil module-path, fungsi, & versi dari argumen alih-alih bertanya, dan jalankan alur normal tanpa gerbang konfirmasi interaktif. Bila argumen fungsi absen, inferensi dari maksud pemanggil + domain module + katalog diizinkan — tiap fungsi terpilih dicatat sebagai asumsi. Karena operator tak hadir, catat tiap asumsi ke memlog via `uv run {project-root}/_bmad/scripts/memlog.py append --path <module-path>/.memlog.md` (init dulu bila belum ada): fungsi yang dipilih, sumber versi, dan konflik mekanis yang di-auto-fix. Multistore headless: lihat **Multistore** (asumsi ke memlog yang sama; `psm:keputusan` hanya ditulis bila pemanggil memberi argumen `multistore=`). Panggil review loop dengan `--headless` bila rencana berisiko; lewat karena risiko rendah dan opt-out `--no-review-loop` dicatat ke memlog.
