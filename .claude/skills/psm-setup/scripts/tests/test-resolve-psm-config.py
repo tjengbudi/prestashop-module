@@ -123,6 +123,14 @@ def test_user_overlay_wins():
     data = json.loads(res.stdout)
     check("overlay: user comm_lang menang", data["communication_language"] == "English", res.stdout)
     check("overlay: user_name terisi", data["user_name"] == "Budi", res.stdout)
+    check("default: psm_language_guard_words kosong (tak ada penjaga)",
+          data["psm_language_guard_words"] == "", res.stdout)
+    user2 = user + "psm_language_guard_words: 'aa, bb'\n"
+    proj2 = make_project(FULL_CONFIG.replace("psm:\n", "psm:\n  psm_language_guard_words: 'xx'\n", 1), user2)
+    res2 = run(proj2)
+    data2 = json.loads(res2.stdout)
+    check("overlay: psm_language_guard_words dari config.user.yaml menang atas section psm",
+          data2["psm_language_guard_words"] == "aa, bb", res2.stdout)
 
 
 def test_document_language_separate():
