@@ -11,6 +11,7 @@ Exit 0 = semua lolos, 1 = ada yang gagal.
 import contextlib
 import importlib.util
 import io
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -65,11 +66,11 @@ def test_verify_skills_installed():
         (skills / "skill-a").mkdir(parents=True)  # terinstal
         verified = mod.verify_skills_installed(str(bmad), ["psm", "_config"], str(skills))
         check("skill terinstal -> terverifikasi", verified == ["skill-a"])
-        # skill TAK terinstal -> exit 1 (blokir penghapusan)
+        # skill TAK terinstal -> exit 2 (galat validasi, blokir penghapusan; exit 1 = not_removed)
         skills_empty = Path(td) / "skills-empty"
         skills_empty.mkdir()
-        check("skill hilang di installed -> exit 1",
-              expect_exit(lambda: mod.verify_skills_installed(str(bmad), ["psm"], str(skills_empty)), 1))
+        check("skill hilang di installed -> exit 2",
+              expect_exit(lambda: mod.verify_skills_installed(str(bmad), ["psm"], str(skills_empty)), 2))
 
 
 def test_cleanup_directories():
@@ -79,11 +80,13 @@ def test_cleanup_directories():
         (bmad / "psm" / "f.txt").write_text("x", encoding="utf-8")
         (bmad / "psm" / "sub").mkdir()
         (bmad / "psm" / "sub" / "g.txt").write_text("y", encoding="utf-8")
-        removed, not_found, total, preserved = mod.cleanup_directories(str(bmad), ["psm", "absent"])
+        removed, not_found, total, preserved, not_removed = mod.cleanup_directories(
+            str(bmad), ["psm", "absent"])
         check("dir ada dihapus", removed == ["psm"] and not (bmad / "psm").exists())
         check("dir tak ada -> not_found", not_found == ["absent"])
         check("hitung file rekursif benar", total == 2)
         check("tanpa --preserve -> preserved kosong", preserved == [])
+        check("tanpa kegagalan -> not_removed kosong", not_removed == [])
 
 
 def test_cleanup_preserve():
@@ -97,7 +100,7 @@ def test_cleanup_preserve():
         (bmad / "psm" / "skills" / "s.md").write_text("y", encoding="utf-8")
         (bmad / "core").mkdir()
         (bmad / "core" / "c.txt").write_text("z", encoding="utf-8")
-        removed, _, total, preserved = mod.cleanup_directories(
+        removed, _, total, preserved, _ = mod.cleanup_directories(
             str(bmad), ["psm", "core"], preserve=["memory"]
         )
         check("subtree preserve selamat + isinya utuh",
@@ -109,16 +112,125 @@ def test_cleanup_preserve():
         check("dir tanpa subtree preserve tetap dihapus penuh", not (bmad / "core").exists())
         check("hitung file terhapus benar (pkg+skills+core, kb selamat)", total == 3)
         # idempoten: run kedua — psm kini hanya berisi memory/
-        _, _, total2, preserved2 = mod.cleanup_directories(
+        _, _, total2, preserved2, _ = mod.cleanup_directories(
             str(bmad), ["psm", "core"], preserve=["memory"]
         )
         check("run kedua: preserve tetap, nol file terhapus",
               total2 == 0 and (mem / "kb.md").exists() and preserved2[0]["directory"] == "psm")
 
 
+def test_cleanup_not_removed():
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print("  SKIP: chmod tak memblok root")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        bmad = Path(td) / "_bmad"
+        (bmad / "psm").mkdir(parents=True)
+        (bmad / "core").mkdir()
+        blocker = bmad / "psm" / "locked"
+        blocker.mkdir()
+        (blocker / "f.txt").write_text("x", encoding="utf-8")
+        blocker.chmod(0o500)  # tak bisa unlink isi -> rmtree gagal
+        try:
+            removed, _, _, _, not_removed = mod.cleanup_directories(
+                str(bmad), ["psm", "core"])
+        finally:
+            blocker.chmod(0o700)
+        check("gagal hapus tak mengabort run -> tercatat di not_removed",
+              len(not_removed) == 1 and not_removed[0]["directory"] == "psm")
+        check("direktori lain tetap terhapus", removed == ["core"] and not (bmad / "core").exists())
+
+
+def test_backup_directories():
+    with tempfile.TemporaryDirectory() as td:
+        bmad = Path(td) / "_bmad"
+        mem = bmad / "psm" / "memory"
+        mem.mkdir(parents=True)
+        (mem / "kb.md").write_text("seeded", encoding="utf-8")
+        info = mod.backup_directories(str(bmad), ["psm", "absent"])
+        check("hanya direktori yang ada yang dibackup", info["directories"] == ["psm"])
+        copy = Path(info["path"]) / "psm" / "memory" / "kb.md"
+        check("isi backup utuh", copy.read_text(encoding="utf-8") == "seeded")
+        check("jumlah file backup benar", info["files_backed_up"] == 1)
+        check("backup di bawah _bmad/ dgn cap waktu",
+              Path(info["path"]).parent == bmad and Path(info["path"]).name.startswith(".psm-cleanup-backup-"))
+        info2 = mod.backup_directories(str(bmad), ["absent"])
+        check("tak ada yang dihapus -> tanpa backup", info2["path"] is None)
+        info3 = mod.backup_directories(str(bmad), ["psm"], preserve=["memory"])
+        check("isi direktori seluruhnya preserve -> tanpa backup", info3["path"] is None)
+
+
+def test_remove_retired():
+    with tempfile.TemporaryDirectory() as td:
+        skills = Path(td) / "skills"
+        old = _mkskill(skills, "psm-old-name")
+        (old / "extra.txt").write_text("x", encoding="utf-8")
+        other = _mkskill(skills, "bmad-agent-pm")
+        removed, refused = mod.remove_retired(
+            str(skills), "psm",
+            ["psm-old-name", "bmad-agent-pm", "psm-ghost", "psm", "../escape"])
+        check("retired terhapus beserta isi", not old.exists())
+        check("jumlah file terhapus benar",
+              len(removed) == 1 and removed[0]["files_removed_count"] == 2)
+        check("skill di luar prefiks module ditolak",
+              any(r["target"] == "bmad-agent-pm" for r in refused) and other.exists())
+        check("nama tanpa prefiks / berisi path ditolak",
+              any(r["target"] == "psm" for r in refused)
+              and any(r["target"] == "../escape" for r in refused))
+        check("sudah hilang -> idempoten, bukan refused",
+              not any(r["target"] == "psm-ghost" for r in refused))
+        removed2, _ = mod.remove_retired(str(skills), "psm", ["psm-old-name"])
+        check("run kedua nol", removed2 == [])
+        again = _mkskill(skills, "psm-older")
+        (again / "patch.txt").write_text("lokal", encoding="utf-8")
+        removed3, _ = mod.remove_retired(str(skills), "psm", ["psm-older"], backup_root=Path(td) / "bk")
+        check("retired dicadangkan dulu (skill terpasang bisa berisi patch lokal)",
+              removed3 and Path(removed3[0]["backup"], "patch.txt").read_text(encoding="utf-8") == "lokal")
+
+
+def test_remove_copies():
+    with tempfile.TemporaryDirectory() as td:
+        project = Path(td) / "project-skills"
+        keeper = _mkskill(project, "psm-validate")
+        dup = _mkskill(Path(td) / "global", "psm-validate")
+        (dup / "assets").mkdir()
+        (dup / "assets" / "a.json").write_text("{}", encoding="utf-8")
+        notskill = Path(td) / "notes"
+        notskill.mkdir()
+        (notskill / "x.md").write_text("x", encoding="utf-8")
+        removed, refused = mod.remove_copies(
+            [str(dup), str(notskill), str(Path(td) / "ghost")], "psm", str(project),
+            backup_root=Path(td) / "bk")
+        check("salinan ganda terhapus beserta isi, salinan project tetap",
+              not dup.exists() and keeper.exists() and len(removed) == 1
+              and removed[0]["files_removed_count"] == 2)
+        check("salinan ganda dicadangkan dulu",
+              Path(removed[0]["backup"], "assets", "a.json").is_file())
+        check("folder tanpa SKILL.md ditolak",
+              any(r["target"] == str(notskill) for r in refused))
+        check("path tak ada ditolak", any("ghost" in r["target"] for r in refused))
+
+        # symlinked skills folder (mis. .agents/skills -> .claude/skills): bukan duplikat sungguhan
+        link = Path(td) / "agents-skills"
+        link.symlink_to(project, target_is_directory=True)
+        removed, refused = mod.remove_copies([str(link / "psm-validate")], "psm", str(project))
+        check("lewat symlink -> ditolak, satu-satunya salinan selamat",
+              removed == [] and refused and keeper.exists())
+        removed, refused = mod.remove_copies([str(keeper)], "psm", str(project))
+        check("salinan project sendiri -> ditolak", removed == [] and keeper.exists())
+        lone = _mkskill(Path(td) / "global2", "psm-plan")
+        removed, refused = mod.remove_copies([str(lone)], "psm", str(project))
+        check("tak ada salinan project yang tersisa -> ditolak", removed == [] and lone.exists())
+        other = _mkskill(Path(td) / "global3", "bmad-help")
+        removed, refused = mod.remove_copies([str(other)], "psm", str(project))
+        check("di luar prefiks module -> ditolak", removed == [] and other.exists())
+        removed, refused = mod.remove_copies([str(lone)], "psm", None)
+        check("tanpa --skills-dir -> ditolak", removed == [] and lone.exists())
+
+
 def test_reject_unresolved_paths():
-    check("{project-root} di path arg -> exit 1",
-          expect_exit(lambda: mod.reject_unresolved_paths([("--bmad-dir", "{project-root}/_bmad")]), 1))
+    check("{project-root} di path arg -> exit 2",
+          expect_exit(lambda: mod.reject_unresolved_paths([("--bmad-dir", "{project-root}/_bmad")]), 2))
     ok = True
     try:
         mod.reject_unresolved_paths([("--bmad-dir", "/abs/_bmad"), ("--skills-dir", None)])
@@ -129,7 +241,8 @@ def test_reject_unresolved_paths():
 
 def main():
     for t in (test_find_skill_dirs, test_verify_skills_installed, test_cleanup_directories,
-              test_cleanup_preserve, test_reject_unresolved_paths):
+              test_cleanup_preserve, test_cleanup_not_removed, test_backup_directories,
+              test_remove_retired, test_remove_copies, test_reject_unresolved_paths):
         print(f"{t.__name__}:")
         t()
     print("\n" + (f"{len(_fail)} GAGAL" if _fail else "SEMUA TEST LOLOS"))
