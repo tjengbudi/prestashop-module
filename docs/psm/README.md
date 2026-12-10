@@ -320,6 +320,7 @@ QA dokumen sebelum implementasi. Reviewer independen mencari celah, editor trias
 - **Batas ronde dikunci skrip** (`review-round.py`): default 3 (`max_rounds` di `customize.toml`). Agen hanya boleh menurunkannya. Menambah ronde hanya atas permintaanmu, dicatat di memlog — tak pernah di run headless.
 - **Berhenti** saat bersih, menunggu keputusanmu, berputar-putar (oscillation), tak ada kemajuan, lensa gagal, atau batas tercapai.
 - Dipanggil otomatis oleh psm-plan, psm-develop, psm-cross-version, dan psm-optimize **hanya untuk rencana berisiko**.
+- **Tak butuh BMAD.** Lensa adversarial dan edge-case adalah salinan utuh skill BMAD `bmad-review-adversarial-general` dan `bmad-review-edge-case-hunter` (lisensi MIT), dibundel di `psm-review-loop/references/lenses/`, jadi review berjalan sama di project yang tak memasang BMAD. Asal-usul, versi, dan cara memperbarui: `references/lenses/NOTICE.md`.
 
 **Hasil:** dokumen yang diperbaiki + status penutupan (`clean`, `awaiting_decision`, `cap`, …).
 
