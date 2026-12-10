@@ -88,6 +88,10 @@ Ringkas ke Budi: fungsi apa yang ditambahkan, dan status lolos per versi. Setela
 
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-develop --type decision --text "<satu baris>"` (auto-init bila belum ada; ada perbaikan jalur cepat → sertakan jumlahnya per kelas). Satu entri per run — ini bukan laporan; satu-satunya pengecualian: catatan skip di **Multistore**.
 
+## Titik aman
+
+Aturan pindah sesi dan permintaan "simpan dan berhenti": `<skills-dir>/psm-setup/references/safe-stop.md`. Di tiap titik berikut, sampaikan satu baris titik aman beserta perintah lanjutnya, lalu teruskan alur. Titik aman skill ini: (1) rencana disetujui, sebelum Terapkan; (2) semua item `diterapkan`, sebelum Verifikasi; (3) di dalam Verifikasi, titik aman psm-validate. Lanjutan ketiganya `/psm-develop <module>`: resume membaca rencana dan meneruskan dari status itu.
+
 ## Mode headless
 
 Saat dipanggil dengan `--headless` atau oleh workflow/agent lain: ambil module-path, fungsi, & versi dari argumen alih-alih bertanya, dan jalankan alur normal **tanpa gerbang konfirmasi interaktif** (pemanggil bertanggung jawab atas persetujuan). Karena operator tak hadir, catat tiap asumsi ke memlog via `uv run {project-root}/_bmad/scripts/memlog.py append` (fungsi yang dipilih, sumber versi, dan tiap revisi rencana setelah validate gagal). Rute per kelas kegagalan berlaku sama di headless (`<skills-dir>/psm-validate/references/failure-routing.md`). Multistore headless: lihat **Multistore**. Panggil review loop dengan `--headless` bila rencana berisiko; lewat karena risiko rendah dan opt-out `--no-review-loop` dicatat ke memlog. Kembalikan ringkasan satu baris + path `.psm-develop-plan.md` + path memlog + status lolos per versi dari vonis. Tetap berlaku: jangan menyatakan lolos sebelum psm-validate hijau di ketiga versi.
