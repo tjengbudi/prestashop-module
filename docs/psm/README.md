@@ -157,7 +157,7 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 ### psm-setup — pasang & konfigurasi
 
-Sekali di awal project. Menanyakan nilai konfigurasi (semua ada default), menulis section `psm` ke `_bmad/config.yaml`, mendaftarkan capability ke help system, dan membuat folder KB. Idempoten — aman dijalankan ulang untuk mengubah konfigurasi.
+Sekali di awal project, dan kapan pun untuk memeriksa atau memperbaiki pemasangan. Tiap run dimulai dengan `setup-status.py`, yang hanya memeriksa dan tak menulis apa pun: skill yang hilang atau ganda, config, skrip runtime, registrasi, `.gitignore`, aturan agen, penjaga bahasa, sisa paket lama, uv/docker. Lalu setup hanya memperbaiki yang kamu minta. Ia menanyakan nilai konfigurasi (semua ada default), menulis section `psm` ke `_bmad/config.yaml`, mendaftarkan capability ke help system, dan membuat folder KB. `apply-runtime-files.py` menyalin `memlog.py` + `resolve_customization.py` ke `_bmad/scripts/` (dipakai skill psm; sebelumnya hanya ada bila BMAD ikut terpasang), membuat `_bmad/custom/`, dan mendaftarkan `[modules.psm]` + `[agents.psm-agent-expert]` di `_bmad/custom/config.toml`. `cleanup-legacy.py` mencadangkan apa pun yang akan dihapus ke `_bmad/.psm-cleanup-backup-<waktu>/`. Idempoten — aman dijalankan ulang.
 
 Setup juga menulis **aturan agen** ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh) lewat `write-agent-rules.py`:
 - **bahasa** — bahasa percakapan & dokumen dari config, supaya tak bergeser ke bahasa/dialek lain setelah context dipadatkan (compaction);
@@ -467,6 +467,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)
   psm-review-loop/       # + review-round.py (ronde review, batas dikunci, penutupan)
   psm-setup/             # setup skill (module.yaml, merge scripts, resolver config runtime,
+                         #   setup-status.py: periksa tanpa menulis; apply-runtime-files.py: _bmad/scripts + registrasi,
                          #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md,
                          #   references/safe-stop.md: titik aman untuk ganti sesi)
 
