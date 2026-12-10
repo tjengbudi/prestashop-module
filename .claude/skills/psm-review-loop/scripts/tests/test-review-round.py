@@ -327,7 +327,29 @@ def test_reviewed(td):
     check("missing doc: not clean, null hash", code == 0 and not r["clean"] and r["sha256"] is None)
 
 
+def test_bundled_lenses():
+    """The loop must not need BMAD: every lens file SKILL.md names ships with this skill."""
+    import re
+    skill_root = Path(__file__).resolve().parents[2]
+    text = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    paths = re.findall(r"\{skill-root\}/(references/lenses/[^`\s]+)", text)
+    check("SKILL.md names the bundled adversarial and edge-case lens files",
+          any("adversarial-general/lens.md" in x for x in paths) and any("edge-case-hunter/lens.md" in x for x in paths))
+    check("every lens file named in SKILL.md exists", paths and all((skill_root / x).is_file() for x in paths))
+    edge = skill_root / "references/lenses/edge-case-hunter"
+    refs = re.findall(r"`(references/[^`]+\.md)`", (edge / "lens.md").read_text(encoding="utf-8"))
+    check("relative references inside the edge-case lens resolve from its folder",
+          refs and all((edge / r).is_file() for r in refs))
+    notice = (skill_root / "references/lenses/NOTICE.md").read_text(encoding="utf-8")
+    check("NOTICE carries the upstream MIT license", "MIT License" in notice and "BMad Code, LLC" in notice)
+    check("no bundled lens is named SKILL.md (would register a duplicate skill)",
+          not list((skill_root / "references/lenses").rglob("SKILL.md")))
+    check("SKILL.md no longer requires the BMAD review skills by name as lens runners",
+          "skill `bmad-review-adversarial-general` on" not in text and "skill `bmad-review-edge-case-hunter` on" not in text)
+
+
 def main():
+    test_bundled_lenses()
     with tempfile.TemporaryDirectory() as t:
         td = Path(t)
         pin_cap(td, 5)  # the pre-existing cases assume a 5-round cap
