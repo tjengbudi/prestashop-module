@@ -123,6 +123,26 @@ if [ -z "$NEON" ]; then
 fi
 if command -v phpstan >/dev/null 2>&1; then
   echo "PSM_PHPSTAN_GEN=$GEN"
+  # Baseline per versi: neon module meng-include baseline dgn NAMA TETAP
+  # ("phpstan-baseline.neon") sebab neon tak punya nilai versi untuk dicabangi, jadi
+  # file baseline milik versi yang sedang diuji disalin ke nama itu di salinan pohon
+  # module, tepat sebelum `phpstan analyse`. Kandidatnya dikirim runner lewat env
+  # (paling spesifik dulu); module tanpa baseline berjalan dgn neon-nya saja, dan neon
+  # auto-generate (GEN=1) tidak pernah membaca baseline karena ia tak meng-include apa
+  # pun. Sentinel melaporkan baseline yang benar-benar dipakai -> parse_phpstan di bawah.
+  if [ "$GEN" = "0" ] && [ -n "$PSM_BASELINE_CANDIDATES" ]; then
+    for v in $PSM_BASELINE_CANDIDATES; do
+      BL="modules/$MOD_NAME/phpstan-baseline-$v.neon"
+      if [ -f "$BL" ]; then
+        if cp "$BL" "modules/$MOD_NAME/phpstan-baseline.neon"; then
+          echo "PSM_PHPSTAN_BASELINE=$v"
+        else
+          echo PSM_PHPSTAN_BASELINE_COPY_FAIL
+        fi
+        break
+      fi
+    done
+  fi
   # CANARY / kontrol positif. Laporan JSON phpstan TAK bisa membedakan "bersih" dari "tak
   # menganalisis apa-apa": map `files` hanya memuat file YANG BER-ERROR, jadi module bersih dan
   # module yang neon-nya mengecualikan dirinya sendiri sama-sama menghasilkan files:{} &
@@ -204,6 +224,17 @@ def resolve_tag(tag_map, full_ver):
     return tag_map.get(full_ver) or tag_map.get(full_ver.rsplit(".", 1)[0]) or full_ver
 
 
+def baseline_candidates(full_ver):
+    """Key nama file baseline module, paling spesifik dulu: '1.7.8.11' -> ['1.7.8.11','1.7.8','1.7','1'].
+
+    Satu pemilik aturan penamaan `phpstan-baseline-<versi>.neon` (kontrak §C15-12: module
+    menamai filenya per versi pendek 1.7.8 / 8.1 / 9.1). Versi penuh dicoba lebih dulu biar
+    module yang menamai per tambalan tetap terpilih; shell hanya menghitung daftar ini.
+    """
+    parts = [p for p in (full_ver or "").split(".") if p]
+    return [".".join(parts[:n]) for n in range(len(parts), 0, -1)]
+
+
 def parse_install(out):
     """Baca penanda hasil install dari output inner-script.
 
@@ -268,22 +299,31 @@ def parse_phpstan(out):
     Neon auto-generate (GEN=1) bersifat ADVISORY: errors dipetakan ke warnings agar
     TAK memblok vonis (tanpa bootstrap module, phpstan bisa false-positive). Neon milik
     module (GEN=0) bersifat konklusif: errors tetap errors (memblok).
+
+    `baseline` = kunci versi file baseline yang BENAR-BENAR disalin ke nama tetap yang
+    di-include neon module (sentinel dari INNER_SH di atas). Tanpanya run "hijau" bisa
+    berarti baseline versi lain yang mendarat, atau tak ada baseline sama sekali.
     """
     if "PSM_PHPSTAN_ABSENT" in out:
         return {"available": False}
     if "PSM_PHPSTAN_JSON_START" not in out or "PSM_PHPSTAN_JSON_END" not in out:
         return {"available": True, "parse_ok": False, "note": "penanda laporan phpstan tak ditemukan"}
     generated = "PSM_PHPSTAN_GEN=1" in out
+    baseline = None
+    if "PSM_PHPSTAN_BASELINE=" in out:
+        baseline = out.split("PSM_PHPSTAN_BASELINE=", 1)[1].split()[0]
+    baseline_info = {"baseline": baseline,
+                     "baseline_copy_fail": "PSM_PHPSTAN_BASELINE_COPY_FAIL" in out}
     raw = out.split("PSM_PHPSTAN_JSON_START", 1)[1].split("PSM_PHPSTAN_JSON_END", 1)[0].strip()
     start = raw.find("{")
     if start == -1:
         return {"available": True, "parse_ok": False, "generated_config": generated,
-                "note": "JSON phpstan kosong/tak valid"}
+                "note": "JSON phpstan kosong/tak valid", **baseline_info}
     try:
         report = json.loads(raw[start:])
     except json.JSONDecodeError:
         return {"available": True, "parse_ok": False, "generated_config": generated,
-                "note": "gagal parse JSON phpstan"}
+                "note": "gagal parse JSON phpstan", **baseline_info}
     totals = report.get("totals", {}) or {}
     generic = report.get("errors", []) or []  # error non-file (mis. neon/bootstrap)
     files = report.get("files", {}) or {}
@@ -309,11 +349,11 @@ def parse_phpstan(out):
     if generated:
         return {"available": True, "parse_ok": True, "generated_config": True,
                 "coverage_ok": coverage_ok, "errors": 0, "warnings": count,
-                "error_messages": messages[:50],
+                "error_messages": messages[:50], **baseline_info,
                 "note": "phpstan pakai neon auto-generate (advisory — tak memblok)"}
     return {"available": True, "parse_ok": True, "generated_config": False,
             "coverage_ok": coverage_ok, "errors": count, "warnings": 0,
-            "error_messages": messages[:50]}
+            "error_messages": messages[:50], **baseline_info}
 
 
 # --- log kemajuan -----------------------------------------------------------
@@ -1854,7 +1894,12 @@ def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_ima
             return res
         try:
             with phase("install+phpstan", op_timeout):
-                cp = _exec(session, {"MOD_NAME": mod_name}, INNER_SH, op_timeout)
+                # Baseline versi INI ikut dikirim: INNER_SH menyalinnya ke nama tetap
+                # yang di-include neon module sebelum `phpstan analyse` (lihat §C15-12).
+                cp = _exec(session, {"MOD_NAME": mod_name,
+                                     "PSM_BASELINE_CANDIDATES": " ".join(
+                                         baseline_candidates(full_ver))},
+                           INNER_SH, op_timeout)
         except subprocess.TimeoutExpired:
             res["errors"].append(f"timeout menjalankan uji di container ({image_ref})")
             return res

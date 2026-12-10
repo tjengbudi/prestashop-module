@@ -243,6 +243,23 @@ class LateLocatorPage(FakePage):
         return _Loc(True, self._n if self.checks > self._appear_after else 0, self.log, sel)
 
 
+class LateVisibleLocatorPage(FakePage):
+    """Halaman yang locator-nya baru `is_visible()` sesudah `appear_after` pembacaan.
+
+    Sumbu yang `expect_visible` butuhkan: `LateLocatorPage` mengubah JUMLAH elemen sementara
+    `_Loc.first.is_visible()` tetap True, jadi balapan 'elemen ada tapi belum tergambar' —
+    kegagalan 9.1.4/firefox 2026-12-09 — tak bisa diuji dengannya.
+    """
+    def __init__(self, appear_after, **kw):
+        super().__init__(**kw)
+        self._appear_after = appear_after
+        self.checks = 0
+
+    def locator(self, sel):
+        self.checks += 1
+        return _Loc(self.checks > self._appear_after, 1, self.log, sel)
+
+
 class _FakeContext:
     def __init__(self, page):
         self._page = page
@@ -3421,6 +3438,31 @@ def _cek_aksi_e2e():
                        {"action": "expect_absent", "selector": "#o", "timeout_ms": 20}],
                       _ctx(bo_authed=False))
     ok &= check("expect_absent di BO tanpa login -> merah TAPI tak konklusif (gerbang sesi)",
+                not r[-1]["ok"] and not r[-1]["conclusive"])
+
+    # --- expect_visible: balapan keterlihatan (regresi 9.1.4/firefox 2026-12-09) ---
+    pg_vis = LateVisibleLocatorPage(2)
+    r = mod.run_steps(pg_vis, [{"action": "expect_visible", "selector": "#x",
+                                "timeout_ms": 2000}], _ctx())
+    ok &= check("expect_visible menunggu: terlihat di bacaan ketiga -> ok (bukan baca seketika), "
+                "settle 'load' dulu",
+                _by_action(r, "expect_visible")[0]["ok"] is True and pg_vis.checks == 3
+                and ("wait", "load") in pg_vis.log)
+    pg_vis_never = LateVisibleLocatorPage(99)
+    r = mod.run_steps(pg_vis_never, [{"action": "expect_visible", "selector": "#x",
+                                      "timeout_ms": 300}], _ctx())
+    ok &= check("expect_visible mem-poll sampai batas: tak pernah terlihat -> merah konklusif",
+                not _by_action(r, "expect_visible")[0]["ok"]
+                and _by_action(r, "expect_visible")[0]["conclusive"]
+                and pg_vis_never.checks >= 2)
+    ok &= check("timeout_ms sah untuk expect_visible (spec boleh memperpendek batas)",
+                mod.step_problems({"action": "expect_visible", "selector": "#x",
+                                   "timeout_ms": 1000}) == [])
+    r = mod.run_steps(FakePage(visible=False),
+                      [{"action": "goto", "area": "bo", "path": "/x"},
+                       {"action": "expect_visible", "selector": "#x", "timeout_ms": 20}],
+                      _ctx(bo_authed=False))
+    ok &= check("expect_visible di BO tanpa login -> merah TAPI tak konklusif (gerbang sesi)",
                 not r[-1]["ok"] and not r[-1]["conclusive"])
 
     # --- dispatch_click ---
