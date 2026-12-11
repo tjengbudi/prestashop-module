@@ -9,6 +9,11 @@ hilang di versi target tanpa cabang. Aturan pelanggaran konkret (kelas/hook/dep
 yang dihapus) ada di ruleset skill psm-validate (`<skills-dir>/psm-validate/assets/ps-rules.json`)
 — pakai itu untuk deteksi, file ini untuk *perbaikannya*.
 
+Core traps that are **identical on every version** (methods that never existed, upserts without a
+unique index on `ps_configuration`, `getRow()`/`getValue()` with `LIMIT`, `FOR UPDATE` on a row that
+does not exist yet) live in `core-api-traps.md` in this folder — read it before writing a core API
+call or any claim/lock logic.
+
 ## Deteksi versi (fondasi semua pola)
 
 Cabangkan runtime dengan `version_compare(_PS_VERSION_, '8.0.0', '>=')` —

@@ -84,6 +84,9 @@ def is_artifact(path, module_dir):
 RULE_GROUPS = [
     "forbidden_dependencies_ps9", "removed_classes_methods", "removed_hooks",
     "removed_constants", "forbidden_functions", "structure", "smarty",
+    # Jebakan core yang SAMA di semua versi (metode yang tak pernah ada, Db::getRow + LIMIT):
+    # bukan "dihapus di versi X", jadi tak cocok di grup removed_* — affects-nya 1.7/8/9.
+    "core_api_traps",
 ]
 
 

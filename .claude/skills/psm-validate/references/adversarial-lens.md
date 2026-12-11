@@ -20,7 +20,12 @@ alur bisnis, bukan pencocokan pola.
 ## Empat lensa inti
 
 **Keamanan transaksi.** Validasi input order/pembayaran; SQL injection; CSRF; harga atau
-diskon yang bisa dimanipulasi dari sisi klien.
+diskon yang bisa dimanipulasi dari sisi klien. Claims, locks and idempotency that rely on the
+database: upserts into `ps_configuration` (no unique index — a plain INSERT), `SELECT … FOR UPDATE`
+on a row that does not exist yet (gap locks block nobody), `getRow()`/`getValue()` on SQL or a
+`DbQuery` carrying `LIMIT` (double `LIMIT` → silent `false`), and cached reads (`$use_cache`
+defaults to true) used as the basis of a decision —
+`<skills-dir>/psm-cross-version/references/core-api-traps.md`.
 
 **Edge case cart/order/stock.** Stok negatif; race saat checkout; mata uang, pajak,
 multistore; status order yang tak konsisten.

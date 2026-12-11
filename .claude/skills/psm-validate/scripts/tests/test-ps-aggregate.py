@@ -818,6 +818,22 @@ def main():
                 mod.compute_ready({"8.1": mod.merge_version("8.1", static, fl_nocov, None, None)},
                                   ["static", "flashlight"]) is False
                 and mod.merge_version("8.1", static, fl_nocov, None, None)["pass"] is True)
+    fl_abort = _flash_cs({"available": True, "parse_ok": True, "generated_config": False,
+                          "coverage_ok": False, "errors": 1, "warnings": 0, "error_messages": [],
+                          "abort_reason": "Internal error: Class \"PrestaShopAutoload\" not found "
+                                          "while analysing file /x/src/S.php"})
+    note_ab = mod.flashlight_layer(fl_abort, "9.1" if "9.1" in fl_abort["versions"] else "8.1"
+                                   ).get("inconclusive_note", "")
+    ok &= check("phpstan BERHENTI (Internal error) -> note menyebut sebab + shim PS9, bukan "
+                "'neon mengecualikan module'",
+                "phpstan berhenti sebelum menganalisis module" in note_ab
+                and "phpstan-ps9-shim.php" in note_ab and "mengecualikannya" not in note_ab)
+    fl_abort2 = _flash_cs({"available": True, "parse_ok": True, "generated_config": False,
+                           "coverage_ok": False, "errors": 1, "warnings": 0, "error_messages": [],
+                           "abort_reason": "Internal error: Allowed memory size exhausted"})
+    note_ab2 = mod.flashlight_layer(fl_abort2, "8.1").get("inconclusive_note", "")
+    ok &= check("Internal error lain -> sebab disebut, TANPA saran shim PS9",
+                "Allowed memory size" in note_ab2 and "ps9-shim" not in note_ab2)
     fl_cov = _flash_cs({"available": True, "parse_ok": True, "generated_config": False,
                         "coverage_ok": True, "errors": 0, "warnings": 0, "error_messages": []})
     ok &= check("phpstan benar-benar menganalisis module & bersih -> tanpa note, ready utuh "

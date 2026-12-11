@@ -435,5 +435,28 @@
       "message": "Nama theme di-hardcode (Validator: error PS 9.1+). Instalasi baru 9.1 default ke Hummingbird sementara upgrade dari 9.0 tetap Classic — path theme literal pecah di salah satunya.",
       "fix": "Baca theme aktif secara dinamis (Context::getContext()->shop->theme_name / Theme::getDefaultTheme() yang di 9.1 tak lagi return 'classic'), jangan tulis nama theme di path."
     }
+  ],
+  "core_api_traps": [
+    {
+      "id": "api-configuration-getglobal",
+      "severity": "error",
+      "affects": ["1.7", "8", "9"],
+      "kind": "method",
+      "files": ["*.php"],
+      "pattern": "\\bConfiguration::getGlobal\\s*\\(",
+      "message": "Configuration::getGlobal() tak pernah ada di PrestaShop mana pun (1.7.8/8.1/9.1 hanya punya getGlobalValue()) — fatal 'undefined method' saat kode itu jalan, dan tak terlihat oleh lapis lain kecuali halaman yang menjalankannya dirender.",
+      "fix": "Ganti dengan Configuration::getGlobalValue($key). Cek metode core lain di image target sebelum memakainya (psm-cross-version/references/core-api-traps.md #1)."
+    },
+    {
+      "id": "db-getrow-with-limit",
+      "severity": "error",
+      "affects": ["1.7", "8", "9"],
+      "kind": "method",
+      "files": ["*.php"],
+      "pattern": "->get(?:Row|Value)\\s*\\((?:(?i:.*\\blimit\\s+[\\d'\\\"$({])|.*->limit\\s*\\()",
+      "negate_pattern": "(?i)\\(\\s*select\\b.*\\blimit\\b",
+      "message": "Db::getRow()/getValue() selalu menambahkan ' LIMIT 1' sendiri (1.7.8/8.1/9.1) — SQL atau DbQuery yang sudah ber-LIMIT jadi '... LIMIT 1 LIMIT 1', query gagal dan mengembalikan false diam-diam (sama dengan 'tak ada baris').",
+      "fix": "Hapus LIMIT/->limit() dari query untuk getRow()/getValue(); butuh ORDER BY ... LIMIT? Pakai executeS($sql, true, false) lalu ambil [0] (psm-cross-version/references/core-api-traps.md #3)."
+    }
   ]
 }

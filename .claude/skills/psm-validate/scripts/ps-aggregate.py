@@ -394,6 +394,15 @@ def flashlight_layer(flash, full_ver):
     elif cs.get("parse_ok") is False:
         layer["inconclusive_note"] = (cs.get("note", "laporan phpstan tak terparse")
                                       + " — coding standard tak diuji; tak memblok")
+    elif _bool_fact(cs, "coverage_ok") is False and cs.get("abort_reason"):
+        # Canary hilang karena PHPStan BERHENTI (Internal error), bukan karena neon
+        # mengecualikan module — dua sebab dengan perbaikan berbeda, jadi disebut terpisah.
+        note = f"phpstan berhenti sebelum menganalisis module ({str(cs['abort_reason'])[:140]})"
+        if "PrestaShopAutoload" in str(cs["abort_reason"]):
+            note += (" — autoloader PS9 meng-eval alias PrestaShopAutoload yang sudah dihapus; "
+                     "neon module perlu shim di parameters.bootstrapFiles (salin "
+                     "psm-validate/assets/phpstan-ps9-shim.php)")
+        layer["inconclusive_note"] = note + " — coding standard tak diuji; tak memblok"
     elif _bool_fact(cs, "coverage_ok") is False:
         # Canary tak terdeteksi: phpstan jalan & laporannya terparse, tapi TAK menganalisis satu
         # file pun dari module (mis. neon module meng-excludePaths dirinya sendiri). Laporan JSON
