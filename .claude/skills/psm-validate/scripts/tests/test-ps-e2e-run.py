@@ -53,23 +53,31 @@ class _Resp:
 
 
 class _LocFirst:
-    def __init__(self, visible):
+    def __init__(self, visible, value=None):
         self._v = visible
+        self._value = value
 
     def is_visible(self):
         return self._v
+
+    def input_value(self):
+        # Playwright asli melempar bila elemennya bukan input/textarea/select.
+        if self._value is None:
+            raise RuntimeError("bukan elemen input")
+        return self._value
 
 
 class _Loc:
     """Locator elemen: visibilitas & jumlah sebagai sumbu TERPISAH, plus `evaluate` (JS pada
     elemen) — permukaan yang dituntut `expect_absent` (filter) dan `dispatch_click`
     (evaluate), jadi keduanya teruji dengan tiruan yang sama seperti aksi browser lainnya."""
-    def __init__(self, visible, n=1, log=None, sel=None):
-        self.first = _LocFirst(visible)
+    def __init__(self, visible, n=1, log=None, sel=None, value=None):
+        self.first = _LocFirst(visible, value)
         self._n = n
         self._visible = visible
         self._log = log
         self._sel = sel
+        self._value = value
 
     def count(self):
         return self._n
@@ -79,7 +87,7 @@ class _Loc:
         # display:none tetap ada di count() tapi hilang di sini. Inilah yang memungkinkan
         # expect_absent membedakan "ada tapi tersembunyi" dari "benar-benar muncul".
         return _Loc(self._visible, self._n if (not visible or self._visible) else 0,
-                    self._log, self._sel)
+                    self._log, self._sel, self._value)
 
     def evaluate(self, script, arg=None):
         # JS jalan dengan elemen sebagai argumen pertama; Playwright hanya menunggu
@@ -129,7 +137,9 @@ class FakePage:
     terlihat/tersembunyi. Fatal yang memotong render hanya kelihatan di raw_body."""
     def __init__(self, *, status=200, html="<html><body>halaman ok</body></html>",
                  visible=True, raise_on=None, loc_count=1, url_after_click=None,
-                 raw_body="<html><body>halaman ok</body></html>", visible_text="", hidden_text=""):
+                 raw_body="<html><body>halaman ok</body></html>", visible_text="", hidden_text="",
+                 input_value=None):
+        self._input_value = input_value
         self._status = status
         self._html = html
         self._visible = visible
@@ -177,7 +187,7 @@ class FakePage:
     def locator(self, sel):
         if "visible" in self._raise_on:
             raise RuntimeError("locator gagal")
-        return _Loc(self._visible, self._loc_count, self.log, sel)
+        return _Loc(self._visible, self._loc_count, self.log, sel, self._input_value)
 
     def click(self, sel):
         self.log.append(("click", sel))
@@ -191,8 +201,9 @@ class FakePage:
         if "fill" in self._raise_on:
             raise RuntimeError("fill gagal")
 
-    def select_option(self, sel, label=None, value=None):
-        self.log.append(("select_option", sel, label, value))
+    def select_option(self, sel, label=None, value=None, index=None):
+        self.log.append(("select_option", sel, label, value) if index is None
+                        else ("select_option", sel, label, value, index))
         if "select" in self._raise_on:
             raise RuntimeError("select gagal")
 
@@ -258,6 +269,41 @@ class LateVisibleLocatorPage(FakePage):
     def locator(self, sel):
         self.checks += 1
         return _Loc(self.checks > self._appear_after, 1, self.log, sel)
+
+
+class StatusSeqPage(FakePage):
+    """Halaman yang tiap `goto` mengembalikan status berikutnya dari `seq` (lalu yang terakhir).
+
+    Sumbu `goto.retries`: 504 gateway sesudah tulis BO berat lalu 200 — tanpa urutan status
+    per-percobaan, test tak bisa membedakan runner yang mengulang dari yang tidak."""
+    def __init__(self, seq, **kw):
+        super().__init__(**kw)
+        self._seq = list(seq)
+        self.gotos = 0
+
+    def goto(self, url):
+        self._status = self._seq[min(self.gotos, len(self._seq) - 1)]
+        self.gotos += 1
+        return super().goto(url)
+
+
+class LateValuePage(FakePage):
+    """Halaman yang `.value` input-nya baru terisi sesudah `appear_after` pembacaan.
+
+    Sumbu yang `expect_value` butuhkan: autofill alamat mengisi field sesudah round-trip
+    AJAX, jadi pembacaan seketika melihat "" padahal nilainya menyusul — implementasi yang
+    cuma membaca sekali akan merah palsu di sini, yang mem-poll akan hijau.
+    """
+    def __init__(self, appear_after, final, **kw):
+        super().__init__(**kw)
+        self._appear_after = appear_after
+        self._final = final
+        self.checks = 0
+
+    def locator(self, sel):
+        self.checks += 1
+        val = self._final if self.checks > self._appear_after else ""
+        return _Loc(True, 1, self.log, sel, val)
 
 
 class _FakeContext:
@@ -3248,6 +3294,189 @@ def test_input_error_sentinel():
     return ok
 
 
+def _cek_attached_value_no_text():
+    """expect_attached / expect_value / expect_no_text — dibuat di project mycarrier_rj, hilang
+    di sana oleh regresi runner, lalu dinaikkan ke pusat. Yang dibuktikan lewat `run_steps`
+    ASLI: tiap aksi menilai sumbunya sendiri (DOM, properti .value, teks terlihat), mem-poll
+    sampai batas, dan tunduk pada gerbang sesi BO seperti assertion lain."""
+    ok = True
+    print("\n[AKSI: expect_attached, expect_value, expect_no_text]")
+    trio = ("expect_attached", "expect_value", "expect_no_text")
+    ok &= check("ketiganya di SUPPORTED_ACTIONS, STEP_KEYS, dan ASSERT_ACTIONS (cakupan + gerbang smoke)",
+                all(a in mod.SUPPORTED_ACTIONS and a in mod.STEP_KEYS and a in mod.ASSERT_ACTIONS
+                    for a in trio))
+
+    sp = mod.step_problems
+    ok &= check("expect_attached: selector wajib, timeout_ms opsional, `text` ditolak",
+                sp({"action": "expect_attached", "selector": "#x:checked"}) == []
+                and sp({"action": "expect_attached", "selector": "#x", "timeout_ms": 3000}) == []
+                and any("`selector` wajib" in x for x in sp({"action": "expect_attached"}))
+                and any("kunci tak dikenal (text" in x
+                        for x in sp({"action": "expect_attached", "selector": "#x", "text": "a"})))
+    ok &= check("expect_value: selector+value wajib; value \"\" sah (field harus kosong); placeholder di value",
+                sp({"action": "expect_value", "selector": "#a", "value": "17661"}) == []
+                and sp({"action": "expect_value", "selector": "#a", "value": ""}) == []
+                and sp({"action": "expect_value", "selector": "#a", "value": "{browser}-x"}) == []
+                and any("`value` wajib" in x for x in sp({"action": "expect_value", "selector": "#a"}))
+                and any("placeholder tak dikenal" in x
+                        for x in sp({"action": "expect_value", "selector": "#a", "value": "{zz}"})))
+    ok &= check("expect_no_text: text wajib & tak boleh kosong, timeout_ms opsional",
+                sp({"action": "expect_no_text", "text": "JNE"}) == []
+                and sp({"action": "expect_no_text", "text": "JNE", "timeout_ms": 500}) == []
+                and any("`text` kosong" in x for x in sp({"action": "expect_no_text", "text": ""})))
+    _, notes = _disc({"a.json": {"name": "a", "steps": [
+        {"action": "goto", "path": "/"},
+        {"action": "expect_attached", "selector": "input[name=\"id\"]"},
+        {"action": "expect_value", "selector": "#postcode", "value": "14350"},
+        {"action": "expect_no_text", "text": "Jalur Nugraha Ekakurir (JNE)"}]}})
+    ok &= check("spec bentuk mycarrier_rj (ketiga aksi) lolos validasi tanpa catatan", notes == [])
+
+    # --- expect_attached: DOM, bukan keterlihatan ---
+    r = mod.run_steps(FakePage(visible=False, loc_count=1),
+                      [{"action": "expect_attached", "selector": "input[type=hidden]",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_attached: input hidden (tak terlihat tapi ada) -> lulus",
+                _by_action(r, "expect_attached")[0]["ok"])
+    r = mod.run_steps(FakePage(loc_count=0),
+                      [{"action": "expect_attached", "selector": "#tak-ada", "timeout_ms": 20}],
+                      _ctx())
+    ok &= check("expect_attached: tak ada di DOM -> merah konklusif",
+                not _by_action(r, "expect_attached")[0]["ok"]
+                and _by_action(r, "expect_attached")[0]["conclusive"])
+    pg = LateLocatorPage(appear_after=2)
+    r = mod.run_steps(pg, [{"action": "expect_attached", "selector": "#modal",
+                            "timeout_ms": 2000}], _ctx())
+    ok &= check("expect_attached menunggu elemen yang menyusul (bukan baca seketika)",
+                _by_action(r, "expect_attached")[0]["ok"] and pg.checks == 3)
+    r = mod.run_steps(FakePage(raise_on={"visible"}),
+                      [{"action": "expect_attached", "selector": "#x", "timeout_ms": 20}], _ctx())
+    ok &= check("expect_attached: locator raise -> merah, bukan crash",
+                not _by_action(r, "expect_attached")[0]["ok"])
+    r = mod.run_steps(FakePage(loc_count=1),
+                      [{"action": "goto", "area": "bo", "path": "/x"},
+                       {"action": "expect_attached", "selector": "#x", "timeout_ms": 20}],
+                      _ctx(bo_authed=False))
+    ok &= check("expect_attached di BO tanpa login -> tak konklusif (gerbang sesi)",
+                not r[-1]["conclusive"])
+
+    # --- expect_value: properti .value, di-poll, strip ---
+    r = mod.run_steps(FakePage(input_value=" 17661 "),
+                      [{"action": "expect_value", "selector": "#dest", "value": "17661",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_value: nilai cocok (sesudah strip) -> lulus",
+                _by_action(r, "expect_value")[0]["ok"])
+    r = mod.run_steps(FakePage(input_value="0.000000"),
+                      [{"action": "expect_value", "selector": "#fs", "value": "1.000000",
+                        "timeout_ms": 20}], _ctx())
+    res = _by_action(r, "expect_value")[0]
+    ok &= check("expect_value: nilai beda -> merah konklusif, pesan memuat got & want",
+                not res["ok"] and res["conclusive"]
+                and "'0.000000'" in res["message"] and "'1.000000'" in res["message"])
+    pg = LateValuePage(appear_after=2, final="14350")
+    r = mod.run_steps(pg, [{"action": "expect_value", "selector": "#postcode", "value": "14350",
+                            "timeout_ms": 2000}], _ctx())
+    ok &= check("expect_value menunggu autofill yang menyusul (\"\" lalu 14350) -> lulus",
+                _by_action(r, "expect_value")[0]["ok"] and pg.checks == 3)
+    r = mod.run_steps(FakePage(loc_count=0, input_value="x"),
+                      [{"action": "expect_value", "selector": "#x", "value": "x",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_value: elemen tak ada -> merah (value=None)",
+                not _by_action(r, "expect_value")[0]["ok"]
+                and "value=None" in _by_action(r, "expect_value")[0]["message"])
+    r = mod.run_steps(FakePage(input_value=None),
+                      [{"action": "expect_value", "selector": "div.x", "value": "a",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_value: bukan elemen input (input_value raise) -> merah, bukan crash",
+                not _by_action(r, "expect_value")[0]["ok"])
+    r = mod.run_steps(FakePage(input_value=""),
+                      [{"action": "expect_value", "selector": "#a", "value": "",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_value value \"\" = field kosong -> lulus",
+                _by_action(r, "expect_value")[0]["ok"])
+    ctx = _ctx()
+    ctx["engine"] = "firefox"
+    r = mod.run_steps(FakePage(input_value="firefox-alias"),
+                      [{"action": "expect_value", "selector": "#alias", "value": "{browser}-alias",
+                        "timeout_ms": 20}], ctx)
+    ok &= check("expect_value: placeholder {browser} di value disubstitusi",
+                _by_action(r, "expect_value")[0]["ok"])
+
+    # --- expect_no_text: ketiadaan teks TERLIHAT yang bertahan ---
+    r = mod.run_steps(FakePage(hidden_text="Jalur Nugraha Ekakurir (JNE)"),
+                      [{"action": "expect_no_text", "text": "Jalur Nugraha Ekakurir (JNE)",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_no_text: teks hanya di node tersembunyi -> lulus",
+                _by_action(r, "expect_no_text")[0]["ok"])
+    r = mod.run_steps(FakePage(visible_text="Jalur Nugraha Ekakurir (JNE)"),
+                      [{"action": "expect_no_text", "text": "Jalur Nugraha Ekakurir (JNE)",
+                        "timeout_ms": 20}], _ctx())
+    ok &= check("expect_no_text: teks terlihat -> merah konklusif",
+                not _by_action(r, "expect_no_text")[0]["ok"]
+                and _by_action(r, "expect_no_text")[0]["conclusive"])
+    pg = LatePage(appear_after=1, text="JNE")
+    r = mod.run_steps(pg, [{"action": "expect_no_text", "text": "JNE", "timeout_ms": 500}],
+                      _ctx())
+    ok &= check("expect_no_text MENGAMATI sepanjang batas: teks yang menyusul -> merah",
+                not _by_action(r, "expect_no_text")[0]["ok"] and pg.checks > 1)
+    pg = LatePage(appear_after=99, text="JNE")
+    r = mod.run_steps(pg, [{"action": "expect_no_text", "text": "JNE", "timeout_ms": 300}],
+                      _ctx())
+    ok &= check("expect_no_text lulus sesudah mengamati sepanjang batas (bukan hijau sekali baca)",
+                _by_action(r, "expect_no_text")[0]["ok"] and pg.checks >= 2)
+
+    # --- goto.retries: hanya 5xx yang diulang, hanya percobaan terakhir yang divonis ---
+    ok &= check("goto.retries: int 0..5 sah; bool/str/negatif/>5 ditolak",
+                sp({"action": "goto", "area": "bo", "path": "/x", "retries": 2}) == []
+                and sp({"action": "goto", "path": "/x", "retries": 0}) == []
+                and all(any("`retries`" in x for x in sp({"action": "goto", "path": "/x",
+                                                           "retries": bad}))
+                        for bad in (True, "2", -1, 6)))
+    pg = StatusSeqPage([504, 504, 200])
+    r = mod.run_steps(pg, [{"action": "goto", "path": "/x", "retries": 2}], _ctx())
+    g = _by_action(r, "goto")[0]
+    ok &= check("goto.retries 2: 504,504,200 -> lulus, status tiap percobaan dilaporkan",
+                g["ok"] and pg.gotos == 3 and "percobaan: 504, 504, 200" in g["message"])
+    pg = StatusSeqPage([504, 504, 504, 200])
+    r = mod.run_steps(pg, [{"action": "goto", "path": "/x", "retries": 2}], _ctx())
+    ok &= check("goto.retries habis: 504 x3 -> merah (batas dihormati, percobaan ke-4 tak terjadi)",
+                not _by_action(r, "goto")[0]["ok"] and pg.gotos == 3)
+    pg = StatusSeqPage([500, 200])
+    r = mod.run_steps(pg, [{"action": "goto", "path": "/x"}], _ctx())
+    ok &= check("goto tanpa retries: 500 tak diulang (retry bukan default yang menelan 500 flaky)",
+                not _by_action(r, "goto")[0]["ok"] and pg.gotos == 1)
+    pg = StatusSeqPage([302, 200])
+    r = mod.run_steps(pg, [{"action": "goto", "path": "/x", "retries": 3}], _ctx())
+    ok &= check("goto.retries: status < 500 di percobaan pertama -> tak diulang",
+                _by_action(r, "goto")[0]["ok"] and pg.gotos == 1)
+
+    # --- select.by ---
+    ok &= check("select.by: label/value/index sah; lainnya ditolak; index butuh angka",
+                sp({"action": "select", "selector": "#c", "value": "110", "by": "value"}) == []
+                and sp({"action": "select", "selector": "#c", "value": "Indonesia"}) == []
+                and sp({"action": "select", "selector": "#c", "value": "2", "by": "index"}) == []
+                and any("`by` 'id'" in x for x in sp({"action": "select", "selector": "#c",
+                                                      "value": "1", "by": "id"}))
+                and any("butuh `value` berupa angka" in x
+                        for x in sp({"action": "select", "selector": "#c", "value": "dua",
+                                     "by": "index"})))
+    pg = FakePage()
+    mod.run_steps(pg, [{"action": "select", "selector": "#c", "value": "110", "by": "value"},
+                       {"action": "select", "selector": "#c", "value": "Indonesia"},
+                       {"action": "select", "selector": "#c", "value": "2", "by": "index"}],
+                  _ctx())
+    sel_log = [e for e in pg.log if e[0] == "select_option"]
+    ok &= check("select.by diteruskan ke select_option: value=110, label (default), index=2",
+                sel_log == [("select_option", "#c", None, "110"),
+                            ("select_option", "#c", "Indonesia", None),
+                            ("select_option", "#c", None, None, 2)])
+    return ok
+
+
+def test_aksi_attached_value_no_text():
+    """Gerbang pytest (lihat test_pulih_aksi_e2e)."""
+    assert _cek_attached_value_no_text(), "baris FAIL: tercetak di atas"
+
+
 def test_pulih_aksi_e2e():
     """Gerbang pytest: ASSERTION, bukan `return bool` — pytest mengabaikan nilai return
     (PytestReturnNotNoneWarning) sehingga check di dalamnya tak ikut memvonis. Check aslinya
@@ -4424,6 +4653,7 @@ def main():
                     mod.deleted_specs(plain) == [])
     ok &= test_input_error_sentinel()
     ok &= _cek_aksi_e2e()
+    ok &= _cek_attached_value_no_text()
     ok &= _cek_ignore_dan_ulang_ambil()
 
     # --- architecture-1 (analyze 2026-07-17-1024): nama screenshot deterministik + tanpa

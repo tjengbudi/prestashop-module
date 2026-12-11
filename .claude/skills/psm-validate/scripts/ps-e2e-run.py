@@ -118,10 +118,11 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
      {"action": "expect_visible", "selector": "#header"}
    ]}
 Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
-| url]; expect_visible [selector, timeout_ms opsional], click, click_optional,
-dispatch_click [selector]; expect_absent [selector, timeout_ms opsional]; expect_text
-[text]; fill [selector, value — "" boleh];
-select [selector, value]; wait_for_text [text, timeout_ms opsional]; php [code];
+| url, retries 0..5 opsional = ulangi HANYA bila 5xx]; expect_visible [selector, timeout_ms opsional], click, click_optional,
+dispatch_click [selector]; expect_absent, expect_attached [selector, timeout_ms opsional];
+expect_text [text]; expect_no_text [text, timeout_ms opsional]; expect_value [selector,
+value — "" = field harus kosong, timeout_ms opsional]; fill [selector, value — "" boleh];
+select [selector, value, by label|value|index opsional]; wait_for_text [text, timeout_ms opsional]; php [code];
 expect_no_fatal, reset_console_baseline, screenshot [—]; expect_no_console_error [ignore
 opsional = regex pesan yang ditoleransi, tetap dihitung di laporan]. Kunci
 lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewati dgn
@@ -189,7 +190,14 @@ DEFAULT_BROWSERS = "chromium,firefox"
 RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")  # bentuk fl.RUN_ID (uuid4 hex 12)
 SUPPORTED_ENGINES = fl.SUPPORTED_ENGINES  # pemilik tunggal: ps-flashlight-run (normalizer sel)
 SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_absent",
-                     "expect_text", "expect_no_console_error", "click", "click_optional",
+                     "expect_text", "expect_no_console_error",
+                     # Keberadaan di DOM, nilai input, dan ketiadaan teks: tiga sumbu yang tak
+                     # bisa dinyatakan expect_visible/expect_text (input hidden, nilai hasil
+                     # autofill JS, opsi yang harus lenyap). Dibuat di project mycarrier_rj
+                     # (Jul 2026) setelah alamat yang tak pernah tersimpan lolos dua ronde
+                     # validasi, lalu hilang tanpa jejak di sana — kini dipegang pusat.
+                     "expect_attached", "expect_value", "expect_no_text",
+                     "click", "click_optional",
                      "dispatch_click", "fill", "select", "wait_for_text", "screenshot",
                      # `reset_console_baseline` = pindahkan baseline error console ke titik
                      # langkah (cabangnya di `run_steps`): infrastruktur pengukuran, BUKAN
@@ -228,24 +236,30 @@ SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal")
 # pernah: `text` kosong cocok dgn halaman mana pun. Kunci di luar daftar aksinya = salah ketik
 # atau aksi yang salah pilih (mis. `text` pada expect_visible), jadi ditolak, tak diabaikan.
 STEP_KEYS = {
-    "goto": ((), ("area", "path", "url")),
+    "goto": ((), ("area", "path", "url", "retries")),
     "expect_no_fatal": ((), ()),
     "expect_visible": (("selector",), ("timeout_ms",)),
     "expect_absent": (("selector",), ("timeout_ms",)),
     "expect_text": (("text",), ()),
+    "expect_attached": (("selector",), ("timeout_ms",)),
+    "expect_value": (("selector", "value"), ("timeout_ms",)),
+    "expect_no_text": (("text",), ("timeout_ms",)),
     "expect_no_console_error": ((), ("ignore",)),
     "reset_console_baseline": ((), ()),
     "click": (("selector",), ()),
     "click_optional": (("selector",), ()),
     "dispatch_click": (("selector",), ()),
     "fill": (("selector", "value"), ()),
-    "select": (("selector", "value"), ()),
+    "select": (("selector", "value"), ("by",)),
     "wait_for_text": (("text",), ("timeout_ms",)),
     "screenshot": ((), ()),
     "php": (("code",), ()),
 }
 STEP_COMMON_KEYS = ("action", "note")
 AREAS = ("fo", "bo")
+SELECT_BY = ("label", "value", "index")   # `select.by`; default label
+GOTO_MAX_RETRIES = 5                      # `goto.retries` — opt-in, dibatasi supaya 5xx yang
+                                          # memang rusak tak ditunggu tanpa ujung
 PLACEHOLDERS = ("mod", "fo", "bo", "browser")       # yang diganti substitute()
 SUBSTITUTED_KEYS = ("path", "url", "text", "value")  # `selector` TIDAK disubstitusi
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -604,10 +618,11 @@ def step_problems(step):
         v = step.get(k)
         if not isinstance(v, str):
             out.append(f"`{k}` wajib (string)")
-        elif not v and not (action == "fill" and k == "value"):  # fill "" = mengosongkan field
+        elif not v and not (action in ("fill", "expect_value") and k == "value"):
+            # fill "" = mengosongkan field; expect_value "" = field harus kosong
             out.append(f"`{k}` kosong")
     for k in opt:
-        if k in step and k != "timeout_ms" and not isinstance(step[k], str):
+        if k in step and k not in ("timeout_ms", "retries") and not isinstance(step[k], str):
             out.append(f"`{k}` harus string")
     if action == "goto":
         if "area" in step and step["area"] not in AREAS:
@@ -617,6 +632,16 @@ def step_problems(step):
         path = step.get("path")
         if isinstance(path, str) and path and not path.startswith("/"):
             out.append(f"`path` {path!r} harus diawali '/'")
+        if "retries" in step:
+            r = step["retries"]
+            if isinstance(r, bool) or not isinstance(r, int) or not 0 <= r <= GOTO_MAX_RETRIES:
+                out.append(f"`retries` harus bilangan bulat 0..{GOTO_MAX_RETRIES} (dapat {r!r})")
+    if action == "select" and "by" in step:
+        if step["by"] not in SELECT_BY:
+            out.append(f"`by` {step['by']!r} tak dikenal (sah: {', '.join(SELECT_BY)})")
+        elif step["by"] == "index" and not (isinstance(step.get("value"), str)
+                                             and step["value"].isdigit()):
+            out.append("`by` index butuh `value` berupa angka (posisi opsi, mulai 0)")
     if "timeout_ms" in step:
         t = step["timeout_ms"]
         if isinstance(t, bool) or not isinstance(t, int) or t < 1:
@@ -1023,6 +1048,9 @@ def run_steps(page, steps, ctx):
     ctx['screenshot_dir'] diset; aksi eksplisit `screenshot` juga tersedia.
     `expect_absent` = kebalikan `expect_visible`: yang dinilai KETIADAAN yang BERTAHAN, jadi
     pemindaian berjalan sepanjang batas (`timeout_ms`, default SETTLE_TIMEOUT_MS).
+    `expect_no_text` = kebalikan `expect_text` dengan pengamatan sepanjang batas yang sama.
+    `expect_attached` = elemen ada di DOM (tak harus terlihat); `expect_value` = properti
+    `.value` input sama dgn `value` (sesudah strip) — keduanya mem-poll sampai batas.
     `expect_visible` settle `load` lebih dulu lalu mem-poll keterlihatan sepanjang
     `timeout_ms` — satu baca `is_visible()` kalah balapan pada engine yang menyelesaikan
     navigasi belakangan, jadi `visible=False` padahal elemennya tergambar.
@@ -1046,11 +1074,29 @@ def run_steps(page, steps, ctx):
         try:
             if action == "goto":
                 url = _resolve_url(step, ctx, area)
-                resp = page.goto(url)
-                last_status = getattr(resp, "status", None) if resp is not None else None
-                _capture_body(ctx, resp)
+                # `retries` (opsional, default 0, opt-in per langkah) untuk halaman yang
+                # KEBAGIAN ekor permintaan sebelumnya: tulis BO yang berat (simpan currency
+                # memutar dataset CLDR tiap bahasa) bisa memegang satu-satunya worker PHP-FPM
+                # lebih lama dari fastcgi_read_timeout flashlight (30 dtk) sementara PHP terus
+                # jalan — tulisannya selesai, tapi permintaan berikutnya dapat 504 dari
+                # gateway, kegagalan yang tak menyatakan apa pun soal module. Hanya 5xx yang
+                # diulang dan hanya percobaan TERAKHIR yang divonis; status tiap percobaan
+                # dilaporkan supaya retry tak menyamarkan halaman yang memang lambat. Sengaja
+                # tak otomatis: retry diam-diam di semua goto menelan 500 module yang flaky.
+                attempts = int(step.get("retries", 0)) + 1
+                tried = []
+                for _ in range(attempts):
+                    resp = page.goto(url)
+                    last_status = getattr(resp, "status", None) if resp is not None else None
+                    _capture_body(ctx, resp)
+                    tried.append(last_status)
+                    if last_status is None or last_status < 500:
+                        break
                 ok = last_status is None or last_status < 500
-                results.append(_res(action, ok, conclusive, f"status={last_status}", url))
+                detail = f"status={last_status}"
+                if len(tried) > 1:
+                    detail += " (percobaan: " + ", ".join(str(t) for t in tried) + ")"
+                results.append(_res(action, ok, conclusive, detail, url))
                 _snap(page, ctx, f"{idx:02d}-goto")
             elif action == "expect_no_fatal":
                 if last_status is not None and last_status >= 500:
@@ -1140,6 +1186,80 @@ def run_steps(page, steps, ctx):
                 # di sana bikin simpan yang GAGAL terbaca lolos konklusif.
                 present = page.get_by_text(txt).filter(visible=True).count() > 0
                 results.append(_res(action, present, conclusive, f"text present={present}: {txt[:50]}", area))
+            elif action == "expect_attached":
+                # Keberadaan di DOM, BUKAN keterlihatan. expect_visible mustahil dipenuhi
+                # <input type="hidden"> (Playwright selalu melaporkan is_visible()=False),
+                # begitu pula radio/checkbox `:checked` yang tersembunyi di balik switch
+                # HelperForm — memakai expect_visible di sana = merah yang tak berarti apa-apa.
+                # Bentuk sama dgn expect_visible: settle `load`, lalu poll sampai batas.
+                sel = step.get("selector", "")
+                limit_ms = int(step.get("timeout_ms", SETTLE_TIMEOUT_MS))
+                try:
+                    page.wait_for_load_state("load", timeout=limit_ms)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion tetap dievaluasi
+                    pass
+                deadline = time.monotonic() + (limit_ms / 1000.0)
+                attached = False
+                while True:
+                    try:
+                        attached = page.locator(sel).count() > 0
+                    except Exception:  # noqa: BLE001 — selector tak cocok = belum ada
+                        attached = False
+                    if attached or time.monotonic() >= deadline:
+                        break
+                    time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
+                results.append(_res(action, attached, conclusive,
+                                    f"attached={attached} sel={sel}", sel))
+            elif action == "expect_value":
+                # Nilai input yang diisi JS hidup di PROPERTI .value, bukan atribut value:
+                # selector [value="..."] tak pernah cocok dan expect_text tak melihatnya.
+                # Satu-satunya cara menegakkan hasil autofill (kode pos/tujuan dari
+                # autocomplete) dan nilai yang benar-benar tersimpan di form BO. Di-poll
+                # karena autofill menyusul round-trip AJAX; dibandingkan sesudah strip.
+                sel = step.get("selector", "")
+                want = substitute(step.get("value", ""), ctx)
+                limit_ms = int(step.get("timeout_ms", SETTLE_TIMEOUT_MS))
+                try:
+                    page.wait_for_load_state("load", timeout=limit_ms)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion tetap dievaluasi
+                    pass
+                deadline = time.monotonic() + (limit_ms / 1000.0)
+                got = None
+                while True:
+                    try:
+                        loc = page.locator(sel)
+                        got = loc.first.input_value() if loc.count() > 0 else None
+                    except Exception:  # noqa: BLE001 — bukan elemen input / selector rusak
+                        got = None
+                    matched = got is not None and got.strip() == want.strip()
+                    if matched or time.monotonic() >= deadline:
+                        break
+                    time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
+                results.append(_res(action, matched, conclusive,
+                                    f"value={got!r} want={want!r} sel={sel}", sel))
+            elif action == "expect_no_text":
+                # Kebalikan expect_text, dengan settle + filter(visible) yang SAMA, dan —
+                # seperti expect_absent — ketiadaan yang BERTAHAN: pemindaian berjalan
+                # sepanjang batas. Membaca sekali lolos gratis di halaman yang belum
+                # selesai render (opsi kurir yang menyusul lewat AJAX checkout).
+                txt = substitute(step.get("text", ""), ctx)
+                limit_ms = int(step.get("timeout_ms", SETTLE_TIMEOUT_MS))
+                try:
+                    page.wait_for_load_state("load", timeout=limit_ms)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion tetap jalan
+                    pass
+                deadline = time.monotonic() + (limit_ms / 1000.0)
+                present = False
+                while True:
+                    try:
+                        present = page.get_by_text(txt).filter(visible=True).count() > 0
+                    except Exception:  # noqa: BLE001 — locator gagal = tak terlihat
+                        present = False
+                    if present or time.monotonic() >= deadline:
+                        break
+                    time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
+                results.append(_res(action, not present, conclusive,
+                                    f"text present={present} (harus absen): {txt[:50]}", area))
             elif action == "expect_no_console_error":
                 errs = ctx.get("console_sink", [])[ctx.get("console_base", 0):]
                 # `ignore` = pola regex (case-insensitive) atas PESAN yang ditoleransi: derau
@@ -1217,10 +1337,18 @@ def run_steps(page, steps, ctx):
                 # auto-wait pada select_option, jadi field yang baru muncul setelah form
                 # di-render ulang (mis. provinsi sesudah ganti negara) tak perlu didahului
                 # expect_visible yang menilai seketika.
+                # `by: "value"` untuk dropdown yang labelnya ikut bahasa toko tapi id-nya
+                # dipatok fixture (id_country/id_state pada alamat uji); `index` = posisi.
                 sel = step.get("selector", "")
-                label = substitute(step.get("value", ""), ctx)
-                page.select_option(sel, label=label)
-                results.append(_res(action, True, conclusive, f"selected {label}", sel))
+                val = substitute(step.get("value", ""), ctx)
+                by = step.get("by", "label")
+                if by == "value":
+                    page.select_option(sel, value=val)
+                elif by == "index":
+                    page.select_option(sel, index=int(val))
+                else:
+                    page.select_option(sel, label=val)
+                results.append(_res(action, True, conclusive, f"selected {by}={val}", sel))
             elif action == "wait_for_text":
                 txt = substitute(step.get("text", ""), ctx)
                 limit_ms = int(step.get("timeout_ms", WAIT_TEXT_TIMEOUT_MS))
