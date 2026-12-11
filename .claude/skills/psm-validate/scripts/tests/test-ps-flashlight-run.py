@@ -198,6 +198,36 @@ def main():
     ok &= check("nama canary disulih dari konstanta (token habis, literal tak diketik ulang)",
                 mod._CANARY_TOKEN not in mod.INNER_SH
                 and MOD_PATH.read_text().count(mod.CANARY_BASENAME) == 1)
+
+    # --- shim autoloader PS9 (harness-gotchas #3, terreproduksi 9.1.4 atas mycarrier_rj) ---
+    ok &= check("shim PS9 disulih dari aset (token habis, isi aset utuh di INNER_SH)",
+                mod._PS9_SHIM_TOKEN not in mod.INNER_SH and mod.PS9_SHIM_SRC in mod.INNER_SH
+                and "class PrestaShopAutoload" in mod.PS9_SHIM_SRC
+                and "class_exists('PrestaShopAutoload', false)" in mod.PS9_SHIM_SRC)
+    gen_branch = mod.INNER_SH.split('if [ -f "$EXT" ]; then', 1)[1].split("  else", 1)[0]
+    ok &= check("shim hanya di cabang neon auto-generate ber-extension, digerbang core tanpa "
+                "classes/PrestaShopAutoload.php (9.x), dan masuk bootstrapFiles",
+                "if [ ! -f classes/PrestaShopAutoload.php ]; then" in gen_branch
+                and "bootstrapFiles" in gen_branch and "psm-phpstan-ps9-shim.php" in gen_branch
+                and "echo PSM_PHPSTAN_PS9_SHIM" in gen_branch
+                and mod.INNER_SH.replace(mod.PS9_SHIM_SRC, "").count("bootstrapFiles") == 1)
+    ok &= check("shim ditulis via heredoc ber-delimiter kutip (isi PHP literal, tanpa ekspansi $)",
+                "<<'PSM_SHIM'" in mod.INNER_SH)
+    aborted_json = json.dumps({"totals": {"errors": 1, "file_errors": 0}, "files": {}, "errors": [
+        "Internal error: Class \"PrestaShopAutoload\" not found while analysing file "
+        "/var/www/html/modules/m/src/S.php\n\nRun PHPStan with -v option"]})
+    ab = mod.parse_phpstan(f"PSM_PHPSTAN_GEN=0\nPSM_PHPSTAN_JSON_START Detected PS version 9.1.4\n"
+                           f"{aborted_json} PSM_PHPSTAN_JSON_END")
+    ok &= check("Internal error -> abort_reason (baris pertama), coverage_ok False, hitungan error "
+                "tak berubah (vonis tetap konservatif)",
+                ab.get("abort_reason", "").startswith("Internal error: Class \"PrestaShopAutoload\"")
+                and "\n" not in ab["abort_reason"] and ab.get("coverage_ok") is False
+                and ab.get("errors") == 1 and ab.get("ps9_shim") is False)
+    sh = mod.parse_phpstan(f"PSM_PHPSTAN_GEN=1\nPSM_PHPSTAN_PS9_SHIM\nPSM_PHPSTAN_JSON_START "
+                           f"{PHPSTAN_JSON} PSM_PHPSTAN_JSON_END")
+    ok &= check("sentinel PSM_PHPSTAN_PS9_SHIM -> ps9_shim True; laporan normal tanpa abort_reason",
+                sh.get("ps9_shim") is True and "abort_reason" not in sh
+                and sh.get("coverage_ok") is True)
     ok &= check("canary dijamin ber-error di level phpstan berapa pun (fungsi tak dikenal)",
                 "psm_canary_undefined_fn_xyz();" in mod.INNER_SH)
 

@@ -689,6 +689,53 @@ def main():
         ok &= check("eval() di SOURCE module tetap memblok (saringan tak melebar)",
                     bool(hits) and hits[0]["occurrences"][0]["file"].endswith("artifactmod.php"))
 
+    # --- core_api_traps: jebakan core yang sama di 1.7/8/9 (core-api-traps.md #1, #3) ---
+    with tempfile.TemporaryDirectory() as td10:
+        t10 = Path(td10)
+        trap_src = GOOD_MAIN + '''<?php
+class TrapSvc {
+    public function a() { return Configuration::getGlobal('X'); }
+    public function b() { return \\Configuration::getGlobal('X'); }
+    public function c() { return Db::getInstance()->getRow('SELECT id FROM t ORDER BY id LIMIT 1'); }
+    public function d() { return Db::getInstance()->getValue("SELECT id FROM t LIMIT " . (int) $n); }
+    public function e() { return $db->getRow((new DbQuery())->select('id')->from('t')->limit(1)); }
+}
+'''
+        clean_src = GOOD_MAIN + '''<?php
+class CleanSvc {
+    public function a() { return Configuration::getGlobalValue('X'); }
+    public function b() { return Db::getInstance()->getRow('SELECT id FROM t WHERE id = 1'); }
+    public function c() { return Db::getInstance()->executeS('SELECT id FROM t LIMIT 1', true, false); }
+    public function d() { return $request->getValue('limit'); }
+    public function e() { return Db::getInstance()->getValue('SELECT COUNT(*) FROM (SELECT id FROM t LIMIT 5) x'); }
+    // Configuration::getGlobal('X') di komentar tak dinilai
+}
+'''
+
+        def trap_hits(src, name, ver):
+            m = make_module(t10, name, src)
+            r, _ = run_scan(m, ver)
+            out = {}
+            for f in r["versions"][ver]["findings"]:
+                if f["id"] in ("api-configuration-getglobal", "db-getrow-with-limit"):
+                    out[f["id"]] = (f["severity"], sorted(o["line"] for o in f["occurrences"]))
+            return out
+
+        hits = {v: trap_hits(trap_src, f"trapmod{i}", v)
+                for i, v in enumerate(("1.7.8", "8.1", "9.1"))}
+        g = hits["9.1"].get("api-configuration-getglobal")
+        ok &= check("api-configuration-getglobal: Configuration::getGlobal( & \\\\Configuration:: -> error, 2 baris",
+                    g is not None and g[0] == "error" and len(g[1]) == 2)
+        l = hits["9.1"].get("db-getrow-with-limit")
+        ok &= check("db-getrow-with-limit: LIMIT literal, LIMIT ber-concat, DbQuery->limit() -> error, 3 baris",
+                    l is not None and l[0] == "error" and len(l[1]) == 3)
+        ok &= check("kedua aturan menyala di 1.7.8, 8.1 DAN 9.1 (jebakan lintas-versi)",
+                    all(set(h) == {"api-configuration-getglobal", "db-getrow-with-limit"}
+                        and h == hits["9.1"] for h in hits.values()))
+        ok &= check("bersih: getGlobalValue, getRow tanpa LIMIT, executeS+LIMIT, $request->getValue('limit'), "
+                    "LIMIT di subquery, komentar -> tak ada temuan",
+                    trap_hits(clean_src, "cleanmod", "9.1") == {})
+
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

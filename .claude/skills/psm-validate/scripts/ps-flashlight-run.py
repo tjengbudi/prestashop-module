@@ -68,6 +68,11 @@ DEFAULT_TAG_MAP = {"1.7.8": "1.7.8.11", "8.1": "8.1.6-nginx", "9.1": "9.1.4-ngin
 # tak berbahaya, persis kelas rename CONTAINER_PREFIX.
 CANARY_BASENAME = "psm-coverage-canary.php"
 _CANARY_TOKEN = "__PSM_CANARY_BASENAME__"
+# Shim autoloader PS9 untuk neon auto-generate (lihat INNER_SH). Satu sumber: file aset yang
+# sama yang disalin module ber-neon sendiri, disulih ke heredoc ber-delimiter kutip (isi literal).
+PS9_SHIM_PATH = pathlib.Path(__file__).resolve().parent.parent / "assets" / "phpstan-ps9-shim.php"
+PS9_SHIM_SRC = PS9_SHIM_PATH.read_text(encoding="utf-8").rstrip("\n")
+_PS9_SHIM_TOKEN = "__PSM_PS9_SHIM__"
 IMAGE = "prestashop/prestashop-flashlight"
 DEFAULT_DB_IMAGE = "mariadb:lts"
 DEFAULT_PS_DOMAIN = "localhost:8000"
@@ -116,6 +121,24 @@ if [ -z "$NEON" ]; then
   if [ -f "$EXT" ]; then
     # Extension resmi PrestaShop (stub Module/Tab + bootstrap) -> analisis akurat.
     printf 'includes:\n    - %s\nparameters:\n    level: 2\n    paths:\n        - /var/www/html/modules/%s\n' "$EXT" "$MOD_NAME" > "$NEON"
+    # Shim autoloader PS9. Bootstrap extension mendaftarkan autoloader toko; nama yang tak
+    # terselesaikan PHPStan (mis. `class_exists('PrestaShop' . 'Autoload')` — cabang lintas
+    # versi yang wajar) diteruskan ke PrestaShop\Autoload\Autoloader::loadClassAlias(), yang
+    # meng-eval alias utk kelas global PrestaShopAutoload yang DIHAPUS di 9.x. Eval itu
+    # melempar, PHPStan membatalkan SELURUH analisis ("Internal error: Class
+    # "PrestaShopAutoload" not found"), canary hilang, dan cakupan CS tak terbukti — padahal
+    # module-nya benar. Terreproduksi di 9.1.4 atas mycarrier_rj (Des 2026); 1.7.8/8.1 tidak.
+    # Hanya dipasang bila core TAK punya kelasnya (9.x): di 1.7/8 kelas asli ada, jadi tak ada
+    # deklarasi ganda. Ditulis di /tmp, di luar path analisis. Konsekuensi jujur: referensi
+    # STATIS ke PrestaShopAutoload di 9.x tak lagi dilaporkan phpstan — Lapis 1
+    # (cls-prestashopautoload) yang memegangnya.
+    if [ ! -f classes/PrestaShopAutoload.php ]; then
+      cat > /tmp/psm-phpstan-ps9-shim.php <<'PSM_SHIM'
+__PSM_PS9_SHIM__
+PSM_SHIM
+      printf '    bootstrapFiles:\n        - /tmp/psm-phpstan-ps9-shim.php\n' >> "$NEON"
+      echo PSM_PHPSTAN_PS9_SHIM
+    fi
   else
     # Fallback bila extension resmi tak ada: scanDirectories (best-effort, bisa noisy).
     printf 'parameters:\n    level: 2\n    paths:\n        - /var/www/html/modules/%s\n    scanDirectories:\n        - /var/www/html/classes\n        - /var/www/html/src\n        - /var/www/html/vendor/prestashop\n' "$MOD_NAME" > "$NEON"
@@ -158,7 +181,7 @@ if command -v phpstan >/dev/null 2>&1; then
 else
   echo PSM_PHPSTAN_ABSENT
 fi
-'''.replace(_CANARY_TOKEN, CANARY_BASENAME)
+'''.replace(_CANARY_TOKEN, CANARY_BASENAME).replace(_PS9_SHIM_TOKEN, PS9_SHIM_SRC)
 
 
 def docker_available():
@@ -313,7 +336,9 @@ def parse_phpstan(out):
     if "PSM_PHPSTAN_BASELINE=" in out:
         baseline = out.split("PSM_PHPSTAN_BASELINE=", 1)[1].split()[0]
     baseline_info = {"baseline": baseline,
-                     "baseline_copy_fail": "PSM_PHPSTAN_BASELINE_COPY_FAIL" in out}
+                     "baseline_copy_fail": "PSM_PHPSTAN_BASELINE_COPY_FAIL" in out,
+                     # shim PS9 benar-benar dipasang ke neon auto-generate (INNER_SH)
+                     "ps9_shim": "PSM_PHPSTAN_PS9_SHIM" in out}
     raw = out.split("PSM_PHPSTAN_JSON_START", 1)[1].split("PSM_PHPSTAN_JSON_END", 1)[0].strip()
     start = raw.find("{")
     if start == -1:
@@ -343,6 +368,13 @@ def parse_phpstan(out):
     for g in generic:
         messages.append({"line": 0, "source": "phpstan", "message": str(g)[:160]})
     count = totals.get("file_errors", 0) - canary_hits + len(generic)
+    # "Internal error" = PHPStan MEMBATALKAN analisis, bukan temuan atas kode module. Dicatat
+    # terpisah supaya agregat bisa menyebut sebab sebenarnya alih-alih menebak "neon
+    # mengecualikan module" saat canary hilang. Hitungannya tak diubah (tetap error utk neon
+    # module): vonis tetap konservatif, yang berubah hanya penjelasannya.
+    aborted = [str(g) for g in generic if "Internal error" in str(g)]
+    if aborted:
+        baseline_info["abort_reason"] = aborted[0].split("\n", 1)[0][:200]
     # Canary tak muncul = phpstan tak menganalisis satu file pun dari module (mis. neon module
     # meng-excludePaths dirinya sendiri). 0 error di situ bukan "bersih" — itu "tak diukur".
     coverage_ok = canary_hits > 0

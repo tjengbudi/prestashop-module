@@ -8,7 +8,9 @@ Pasangkan dengan pola teknis di
 `<skills-dir>/psm-cross-version/references/version-safe-patterns.md`
 (`<skills-dir>` = direktori install skill ini, tempat sibling psm-* berada;
 cara aman pakai hook/service/persistence lintas 1.7/8/9). File ini = *fungsi apa*;
-file itu = *cara aman membangunnya*.
+file itu = *cara aman membangunnya*. Core traps that hold on every version (APIs that never
+existed, upserts/locks on `ps_configuration`, `getRow()` with `LIMIT`) sit next to it:
+`<skills-dir>/psm-cross-version/references/core-api-traps.md`.
 
 Pertimbangan umum lintas versi: prefer **hook display/action** + **ObjectModel**
 + **Configuration** (aman semua versi). Hindari API yang dihapus PS8/9 (lihat
