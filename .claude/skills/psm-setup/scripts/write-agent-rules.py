@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = ["pyyaml"]
 # ///
-"""Write the psm agent rules (language + psm skill files) into the project's agent instruction files.
+"""Write the psm agent rules (language + psm skill files + skill choice) into the project's agent instruction files.
 
 Why: skills load `communication_language` once, at activation. A long session gets its context
 compacted, the summary drops the rule, and the model drifts into another language or dialect
@@ -67,6 +67,20 @@ COMPACT_FILES = (".omp/RULES.md",)
 # Where agents park fixes to psm skill files so the next install (which overwrites
 # .claude/skills/psm-*) does not silently drop them; install-psm.py backs up and reports too.
 PATCH_DIR = "_bmad-output/psm-skill-patches"
+# Generic BMad skills that overlap a psm skill: (task, psm skill, why / which generic not to use).
+# Without this the agent may pick either one from the trigger phrase alone and run both.
+ROUTING = (
+    ("Ideas to deepen a module", "psm-ideate",
+     "it borrows `bmad-brainstorming` techniques itself when wilder ideas are wanted;"
+     " not `bmad-brainstorming` or `bmad-forge-idea`"),
+    ("Reviewing a spec or plan", "psm-review-loop",
+     "it already runs the adversarial and edge-case lenses until no high findings remain;"
+     " do not also run `bmad-review-adversarial-general` or `bmad-review-edge-case-hunter`"
+     " on the same document"),
+    ("Browser / E2E tests of a module", "psm-validate",
+     "its E2E layer runs each configured PrestaShop version and browser;"
+     " not `bmad-qa-generate-e2e-tests`"),
+)
 GUARD_FILE = ".omp/rules/psm-language-guard.md"
 GUARD_MARK = "<!-- psm:language-guard (managed by psm-setup; generated from psm_language_guard_words) -->"
 GUARD_WORD = re.compile(r"^[^\W\d_]+$")
@@ -85,8 +99,9 @@ def load_resolver():
 
 
 def build_block(comm, doc, compact=False):
-    """Return the managed block (no trailing newline): the language rule plus the rule that
-    psm skill files are not edited in place without a saved patch.
+    """Return the managed block (no trailing newline): the language rule, the rule that
+    psm skill files are not edited in place without a saved patch, and which psm skill to use
+    where a generic BMad skill overlaps it.
 
     The language values are copied verbatim from psm-setup's answers — no per-language rules
     here; what to allow or exclude belongs in the configured value itself.
@@ -104,6 +119,13 @@ def build_block(comm, doc, compact=False):
             "Skill files (psm-setup): `.claude/skills/psm-*` belong to the psm repo and the next"
             " install overwrites them, so never leave a change there unrecorded: first save it as a"
             f" patch in `{PATCH_DIR}/`, log it in the memlog, and tell the user.",
+            "Skill choice (psm-setup): for PrestaShop module work use the psm skill, not the generic"
+            " BMad one that overlaps it, unless the user names the other skill: ideas for a module"
+            " -> `psm-ideate` (it borrows `bmad-brainstorming` techniques itself; not"
+            " `bmad-brainstorming` or `bmad-forge-idea`); reviewing a spec or plan -> `psm-review-loop`"
+            " (it already runs the adversarial and edge-case lenses; do not run"
+            " `bmad-review-adversarial-general` or `bmad-review-edge-case-hunter` on the same document);"
+            " browser or E2E tests of a module -> `psm-validate` (not `bmad-qa-generate-e2e-tests`).",
             END,
         ])
     lines = [
@@ -132,6 +154,13 @@ def build_block(comm, doc, compact=False):
         f" `{PATCH_DIR}/<date>-<skill>-<file>.patch` (`git diff --no-index` against the original"
         " works when the file is untracked), log one memlog line naming the patch, and tell the"
         " user so it can go into the psm repo. Only then apply it here.",
+        "",
+        "## Skill choice",
+        "",
+        "Some generic BMad skills overlap psm skills. For PrestaShop module work use the psm one,"
+        " unless the user names the other skill:",
+        "",
+        *[f"- {task} -> `{psm}` ({why})" for task, psm, why in ROUTING],
         END,
     ]
     return "\n".join(lines)

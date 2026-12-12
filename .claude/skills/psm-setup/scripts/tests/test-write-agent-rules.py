@@ -84,6 +84,19 @@ def main():
         ok &= check("aturan file skill psm ada di kedua bentuk, dengan folder patch",
                     "## psm skill files" in agents and mod.PATCH_DIR in agents
                     and "`.claude/skills/psm-*`" in rules and mod.PATCH_DIR in rules)
+        overlaps = {"psm-ideate": ("bmad-brainstorming", "bmad-forge-idea"),
+                     "psm-review-loop": ("bmad-review-adversarial-general", "bmad-review-edge-case-hunter"),
+                     "psm-validate": ("bmad-qa-generate-e2e-tests",)}
+        ok &= check("pilihan skill: tiap tumpang-tindih menunjuk skill psm & menyebut skill generiknya (kedua bentuk)",
+                    "## Skill choice" in agents and "Skill choice (psm-setup)" in rules
+                    and all(f"`{p}`" in t and all(f"`{g}`" in t for g in gs)
+                            for t in (agents, rules) for p, gs in overlaps.items())
+                    and all(f"`{p}` (" in agents for p in overlaps))
+        ok &= check("pilihan skill: user yang menyebut skill lain tetap dituruti (kedua bentuk)",
+                    "unless the user names the other skill" in agents
+                    and "unless the user names the other skill" in rules)
+        ok &= check("pilihan skill: hanya skill yang benar-benar ada di repo",
+                    all((HERE.parents[2] / p / "SKILL.md").is_file() for p in overlaps))
         rc, res, _ = run(["--project-root", str(root)])
         ok &= check("jalan ulang tanpa perubahan -> unchanged",
                     rc == 0 and {f["action"] for f in res["files"]} == {"unchanged"})
