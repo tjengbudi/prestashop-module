@@ -4,7 +4,9 @@
 Kontrak: (1) project baru -> semua file dipasang + manifest; (2) versi lama tak disentuh ->
 diperbarui tanpa cadangan; (3) file diubah di project -> dicadangkan + patch, lalu ditimpa;
 (4) tanpa manifest, file berbeda dianggap mungkin-editan -> dicadangkan; (5) file sisa
-dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) input salah -> 2.
+dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) input salah -> 2;
+(8) repo checkout git: versi lama dari riwayat = diperbarui tanpa cadangan, editan sungguhan tetap
+dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
@@ -44,6 +46,64 @@ def run(repo, project, *extra):
 def backups(project):
     b = project / "_bmad-output" / "psm-skill-backup"
     return sorted(b.iterdir()) if b.is_dir() else []
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+def history_cases():
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        repo, project = fake_repo(root), root / "proj"
+        project.mkdir()
+        sk = repo / ".claude" / "skills" / "psm-x"
+        (sk / "old-name.md").write_text("dipindah nanti\n")
+        (sk / ".analysis" / "2026-01-01").mkdir(parents=True)
+        (sk / ".analysis" / "2026-01-01" / "report.md").write_text("laporan QA skill\n")
+        git(repo, "init", "-q")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "v1")
+        skill = project / ".claude" / "skills" / "psm-x"
+        # Project lama: dipasang `cp -r` v1 (tanpa manifest), termasuk .analysis.
+        shutil.copytree(sk, skill, ignore=shutil.ignore_patterns("__pycache__"))
+        (sk / "SKILL.md").write_text("# x v2\n")
+        (sk / "old-name.md").unlink()
+        (sk / "scripts" / "run.py").write_text("print('v2')\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "v2")
+        (skill / "scripts" / "run.py").write_text("print('v1')\nprint('fitur lokal')\n")
+        (skill / "project-only.md").write_text("catatan project\n")
+
+        rc, out, _ = run(repo, project, "--dry-run")
+        ok &= check("dry-run riwayat: tak menulis apa pun",
+                    rc == 0 and (skill / "old-name.md").exists() and backups(project) == [])
+        rc, out, _ = run(repo, project)
+        b = backups(project)
+        patch = (b[0] / "local-changes.patch").read_text() if b else ""
+        ok &= check("versi lama dari riwayat repo -> diperbarui TANPA cadangan, tak masuk patch",
+                    (skill / "SKILL.md").read_text() == "# x v2\n" and "SKILL.md" not in patch
+                    and "Versi lama dari repo" in out)
+        ok &= check("editan sungguhan (bukan versi mana pun di riwayat) -> dicadangkan + patch",
+                    len(b) == 1 and "+print('fitur lokal')" in patch
+                    and "editan lokal" in out)
+        ok &= check("sisa yang ada di riwayat repo (nama lama) -> dihapus tanpa --prune",
+                    not (skill / "old-name.md").exists() and "Sisa install psm lama" in out)
+        ok &= check("`.analysis/` tak masuk manifest, salinan lamanya dihapus + foldernya dibuang",
+                    not (skill / ".analysis").exists()
+                    and not any(".analysis" in k for k in json.loads(
+                        (project / ".claude/skills/.psm-install-manifest.json").read_text())["files"]))
+        ok &= check("file milik project (tak di riwayat) tetap dibiarkan tanpa --prune",
+                    (skill / "project-only.md").exists() and "project-only.md" in out)
+        # Clone dangkal: tetap jalan, tapi dicatat.
+        shallow = root / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)],
+                       check=True, capture_output=True)
+        rc, out, _ = run(shallow, project, "--dry-run")
+        ok &= check("clone dangkal: jalan + catatan minta clone penuh", rc == 0 and "dangkal" in out)
+    return ok
 
 
 def main():
@@ -105,6 +165,8 @@ def main():
         ok &= check("tanpa manifest: file berbeda dianggap mungkin-editan -> dicadangkan + catatan",
                     "belum ada manifest" in out and "berbeda-dari-install-terakhir 1" in out)
         ok &= check("patch tersimpan diingatkan", "psm-skill-patches" in out)
+
+    ok &= history_cases()
 
     rc, _, err = run(Path(SCRIPT).parent, Path("/tmp/tak-ada-project-psm"))
     ok &= check("project tak ada -> exit 2", rc == 2 and "tak ada" in err)

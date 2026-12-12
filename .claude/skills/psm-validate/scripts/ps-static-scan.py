@@ -8,6 +8,13 @@ Deterministik: input sama -> output sama. Tidak butuh Docker/PHP. Membaca
 ruleset dari assets/ps-rules.json (di-embed), mencocokkan regex tiap rule ke
 isi file module yang relevan, dan mengeluarkan temuan JSON per versi target.
 
+File yang tak dikirim ke merchant tak ikut memvonis: `.zipignore` di root module
+menyaring traversal source DAN pemeriksaan index.php (satu pola per baris, `#`
+komentar, `nama/` = folder, sisanya nama file/path relatif, dicocokkan seperti
+pembungkus zip: di kedalaman mana pun). Module tanpa `.zipignore` berpindai penuh
+seperti sebelumnya. Pola yang dipakai dicatat di `ruleset.dev_paths_filtered`,
+supaya run yang lebih bersih terbedakan dari ruleset yang berbeda.
+
 Ini lapisan akurasi #1 (aturan yang diketahui pasti). Lapisan #2 (PHPStan +
 coding standard terhadap PS core asli) ditangani ps-flashlight-run.py.
 """
@@ -27,6 +34,12 @@ DEFAULT_TARGETS = "1.7.8,8.1,9.1"
 SCANNED_SUFFIXES = {".php", ".tpl", ".json", ".yml", ".yaml", ".js", ".html", ".twig"}
 # Folder yang bukan source module. Satu definisi, dipakai-ulang ps-plan-layers.py.
 SKIP_DIRS = {"vendor", "node_modules", ".git"}
+
+# Dev-only: apa yang TIDAK dikirim ke merchant. `.zipignore` di root module adalah
+# tempat module menyatakan itu; pembungkus zip lain punya daftar sendiri
+# (.gitattributes `export-ignore`, composer.json `archive.exclude`) — dibaca, bukan
+# disalin, supaya dua daftar tak bercabang diam-diam.
+ZIPIGNORE = ".zipignore"
 
 
 def is_skipped(path, module_dir):
@@ -79,6 +92,65 @@ def is_artifact(path, module_dir):
     if parts is None:
         return False
     return bool(ARTIFACT_DIRS & set(parts[:-1])) or path.name.startswith(ARTIFACT_NAMES)
+
+
+def read_zipignore(module_dir):
+    """Pola dev-only dari `.zipignore` di root module; [] bila file itu tak ada.
+
+    Satu pola per baris; baris kosong dan yang berawalan `#` diabaikan. Pola
+    berakhiran `/` = folder berikut isinya, sisanya = nama file atau path relatif ke
+    module. Urutan dipertahankan: daftar inilah yang dicatat di provenance.
+    """
+    try:
+        raw = (Path(module_dir) / ZIPIGNORE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    pats = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            pats.append(line)
+    return pats
+
+
+def pattern_parts(pattern):
+    """Pola -> (komponen path, folder?). `'tests/'` -> (['tests'], True); `'a/b.md'` -> (['a','b.md'], False)."""
+    p = pattern.strip()
+    folder = p.endswith("/")
+    if p.startswith("./"):
+        p = p[2:]
+    return [c for c in p.split("/") if c and c != "."], folder
+
+
+def is_dev_path(path, module_dir, patterns):
+    """True bila `path` TIDAK dikirim ke merchant: kena salah satu pola `.zipignore`.
+
+    Semantiknya pembungkus zip, bukan path absolut: `tests/` membuang apa pun di bawah
+    `tests/` di kedalaman mana pun, `README.md` membuang file bernama itu di kedalaman
+    mana pun, `src/Legacy.php` membuang path relatif itu. Komponen RELATIF, bukan
+    substring — `mytests/x.php` dan `README.md.bak` harus tetap terpindai, jebakan yang
+    sama dengan `vendor/` di is_skipped. Path == module (bagian root) tak pernah kena:
+    yang disaring isinya, bukan module itu sendiri.
+    """
+    if not patterns:
+        return False
+    try:
+        # LIST, bukan tuple `.parts`: tuple tak pernah == list, jadi perbandingan
+        # komponen di bawah akan bisu selamanya (filter terbaca sukses, tak menyaring).
+        parts = list(Path(path).relative_to(module_dir).parts)
+    except ValueError:
+        return False
+    for pat in patterns:
+        comps, folder = pattern_parts(pat)
+        if not comps or len(comps) > len(parts):
+            continue
+        if folder:
+            if any(parts[i:i + len(comps)] == comps
+                   for i in range(len(parts) - len(comps) + 1)):
+                return True
+        elif parts[-len(comps):] == comps:
+            return True
+    return False
 
 
 RULE_GROUPS = [
@@ -185,7 +257,7 @@ def find_main_file(module_dir):
     return None, "ambiguous_main_file"
 
 
-def ruleset_provenance(paths):
+def ruleset_provenance(paths, dev_paths_filtered=()):
     """Jejak ruleset yang MEMPRODUKSI vonis ini: daftar file + mtime termuda.
 
     Vonis Lapis 1 punya DUA input — source module DAN ruleset — tapi pra-pass kesegaran
@@ -194,6 +266,10 @@ def ruleset_provenance(paths):
     dan melaporkan pass, sementara SKILL.md justru melarang model menilai kesegaran sendiri.
     Dicatat di output supaya reuse diputuskan dari yang DIAKUI file itu, bukan diturunkan
     ulang oleh pembacanya.
+
+    `dev_paths_filtered` ikut dicatat karena ia menggeser vonis tanpa satu pun byte ruleset
+    berubah: pola `.zipignore` yang berbeda membuat hasil lebih bersih, dan tanpa itu run
+    seperti itu tak terbedakan dari ruleset lain. [] = tak ada `.zipignore`, pindai penuh.
     """
     files = sorted(str(Path(p).resolve()) for p in paths if p)
     newest = 0.0
@@ -202,18 +278,21 @@ def ruleset_provenance(paths):
             newest = max(newest, Path(f).stat().st_mtime)
         except OSError:
             pass
-    return {"files": files, "mtime": newest}
+    return {"files": files, "mtime": newest,
+            "dev_paths_filtered": list(dict.fromkeys(dev_paths_filtered))}
 
 
-def iter_files(module_dir, glob_filters):
+def iter_files(module_dir, glob_filters, dev_paths=()):
     # Cabang glob (`files: ["*.php"]`, jalur yang dipakai aturan knowledge-base) dulu TAK
     # menyaring sama sekali: satu `eval(` di vendor/ pihak-ketiga memblok module yang
-    # source-nya bersih. Skip dipakai di KEDUA cabang — satu definisi, is_skipped.
+    # source-nya bersih. Skip dipakai di KEDUA cabang — satu definisi, is_skipped — dan
+    # begitu pula `dev_paths`: apa yang tak sampai ke merchant tak berhak memvonis.
     if glob_filters and "__MAIN__" not in glob_filters:
         seen = set()
         for g in glob_filters:
             for p in module_dir.rglob(g):
-                if p.is_file() and p not in seen and not is_skipped(p, module_dir):
+                if (p.is_file() and p not in seen and not is_skipped(p, module_dir)
+                        and not is_dev_path(p, module_dir, dev_paths)):
                     seen.add(p)
                     yield p
         return
@@ -225,7 +304,8 @@ def iter_files(module_dir, glob_filters):
         if (p.is_file()
                 and p.suffix.lower() in SCANNED_SUFFIXES
                 and not is_skipped(p, module_dir)
-                and not is_artifact(p, module_dir)):
+                and not is_artifact(p, module_dir)
+                and not is_dev_path(p, module_dir, dev_paths)):
             yield p
 
 
@@ -306,7 +386,7 @@ def blank_comments(text, suffix):
     return "".join(out)
 
 
-def scan_pattern_rule(rule, module_dir, main_file):
+def scan_pattern_rule(rule, module_dir, main_file, dev_paths=()):
     """Rule berbasis regex -> daftar temuan {file, line, snippet}."""
     findings = []
     # Hook muncul dua bentuk: registerHook('actionFoo') & method hookActionFoo() —
@@ -314,7 +394,9 @@ def scan_pattern_rule(rule, module_dir, main_file):
     flags = re.IGNORECASE if rule["kind"] == "hook" else 0
     pattern = re.compile(rule["pattern"], flags)
     negate = re.compile(rule["negate_pattern"]) if rule.get("negate_pattern") else None
-    files = [main_file] if rule.get("files") == ["__MAIN__"] else iter_files(module_dir, rule.get("files"))
+    # __MAIN__ = file module itu sendiri: selalu dikirim, jadi tak pernah disaring.
+    files = ([main_file] if rule.get("files") == ["__MAIN__"]
+             else iter_files(module_dir, rule.get("files"), dev_paths))
     for fpath in files:
         if not fpath:
             continue
@@ -336,7 +418,7 @@ def scan_pattern_rule(rule, module_dir, main_file):
     return findings
 
 
-def scan_structure_rule(rule, module_dir, main_file, target_ver=None):
+def scan_structure_rule(rule, module_dir, main_file, target_ver=None, dev_paths=()):
     """Rule struktural: ps_versions_compliancy ada & mencakup target, index.php tiap folder, composer prepend-autoloader."""
     expect = rule.get("expect")
     if expect == "present":
@@ -350,9 +432,11 @@ def scan_structure_rule(rule, module_dir, main_file, target_ver=None):
         missing = []
         # `"vendor" not in p.parts` (path ABSOLUT, buta node_modules/.git) adalah
         # implementasi KETIGA dari "folder mana yang bukan source module" — is_skipped
-        # sudah memilikinya, relatif ke module.
+        # sudah memilikinya, relatif ke module. Folder dev dari `.zipignore` ikut di sini:
+        # menuntut index.php di tests/ berarti memvonis folder yang tak pernah dijual.
         for d in [module_dir, *[p for p in module_dir.rglob("*")
-                                if p.is_dir() and not is_skipped(p, module_dir)]]:
+                                if p.is_dir() and not is_skipped(p, module_dir)
+                                and not is_dev_path(p, module_dir, dev_paths)]]:
             if not (d / "index.php").is_file():
                 missing.append({"file": str(d.relative_to(module_dir)) or ".", "line": 0, "snippet": "index.php tidak ada di folder ini"})
         return missing
@@ -511,7 +595,8 @@ def unresolved_path_args(named_paths):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Pindai module PrestaShop terhadap aturan kompatibilitas lintas versi.",
+    ap = argparse.ArgumentParser(description="Pindai module PrestaShop terhadap aturan kompatibilitas lintas versi "
+                                     "(path yang disaring .zipignore module tak dinilai).",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("module_path", help="Path folder module PrestaShop")
     ap.add_argument("--versions", default=DEFAULT_TARGETS,
@@ -625,8 +710,12 @@ def main():
             rules.setdefault(grp, []).extend(extra.get(grp, []))
 
     main_file, main_reason = find_main_file(module_dir)
+    # Dibaca SEKALI di sini: tiap traversal (source DAN index.php) harus melihat daftar yang
+    # sama, dan provenance mencatat pola yang sama — bukan daftar yang direkonstruksi nanti.
+    dev_paths = read_zipignore(module_dir)
     if args.verbose:
-        print(f"module={module_dir.name} main_file={main_file} reason={main_reason}", file=sys.stderr)
+        print(f"module={module_dir.name} main_file={main_file} reason={main_reason} "
+              f"dev_paths_filtered={len(dev_paths)}", file=sys.stderr)
 
     all_rules = []
     for grp in RULE_GROUPS:
@@ -673,7 +762,7 @@ def main():
 
     result = {"module": module_dir.name, "module_path": str(module_dir),
               "main_file_found": main_file is not None,
-              "ruleset": ruleset_provenance([args.rules, args.extra_rules]),
+              "ruleset": ruleset_provenance([args.rules, args.extra_rules], dev_paths),
               "versions": {}}
     if main_reason:
         result["main_file_reason"] = main_reason
@@ -704,9 +793,9 @@ def main():
         v_findings = []
         for rule in applicable:
             if rule["kind"] in ("structure", "compliancy"):
-                hits = scan_structure_rule(rule, module_dir, main_file, full_ver)
+                hits = scan_structure_rule(rule, module_dir, main_file, full_ver, dev_paths)
             else:
-                hits = scan_pattern_rule(rule, module_dir, main_file)
+                hits = scan_pattern_rule(rule, module_dir, main_file, dev_paths)
             if hits:
                 v_findings.append({
                     "id": rule["id"], "severity": rule["severity"], "kind": rule["kind"],

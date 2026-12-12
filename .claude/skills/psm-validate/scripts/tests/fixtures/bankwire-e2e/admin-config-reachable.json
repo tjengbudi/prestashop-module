@@ -1,0 +1,29 @@
+{
+  "name": "bankwire-admin-modules-reachable",
+  "requires": [],
+  "description": "BO Module Manager renders without a fatal error and lists this module while it is installed. Uses the Symfony Module Manager route (improve/modules/manage), which exists on 1.7.8, 8.1 and 9.1; the legacy controller=AdminModules list URL no longer exists on 9.1 ('controller AdminModules is missing or invalid'). Opening it without a token may show an 'Invalid token' interstitial (1.7.8/8.1 legacy: a.btn-continue; Symfony: 'I understand the risk'), so the spec continues past it before asserting. Conclusive only when the BO login succeeds (best-effort); otherwise inconclusive (non-blocking).",
+  "steps": [
+    {
+      "action": "goto",
+      "area": "bo",
+      "path": "/index.php/improve/modules/manage"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "click_optional",
+      "selector": "a.btn-continue, :is(a,button):has-text(\"I understand the risk\")"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "expect_text",
+      "text": "Bankwire (multi-bank)"
+    },
+    {
+      "action": "screenshot"
+    }
+  ]
+}

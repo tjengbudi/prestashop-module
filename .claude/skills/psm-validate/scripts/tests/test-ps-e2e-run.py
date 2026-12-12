@@ -34,6 +34,29 @@ os.environ["TMPDIR"] = _TEST_TMP
 tempfile.tempdir = _TEST_TMP
 _atexit.register(_shutil.rmtree, _TEST_TMP, True)
 
+
+# Di bawah pytest SEMUA berkas test dikoleksi dalam satu proses, dan tiap berkas memasang temp
+# root-nya sendiri saat dimuat — yang terakhir dikoleksi menang. Check yang membaca
+# tempfile.gettempdir()/TMPDIR saat jalan lalu melihat root berkas LAIN (lolos sendiri, gagal
+# digabung). Fixture autouse ini memasang ulang root berkas ini sebelum tiap test-nya; tanpa
+# pytest (python3 <berkas>) ia tak pernah dimuat.
+try:
+    import pytest as _pytest
+except ImportError:  # dijalankan sebagai skrip, tanpa pytest
+    _pytest = None
+if _pytest is not None:
+    @_pytest.fixture(autouse=True)
+    def _suite_tmp_root():
+        saved = (tempfile.tempdir, os.environ.get("TMPDIR"))
+        tempfile.tempdir = _TEST_TMP
+        os.environ["TMPDIR"] = _TEST_TMP
+        yield
+        tempfile.tempdir = saved[0]
+        if saved[1] is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved[1]
+
 MOD_PATH = Path(__file__).resolve().parent.parent / "ps-e2e-run.py"
 spec = importlib.util.spec_from_file_location("ps_e2e_run", MOD_PATH)
 assert spec and spec.loader
@@ -2037,7 +2060,10 @@ def test_cap7_worker_spawn():
 # CAP-4: prasyarat `requires`, urutan jalan Kahn, seleksi --scenarios, stempel scenario_set
 # ---------------------------------------------------------------------------
 _ABSENT = object()
-_BANKWIRE_E2E = Path(__file__).resolve().parents[5] / "modules" / "bankwire" / "tests" / "e2e"
+# Korpus spec nyata (salinan modules/bankwire/tests/e2e repo psm) DIBUNDEL bersama test: suite
+# ini ikut terpasang ke tiap project lewat install-psm, dan di sana `modules/bankwire` tak ada —
+# membaca path repo membuat test_cap4_* gagal di setiap project (CI pytest project merah).
+_BANKWIRE_E2E = Path(__file__).resolve().parent / "fixtures" / "bankwire-e2e"
 
 
 def _expected_run(bw, seed_name):
@@ -3472,6 +3498,181 @@ def _cek_attached_value_no_text():
     return ok
 
 
+def _cek_given():
+    """`given` di spec E2E: kondisi yang ditanam di container sebelum langkah browser.
+
+    Hilang sekali karena install psm menimpa runner project yang punya fitur ini sementara
+    repo pusat tidak — dan runner yang tak kenal kuncinya menjalankan langkah browser di atas
+    keadaan yang salah tanpa bilang apa-apa. Check di sini menjaga dua sisi: bentuk (satu
+    pemilik aturan dgn Lapis 5, kunci tak dikenal dilewati) dan eksekusi (gagal = tak
+    konklusif dan langkah browser tak dijalankan).
+    """
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mdir = Path(td) / "gmod"
+        e2e = mdir / "tests" / "e2e"
+        e2e.mkdir(parents=True)
+        step = [{"action": "goto", "area": "fo", "path": "/"}, {"action": "expect_no_fatal"}]
+        good_given = ["UPDATE `{prefix}module` SET `version` = '2.0.5' WHERE `name` = 'gmod'",
+                      {"sh": "echo planted"}]
+        specs = {
+            "a-good.json": {"name": "a-good", "description": "d", "given": good_given, "steps": step},
+            "b-plain.json": {"name": "b-plain", "steps": step},
+            "c-sqlkey.json": {"name": "c-sqlkey", "given": [{"sql": "SELECT 1"}], "steps": step},
+            "d-hardprefix.json": {"name": "d-hardprefix", "given": ["UPDATE ps_module SET a=1"],
+                                  "steps": step},
+            "e-typo.json": {"name": "e-typo", "givne": good_given, "steps": step},
+            "f-notlist.json": {"name": "f-notlist", "given": {"sh": "ls"}, "steps": step},
+        }
+        for name, body in specs.items():
+            (e2e / name).write_text(json.dumps(body), encoding="utf-8")
+        found, notes = mod.discover_scenarios(mdir)
+        by = {s["source"]: s for s in found}
+        joined = "\n".join(notes)
+        ok &= check("given: spec sah membawa `given` utuh ke skenario",
+                    by.get("a-good.json", {}).get("given") == good_given)
+        ok &= check("given: spec tanpa `given` -> given [] (tanpa langkah penanam)",
+                    by.get("b-plain.json", {}).get("given") == [])
+        ok &= check("given: {\"sql\": ...} dilewati, catatannya menyebut file + `sh`",
+                    "c-sqlkey.json" not in by and any("c-sqlkey.json" in n and "sh" in n for n in notes))
+        ok &= check("given: `ps_` diketik langsung dilewati (aturan Lapis 5 yang sama)",
+                    "d-hardprefix.json" not in by and "d-hardprefix.json" in joined
+                    and "{prefix}" in joined)
+        ok &= check("given: kunci tak dikenal (`givne`) dilewati, bukan diabaikan diam-diam",
+                    "e-typo.json" not in by and any("e-typo.json" in n and "givne" in n
+                                                    and "given" in n for n in notes))
+        ok &= check("given: `given` bukan list dilewati",
+                    "f-notlist.json" not in by and "f-notlist.json" in joined)
+
+    class _CP:
+        def __init__(self, rc, out="", err=""):
+            self.returncode, self.stdout, self.stderr = rc, out, err
+
+    exec_spec = {"mode": "docker", "ps_container": "c1", "timeout": 30}
+    calls = []
+
+    def fake_exec(rcs):
+        it = iter(rcs)
+
+        def _f(session, env, script, timeout):
+            calls.append((session, dict(env), script, timeout))
+            rc = next(it)
+            if rc == "timeout":
+                raise subprocess.TimeoutExpired("docker", timeout)
+            return _CP(rc, "boom" if rc else "")
+        return _f
+
+    with mock.patch.object(mod.fl, "_exec", fake_exec([0, 0])):
+        res = mod.apply_given(exec_spec, good_given)
+    ok &= check("apply_given: semua sukses -> satu hasil ok (jejak jumlah langkah)",
+                len(res) == 1 and res[0]["ok"] and res[0]["action"] == "given" and "2" in res[0]["message"])
+    ok &= check("apply_given: SQL naik lewat env PSM_SQL + DB_PRELUDE, bukan diinterpolasi ke shell",
+                calls[0][1] == {"PSM_SQL": good_given[0]} and "$PSM_SQL" in calls[0][2]
+                and mod._db_prelude() in calls[0][2])
+    ok &= check("apply_given: entri sh dijalankan mentah tanpa env",
+                calls[1][1] == {} and calls[1][2] == "echo planted")
+    ok &= check("apply_given: descriptor eksekutor diteruskan apa adanya, timeout dari descriptor",
+                calls[0][0] is exec_spec and calls[0][3] == 30)
+    calls.clear()
+    with mock.patch.object(mod.fl, "_exec", fake_exec([0, 1, 0])):
+        res = mod.apply_given(exec_spec, good_given + [{"sh": "never"}])
+    ok &= check("apply_given: entri gagal menghentikan sisanya", len(calls) == 2)
+    ok &= check("apply_given: gagal = SATU hasil tak konklusif yang menyebut langkahnya",
+                len(res) == 1 and not res[0]["ok"] and not res[0]["conclusive"]
+                and "langkah 1" in res[0]["message"] and "boom" in res[0]["message"])
+    with mock.patch.object(mod.fl, "_exec", fake_exec(["timeout"])):
+        res = mod.apply_given(exec_spec, [{"sh": "sleep 999"}])
+    ok &= check("apply_given: timeout docker exec = tak konklusif, bukan exception",
+                not res[0]["ok"] and not res[0]["conclusive"] and "timeout" in res[0]["message"])
+    calls.clear()
+    with mock.patch.object(mod.fl, "_exec", fake_exec([])):
+        res = mod.apply_given(None, good_given)
+    ok &= check("apply_given: tanpa eksekutor container -> tak konklusif, tak ada exec",
+                not calls and not res[0]["ok"] and not res[0]["conclusive"])
+
+    # Skrip SQL dijalankan sungguhan di sh lokal dgn $MYSQL=cat: substitusi prefix + kutip utuh.
+    sql = "UPDATE `{prefix}module` SET `version` = '2.0.5' WHERE `name` = 'it''s'"
+    cp = subprocess.run(["sh", "-c", mod.GIVEN_SQL_SH], capture_output=True, text=True,
+                        env={**os.environ, "PSM_SQL": sql, "DBX": "shop_", "MYSQL": "cat"})
+    ok &= check("GIVEN_SQL_SH: {prefix} -> $DBX, kutip tunggal & backtick utuh",
+                cp.returncode == 0 and cp.stdout.strip() == sql.replace("{prefix}", "shop_"))
+    cp = subprocess.run(["sh", "-c", mod.GIVEN_SQL_SH], capture_output=True, text=True,
+                        env={**os.environ, "PSM_SQL": sql, "DBX": "", "MYSQL": "cat"})
+    ok &= check("GIVEN_SQL_SH: {prefix} tanpa DBX -> gagal dgn sebab jelas, SQL tak dikirim",
+                cp.returncode == 3 and "prefix" in cp.stderr and not cp.stdout.strip())
+
+    # Integrasi _drive_page: given gagal -> langkah browser TAK dijalankan, masuk inconclusive.
+    sc = {"name": "g", "source": "g.json", "steps": [{"action": "expect_no_fatal"}],
+          "given": [{"sh": "false"}], "requires": None}
+    ran = []
+    real_run_steps = mod.run_steps
+
+    def spy(page, steps, ctx):
+        ran.append(ctx.get("scenario"))
+        return real_run_steps(page, steps, ctx)
+    ctx = dict(_ctx(), nav_timeout=1000, shop_exec=exec_spec)
+    with mock.patch.object(mod.fl, "_exec", fake_exec([1])), mock.patch.object(mod, "run_steps", spy):
+        out, _auth = mod._drive_page(_FakeBrowser(FakePage()), "chromium", [sc], ctx)
+    ok &= check("_drive_page: given gagal -> run_steps tak dipanggil", ran == [])
+    fnd, inc = mod.assemble_findings("9.1.4", [{"browser": "chromium", "scenarios": out}])
+    ok &= check("_drive_page: given gagal -> inconclusive, BUKAN finding",
+                fnd == [] and len(inc) == 1 and inc[0]["action"] == "given")
+    with mock.patch.object(mod.fl, "_exec", fake_exec([0])), mock.patch.object(mod, "run_steps", spy):
+        out, _auth = mod._drive_page(_FakeBrowser(FakePage()), "chromium", [sc], ctx)
+    ok &= check("_drive_page: given sukses -> langkah browser jalan, hasil given di depan",
+                ran == ["g"] and out[0]["results"][0]["action"] == "given"
+                and out[0]["results"][0]["ok"] and len(out[0]["results"]) > 1)
+    return ok
+
+
+def _cek_shot_retention():
+    """Folder screenshot per-run dipangkas ke N terbaru, tanpa menyentuh run yang masih segar."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "e2e-shots"
+        base.mkdir()
+        old = time.time() - 3 * 24 * 3600
+        names = [f"run-202601{d:02d}-120000" for d in range(1, 15)]   # 14 run lama
+        for n in names:
+            (base / n / "9.1").mkdir(parents=True)
+            png = base / n / "9.1" / "chromium-x.png"
+            png.write_bytes(b"x")
+            for q in (png, png.parent, base / n):
+                os.utime(q, (old, old))
+        # Run tertua tapi ISINYA baru disentuh (run paralel / sedang diperiksa): tak boleh dihapus.
+        os.utime(base / names[0] / "9.1" / "chromium-x.png", None)
+        (base / "bukan-run").mkdir()
+        (base / "catatan.txt").write_text("milik orang lain")
+        removed = mod.prune_shot_runs(base, keep=10)
+        left = sorted(d.name for d in base.iterdir() if d.name.startswith("run-"))
+        ok &= check("retensi: simpan keep-1 run lama terbaru (+ run baru = keep)",
+                    names[-9:] == [n for n in left if n != names[0]])
+        ok &= check("retensi: run yang isinya baru disentuh tak dihapus walau tertua",
+                    names[0] in left and names[0] not in removed)
+        ok &= check("retensi: hanya folder run-<stempel> yang disentuh",
+                    (base / "bukan-run").is_dir() and (base / "catatan.txt").is_file())
+        ok &= check("retensi: keep=0 = simpan semua", mod.prune_shot_runs(base, keep=0) == [])
+        with mock.patch.dict(os.environ, {"PSM_E2E_SHOT_RUNS_KEEP": "0"}):
+            ok &= check("retensi: PSM_E2E_SHOT_RUNS_KEEP=0 mematikan pemangkasan",
+                        mod.prune_shot_runs(base) == [])
+        stamped = mod.run_shot_dir(str(base))
+        ok &= check("run_shot_dir stempel baru memangkas; base berstempel (anak) tak memangkas",
+                    Path(stamped).parent == base and mod.run_shot_dir(stamped) == stamped)
+        ok &= check("retensi: base tak ada -> [] tanpa exception",
+                    mod.prune_shot_runs(Path(td) / "tak-ada", keep=3) == [])
+    return ok
+
+
+def test_shot_retention():
+    """Gerbang pytest (lihat test_pulih_aksi_e2e)."""
+    assert _cek_shot_retention(), "baris FAIL: tercetak di atas"
+
+
+def test_given_e2e():
+    """Gerbang pytest (lihat test_pulih_aksi_e2e)."""
+    assert _cek_given(), "baris FAIL: tercetak di atas"
+
+
 def test_aksi_attached_value_no_text():
     """Gerbang pytest (lihat test_pulih_aksi_e2e)."""
     assert _cek_attached_value_no_text(), "baris FAIL: tercetak di atas"
@@ -4654,6 +4855,8 @@ def main():
     ok &= test_input_error_sentinel()
     ok &= _cek_aksi_e2e()
     ok &= _cek_attached_value_no_text()
+    ok &= _cek_given()
+    ok &= _cek_shot_retention()
     ok &= _cek_ignore_dan_ulang_ambil()
 
     # --- architecture-1 (analyze 2026-07-17-1024): nama screenshot deterministik + tanpa

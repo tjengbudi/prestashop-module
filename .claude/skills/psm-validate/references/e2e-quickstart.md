@@ -106,7 +106,8 @@ akhiri dengan run dingin (tanpa `--warm`, yang juga menghentikan keeper sesi itu
 
 ### Format spec skenario (`<module>/tests/e2e/*.json`)
 
-Satu file = satu skenario `{ "name", "requires", "steps":[...] }` (`requires` opsional). Aksi yang didukung:
+Satu file = satu skenario `{ "name", "description", "requires", "given", "steps":[...] }` (selain
+`steps` semuanya opsional; kunci tingkat atas lain = spec dilewati dgn catatan). Aksi yang didukung:
 
 | action | field | arti |
 |---|---|---|
@@ -168,6 +169,35 @@ absen) yang menyiapkan state yang dibutuhkan spec ini. Contoh bankwire `checkout
 - **Tak sah** (spec dilewati dgn catatan): bukan list string, menyebut spec yang tak ada atau
   dirinya sendiri, siklus (semua anggotanya), atau prasyaratnya dilewati. `psm-universal-smoke` di
   `requires` sah dan no-op (smoke selalu jalan pertama).
+
+**Kondisi awal `given`.** Kadang yang diuji bukan toko bersih, tapi toko SETELAH sesuatu terjadi:
+upgrade dari build lama, override yang tertinggal, baris config yang membayangi. `given` menanam
+kondisi itu di container PS sebelum langkah browser skenario itu, dengan bentuk yang sama persis
+dengan Lapis 5 (satu pemilik aturan, `ps-scenario-run.given_problem`): string = SQL dengan
+`{prefix}` (bukan `ps_` yang diketik), `{"sh": "..."}` = perintah shell. Module ada di
+`/ps-module-src` (read-only) di dalam container.
+
+```json
+{"name": "upgrade-in-place-address-form",
+ "given": ["UPDATE `{prefix}module` SET `version` = '2.0.5' WHERE `name` = 'mymod'",
+           {"sh": "cp -f /ps-module-src/assets/legacy/X.php.legacy /var/www/html/override/classes/form/X.php"},
+           {"sh": "cd /var/www/html && php -d memory_limit=-1 bin/console prestashop:module --no-interaction upgrade mymod 2>&1"},
+           {"sh": "if [ -e /var/www/html/override/classes/form/X.php ]; then exit 1; fi"}],
+ "steps": [{"action": "goto", "area": "fo", "path": "/index.php?controller=address"},
+           {"action": "expect_no_fatal"}]}
+```
+
+- Ditanam setiap kali skenario itu dijalankan (per engine, sesudah reset DB antar-engine), jadi
+  tiap browser menilai kondisi yang sama. Efeknya TIDAK dibatalkan sesudah skenario: skenario
+  berikutnya di engine yang sama melihat toko yang sudah diubah — taruh spec `given` yang merusak
+  di akhir urutan, atau pulihkan sendiri di entri terakhirnya.
+- Entri pertama yang gagal menghentikan sisanya, dan skenarionya **tak konklusif**, bukan gagal:
+  langkah browser-nya tak dijalankan, karena memvonis module di atas kondisi yang tak terbentuk
+  melaporkan keadaan yang bukan yang dimaksud. Tanpa eksekutor container (mode manual) juga tak
+  konklusif. Beda dengan langkah `php` (gagal = konklusif): `php` adalah premis yang diuji,
+  `given` adalah titik awal.
+- Tutup `given` dengan entri yang GAGAL bila kondisinya tak terbentuk (`if [ -e ... ]; then exit 1;
+  fi`), jangan berharap langkah browser yang menyadarinya.
 
 - **Isi langkah**: tiap aksi hanya menerima kuncinya sendiri (plus `note` = komentar). Kunci
   salah ketik, kunci wajib absen/kosong (`selector`, `text`, `value` select), `area` selain
@@ -233,6 +263,8 @@ uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium \
 #      …/9.1/<engine>-seq/ ("screenshots" sel = milik pass yang dihitung). Subfolder
 #      per-run: nama file deterministik, jadi tanpa pemisahan ini PNG run lama menumpuk di
 #      folder yang sama & bisa terbaca sebagai bukti run sekarang.
+#      Retensi: tiap run baru memangkas folder run-* lama, menyisakan 10 terbaru (folder yang
+#      disentuh < 24 jam tak pernah dihapus); PSM_E2E_SHOT_RUNS_KEEP=<n> mengubahnya, 0 = semua.
 
 # 2) Error JS/console: selalu ditangkap (advisory, non-blok) -> field "console_errors" +
 #    browser_notes. Untuk menegakkan, taruh {"action":"expect_no_console_error"} di skenario.

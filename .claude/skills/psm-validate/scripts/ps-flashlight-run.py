@@ -759,6 +759,27 @@ def _on_sigterm(signum, frame):
     raise JobStopped()
 
 
+def _script_token():
+    """Token pengenal proses diri — harus nama yang EKSAK muncul di cmdline.
+
+    `python -m <mod>` menaruh '__main__.py' di argv[0] (atau `.../pytest/__main__.py`);
+    nama file itu tidak pernah tertulis di cmdline, sehingga entry_state() membaca
+    prosesnya sendiri sebagai 'dead (pid-reused)'. Yang tertulis di cmdline adalah
+    nama modul -m-nya — ambil dari spec, lalu shorten ke segmen titik pertama, dan
+    verifikasi terhadap cmdline sendiri sebelum dipakai.
+    """
+    name = Path(sys.argv[0]).name
+    if name == "__main__.py" or name == "__main__":
+        spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+        mod = getattr(spec, "name", "") or ""
+        candidates = [mod, mod.split(".", 1)[0]]
+        cmd = _proc_cmdline(OWNER_PID) or ""
+        for cand in candidates:
+            if cand and cand in cmd:
+                return cand
+    return name
+
+
 def _job_unregister():
     path = _JOB.get("entry_path")
     if not path:
@@ -795,7 +816,7 @@ def job_register(job_id, *, module, layer, versions=""):
     """
     _JOB["id"] = job_id
     entry = {"job": job_id, "pid": OWNER_PID, "run": RUN_ID, "host": OWNER_HOST,
-             "boot": OWNER_BOOT, "ns": OWNER_NS, "script": Path(sys.argv[0]).name,
+             "boot": OWNER_BOOT, "ns": OWNER_NS, "script": _script_token(),
              "module": module, "layer": layer, "versions": versions,
              "started": datetime.now().isoformat(timespec="seconds"),
              "progress_file": str(_PROGRESS["path"]) if _PROGRESS["path"] else None}

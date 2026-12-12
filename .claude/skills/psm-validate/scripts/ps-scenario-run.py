@@ -164,6 +164,35 @@ THEN_KEYS = ("query", "expect", "note")
 _HARDCODED_PREFIX_RE = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+`?ps_\w", re.IGNORECASE)
 
 
+def given_problem(given):
+    """None bila daftar `given` sah, atau alasan satu baris kenapa tidak.
+
+    Pemilik tunggal bentuk `given` — Lapis 5 di sini, dan Lapis 4 (`ps-e2e-run`, spec E2E
+    yang menanam kondisi sebelum langkah browser) memakai fungsi INI, bukan salinannya:
+    dua salinan aturan akan mendrift, dan yang tertinggal menerima entri yang tak pernah
+    membentuk apa pun. String = pernyataan SQL (`{prefix}`, bukan `ps_` yang diketik),
+    `{"sh": "..."}` = perintah shell; kunci lain di objek ditolak (`{"sql": ...}` akan jadi
+    perintah kosong yang "berhasil").
+    """
+    if not isinstance(given, list):
+        return "`given` harus list"
+    for g in given:
+        if isinstance(g, dict):
+            if "sh" not in g:
+                return "entri `given` objek tanpa kunci `sh`"
+            if set(g) != {"sh"}:
+                return "entri `given` objek hanya boleh berkunci `sh`"
+            if not isinstance(g["sh"], str) or not g["sh"].strip():
+                return "entri `given` `sh` harus string tak kosong"
+        elif not isinstance(g, str):
+            return "entri `given` harus string SQL atau {\"sh\": ...}"
+        elif not g.strip():
+            return "entri `given` SQL kosong"
+        elif _HARDCODED_PREFIX_RE.search(g):
+            return f"nama tabel `ps_` diketik langsung — pakai `{{prefix}}`: {g.strip()[:60]!r}"
+    return None
+
+
 def validate_scenario(data):
     """Return None bila bentuknya sah, atau alasan satu baris kenapa tidak.
 
@@ -180,24 +209,10 @@ def validate_scenario(data):
     when = data.get("when", "none")
     if when not in WHEN_ACTIONS:
         return f"`when` tak dikenal: {when!r} — sah: {'|'.join(WHEN_ACTIONS)}"
-    given = data.get("given", [])
-    if not isinstance(given, list):
-        return "`given` harus list"
-    sqls = []
-    for g in given:
-        if isinstance(g, dict):
-            if "sh" not in g:
-                return "entri `given` objek tanpa kunci `sh`"
-            if set(g) != {"sh"}:
-                return "entri `given` objek hanya boleh berkunci `sh`"
-            if not isinstance(g["sh"], str) or not g["sh"].strip():
-                return "entri `given` `sh` harus string tak kosong"
-        elif not isinstance(g, str):
-            return "entri `given` harus string SQL atau {\"sh\": ...}"
-        elif not g.strip():
-            return "entri `given` SQL kosong"
-        else:
-            sqls.append(g)
+    problem = given_problem(data.get("given", []))
+    if problem:
+        return problem
+    sqls = []  # SQL `given` sudah dicek prefix-nya di given_problem
     then = data.get("then", [])
     if not isinstance(then, list) or not then:
         return "`then` kosong — skenario tanpa assertion tak membuktikan apa pun"
