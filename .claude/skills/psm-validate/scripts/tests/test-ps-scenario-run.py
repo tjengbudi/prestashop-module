@@ -157,6 +157,28 @@ def main():
     ok &= check("given sh berisi ps_ tak dicek (bukan SQL)",
                 v(_scen(given=[{"sh": "mysql -e 'SELECT 1 FROM ps_x'"}])) is None)
 
+    # --- `notes` = alias ejaan jamak dari `note` (file skenario authored menulis ejaan jamak) ---
+    d_plural = _scen(notes="kenapa kondisi ini ada")
+    ok &= check("`notes` diterima & dipetakan ke `note` (ejaan kanonik tetap tunggal)",
+                v(d_plural) is None and d_plural["note"] == "kenapa kondisi ini ada"
+                and "notes" not in d_plural)
+    ok &= check("`note` + `notes` sekaligus -> ditolak (dua catatan, pilih satu)",
+                "sekaligus" in (v(_scen(note="a", notes="b")) or ""))
+    ok &= check("kunci catatan salah ketik (`notez`) -> SATU pesan 'kunci tak dikenal'",
+                (v(_scen(notez="x")) or "").count("kunci tak dikenal") == 1)
+    ok &= check("entri `then` tak ikut punya alias: `notes` di dalamnya = salah tempat",
+                "berkunci tak dikenal (notes" in (v(_scen(then=[{"query": "q", "expect": "1",
+                                                                "notes": "x"}])) or ""))
+    with tempfile.TemporaryDirectory() as td:
+        sd_p = Path(td) / mod.SCENARIO_DIR
+        sd_p.mkdir(parents=True)
+        (sd_p / "plural.json").write_text(json.dumps(_scen(name="plural", notes="catatan jamak")),
+                                          encoding="utf-8")
+        found_p, notes_p = mod.discover_scenarios(Path(td))
+        ok &= check("file skenario berkunci `notes` TERMUAT, bukan dilewati",
+                    [s["name"] for s in found_p] == ["plural"] and notes_p == []
+                    and found_p[0]["note"] == "catatan jamak" and "notes" not in found_p[0])
+
     # --- discover_scenarios: cacat DILEWATI dgn catatan, tak menggagalkan lapis ---
     with tempfile.TemporaryDirectory() as td:
         sd = Path(td) / mod.SCENARIO_DIR
@@ -174,9 +196,34 @@ def main():
     ok &= check("folder scenarios tak ada -> nol skenario, nol catatan (bukan error)",
                 mod.discover_scenarios("/tmp/tak-ada-folder-psm") == ([], []))
 
-    # --- substitute_prefix & compare_expect ---
-    ok &= check("prefix disubstitusi", mod.substitute_prefix("FROM `{prefix}orders`", "shop7_")
+    # --- substitute_tokens & compare_expect ---
+    ok &= check("prefix disubstitusi", mod.substitute_tokens("FROM `{prefix}orders`", "shop7_")
                 == "FROM `shop7_orders`")
+    ok &= check("{version} disubstitusi dari versi config.xml",
+                mod.substitute_tokens("v = '{version}'", "ps_", "2.0.8") == "v = '2.0.8'")
+    ok &= check("versi kosong -> {version} dibiarkan (dijaga run_scenario, bukan diganti '')",
+                mod.substitute_tokens("{prefix}x {version}", "ps_") == "ps_x {version}")
+    with tempfile.TemporaryDirectory() as td:
+        Path(td, "config.xml").write_text(
+            "<module><version><![CDATA[2.0.8]]></version></module>", encoding="utf-8")
+        cdata = mod.read_declared_version(td)
+        Path(td, "config.xml").write_text("<module><version> 1.2.3 </version></module>",
+                                          encoding="utf-8")
+        plain = mod.read_declared_version(td)
+    ok &= check("read_declared_version: CDATA & teks biasa", (cdata, plain) == ("2.0.8", "1.2.3"))
+    ok &= check("read_declared_version: config.xml tak ada -> ''",
+                mod.read_declared_version("/tmp/tak-ada-folder-psm") == "")
+    calls, restore = _install_fakes([("SELECT ver", _CP(0, "2.0.8\n")), ("SELECT n", _CP(0, "3\n"))])
+    r = mod.run_scenario({}, _scen(then=[{"query": "SELECT ver", "expect": "{version}"},
+                                         {"query": "SELECT n", "expect": 3}]),
+                         "m", "ps_", 10, version="2.0.8")
+    restore()
+    ok &= check("expect '{version}' dinilai vs versi modul; expect angka tak crash",
+                r["ok"] and r["conclusive"] and "harap='2.0.8'" in r["steps"][-2]["detail"])
+    r = mod.run_scenario({}, _scen(then=[{"query": "SELECT 1", "expect": "{version}"}]),
+                         "m", "ps_", 10)
+    ok &= check("{version} dipakai tapi versi tak terbaca -> tak konklusif (bukan vonis palsu)",
+                not r["conclusive"] and "config.xml" in r["note"])
     ok &= check("compare_expect normalisasi spasi", mod.compare_expect(" 2 \n", "2"))
     ok &= check("compare_expect '0' BUKAN '' (nol baris beda arti dari nilai nol)",
                 not mod.compare_expect("", "0"))

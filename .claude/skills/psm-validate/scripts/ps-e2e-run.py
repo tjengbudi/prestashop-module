@@ -119,11 +119,15 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
    ]}
 Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
 | url, retries 0..5 opsional = ulangi HANYA bila 5xx]; expect_visible [selector, timeout_ms opsional], click, click_optional,
-dispatch_click [selector]; expect_absent, expect_attached [selector, timeout_ms opsional];
-expect_text [text]; expect_no_text [text, timeout_ms opsional]; expect_value [selector,
-value — "" = field harus kosong, timeout_ms opsional]; fill [selector, value — "" boleh];
-select [selector, value, by label|value|index opsional]; wait_for_text [text, timeout_ms opsional]; php [code];
-expect_no_fatal, reset_console_baseline, screenshot [—]; expect_no_console_error [ignore
+dispatch_click, click_force, hover [selector, hover: timeout_ms opsional; `no_retry: true`
+mematikan retry], press [value = nama tombol, selector opsional]; expect_absent,
+expect_attached [selector, timeout_ms opsional]; expect_text [text]; expect_no_text [text,
+timeout_ms opsional]; expect_value [selector, value — "" = field harus kosong, timeout_ms
+opsional]; expect_html / expect_no_html [text — markup MENTAH di body respons, bukan DOM];
+fill [selector, value — "" boleh]; select [selector, value, by label|value|index opsional];
+wait_for_text [text, timeout_ms opsional]; php [code]; expect_no_fatal, console_error_mark
+(= alias reset_console_baseline), reset_console_baseline, screenshot [—];
+expect_no_console_error [ignore
 opsional = regex pesan yang ditoleransi, tetap dihitung di laporan]. Kunci
 lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewati dgn
 catatan (terbaca sebelum boot). `code` langkah `php` = potongan PHP tanpa `<?php`,
@@ -201,8 +205,13 @@ SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_absent
                      # (Jul 2026) setelah alamat yang tak pernah tersimpan lolos dua ronde
                      # validasi, lalu hilang tanpa jejak di sana — kini dipegang pusat.
                      "expect_attached", "expect_value", "expect_no_text",
-                     "click", "click_optional",
-                     "dispatch_click", "fill", "select", "wait_for_text", "screenshot",
+                     "click", "click_optional", "dispatch_click", "click_force", "hover",
+                     "press", "fill", "select", "wait_for_text", "screenshot",
+                     "expect_html", "expect_no_html",
+                     # `console_error_mark` = nama lama `reset_console_baseline` yang dipakai
+                     # spec authored; keduanya punya cabang dan arti yang sama, dan keduanya
+                     # BUKAN assertion sehingga tak masuk ASSERT_ACTIONS.
+                     "console_error_mark",
                      # `reset_console_baseline` = pindahkan baseline error console ke titik
                      # langkah (cabangnya di `run_steps`): infrastruktur pengukuran, BUKAN
                      # assertion — ia tak masuk ASSERT_ACTIONS sebab tak menegakkan apa pun.
@@ -233,7 +242,10 @@ ASSERT_ACTIONS = tuple(a for a in SUPPORTED_ACTIONS
 # `php` & `reset_console_baseline` BUKAN aksi browser: langkahnya memutuskan sendiri
 # konklusivitasnya di cabangnya (eksekusi container / geser indeks ctx), jadi mereka
 # tak butuh — dan tak boleh — masuk daftar ini.
-SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal")
+# `expect_html` / `expect_no_html` menilai body MENTAH respons (cabangnya di `run_steps`), jadi
+# konklusif tanpa login BO: markup `<link>`/`<script>` tak punya box layout — tak bisa dinilai
+# lewat keluarganya expect_visible — tapi ada di body yang captured.
+SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal", "expect_html", "expect_no_html")
 # Kunci langkah per aksi: (wajib, opsional) selain `action` dan `note` (komentar bebas). Dicek
 # discover_scenarios SEBELUM boot — dulu langkah tanpa `selector`, kunci salah ketik
 # (`selecter`), atau `area` "FO" (terbaca BO) baru ketahuan sesudah container boot, atau tak
@@ -244,17 +256,26 @@ STEP_KEYS = {
     "expect_no_fatal": ((), ()),
     "expect_visible": (("selector",), ("timeout_ms",)),
     "expect_absent": (("selector",), ("timeout_ms",)),
-    "expect_text": (("text",), ()),
     "expect_attached": (("selector",), ("timeout_ms",)),
+    "expect_text": (("text",), ()),
     "expect_value": (("selector", "value"), ("timeout_ms",)),
     "expect_no_text": (("text",), ("timeout_ms",)),
+    "expect_html": (("text",), ()),
+    "expect_no_html": (("text",), ()),
     "expect_no_console_error": ((), ("ignore",)),
+    "console_error_mark": ((), ()),
     "reset_console_baseline": ((), ()),
-    "click": (("selector",), ()),
-    "click_optional": (("selector",), ()),
+    # `no_retry` (bool) pada aksi interaksi = matikan retry untuk klik yang TIDAK boleh
+    # diulang: timeout pada klik submit bisa datang SESUDAH POST mendarat, dan mengirim
+    # form dua kali menambah baris ganda (lihat `_run_interaction`).
+    "click": (("selector",), ("no_retry",)),
+    "click_optional": (("selector",), ("no_retry",)),
     "dispatch_click": (("selector",), ()),
-    "fill": (("selector", "value"), ()),
-    "select": (("selector", "value"), ("by",)),
+    "click_force": (("selector",), ("no_retry",)),
+    "hover": (("selector",), ("timeout_ms", "no_retry")),
+    "press": (("value",), ("selector", "timeout_ms", "no_retry")),
+    "fill": (("selector", "value"), ("no_retry",)),
+    "select": (("selector", "value"), ("by", "no_retry")),
     "wait_for_text": (("text",), ("timeout_ms",)),
     "screenshot": ((), ()),
     "php": (("code",), ()),
@@ -286,6 +307,16 @@ WAIT_TEXT_POLL_MS = 250           # jeda antar-cek; polling dipilih agar permuka
 REFETCH_TIMEOUT_MS = 15000        # batas `expect_no_fatal` mengambil ulang body mentah lewat
                                   # APIRequestContext bila listener `response` melewatkan
                                   # navigasi yang dipicu klik
+INTERACTION_MAX_ATTEMPTS = 2      # maksimum percobaan satu AKSI INTERAKSI (click / click_force /
+                                  # hover / press / fill / select); assertion tak lewat jalur ini
+                                  # sebab `expect_*` dan `wait_for_text` sudah menunggu sendiri
+INTERACTION_RETRY_DELAY_MS = 750  # jeda antar percobaan; cukup untuk form BO yang baru di-render
+                                  # ulang, tetap jauh di bawah timeout Playwright per aksi (60s)
+INTERACTION_RETRY_TIMEOUT_MS = 15000  # batas waktu PERCOBAAN KEDUA: percobaan pertama sudah
+                                      # menghabiskan nav_timeout (60 s), retry tidak boleh
+                                      # membayar 60 s lagi — tanpa ini satu langkah mati
+                                      # memakan ~121 s, bukan per run
+
 SETTLE_TIMEOUT_MS = 15000         # batas tunggu settle (networkidle login BO / 'load'
                                   # sebelum expect_text) — BO polling XHR, jangan tunggu selamanya
 
@@ -628,8 +659,11 @@ def step_problems(step):
             # fill "" = mengosongkan field; expect_value "" = field harus kosong
             out.append(f"`{k}` kosong")
     for k in opt:
-        if k in step and k not in ("timeout_ms", "retries") and not isinstance(step[k], str):
+        # `timeout_ms`/`retries` bilangan, `no_retry` boolean — masing-masing punya cek sendiri.
+        if k in step and k not in ("timeout_ms", "retries", "no_retry") and not isinstance(step[k], str):
             out.append(f"`{k}` harus string")
+        if k in step and k == "no_retry" and not isinstance(step[k], bool):
+            out.append(f"`no_retry` harus boolean (dapat {step[k]!r})")
     if action == "goto":
         if "area" in step and step["area"] not in AREAS:
             out.append(f"`area` {step['area']!r} tak dikenal (sah: {', '.join(AREAS)})")
@@ -1111,6 +1145,67 @@ def _snap(page, ctx, label):
         pass
 
 
+def _is_timeout_error(exc):
+    """True bila exception kelas timeout (Playwright: 'TimeoutError' / pesan 'Timeout ...').
+
+    Hanya kelas ini yang diulang pada aksi interaksi; selector tak ketemu, JS exception, atau
+    kegagalan validasi harus langsung jadi temuan, bukan dicoba dua kali.
+    """
+    return "timeout" in (type(exc).__name__ + " " + str(exc)).lower()
+
+
+def _run_interaction(page, action, sel, value="", repeatable=True, by="label"):
+    """Jalankan satu aksi interaksi dengan retry terbatas; return jumlah percobaan terpakai.
+
+    Satu timeout transien di form BO pernah menggugurkan belasan langkah pada satu sel
+    sementara stack identik lulus di sel lain. Assertion TIDAK lewat sini — `expect_*` /
+    `wait_for_text` sudah menunggu sendiri. `repeatable=False` (langkah `no_retry: true` di
+    spec) mematikan retry untuk aksi yang tak bisa diulang tanpa efek samping.
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            # Percobaan kedua memakai batas waktunya sendiri, bukan default 60 s.
+            kw = {} if attempts == 1 else {"timeout": INTERACTION_RETRY_TIMEOUT_MS}
+            if action == "fill":
+                page.fill(sel, value, **kw)
+            elif action == "select":
+                # `by` (label|value|index) = sumbu pemilihan opsi, lihat SELECT_BY.
+                if by == "value":
+                    page.select_option(sel, value=value, **kw)
+                elif by == "index":
+                    page.select_option(sel, index=int(value), **kw)
+                else:
+                    page.select_option(sel, label=value, **kw)
+            elif action == "click_force":
+                page.click(sel, force=True, **kw)
+            elif action == "hover":
+                page.hover(sel, **kw)
+            elif action == "press":
+                if sel:
+                    page.locator(sel).press(value, **kw)
+                else:
+                    page.keyboard.press(value)
+            else:
+                page.click(sel, **kw)
+            return attempts
+        except Exception as exc:  # noqa: BLE001 — keputusan retry bergantung kelas exception
+            if ((not repeatable) or attempts >= INTERACTION_MAX_ATTEMPTS
+                    or not _is_timeout_error(exc)):
+                raise
+            time.sleep(INTERACTION_RETRY_DELAY_MS / 1000.0)
+
+
+def _note(message, attempts):
+    """Tandai langkah yang butuh lebih dari satu percobaan: '(coba=2)' di laporan.
+
+    Keberhasilan karena percobaan kedua harus tetap terbaca sebagai keberhasilan Percobaan 2,
+    bukan sebagai langkah yang bersih.
+    """
+    return message if attempts <= 1 else f"{message} (coba={attempts})"
+
+
 def run_steps(page, steps, ctx):
     """Eksekusi langkah skenario terhadap `page` (Playwright-like). Return list hasil.
 
@@ -1341,6 +1436,29 @@ def run_steps(page, steps, ctx):
                     time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
                 results.append(_res(action, not present, conclusive,
                                     f"text present={present} (harus absen): {txt[:50]}", area))
+            elif action in ("expect_html", "expect_no_html"):
+                # Markup MENTAH, bukan DOM: tag <link> / <script> tak punya box layout, jadi
+                # keluarganya expect_visible tidak bisa dipakai walau asetnya ada.
+                try:
+                    # Pompa event loop + tunggu dokumen, sama seperti expect_no_fatal: body
+                    # navigasi yang dipicu klik baru tertangkap listener saat ada panggilan API.
+                    page.wait_for_load_state("load", timeout=SETTLE_TIMEOUT_MS)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion tetap dievaluasi
+                    pass
+                txt = substitute(step.get("text", ""), ctx)
+                body = (ctx.get("doc") or {}).get(getattr(page, "url", None))
+                if body is None:
+                    body = _refetch_document(page, ctx)
+                if body is None:
+                    results.append(_res(action, False, False,
+                                        "body respons mentah tak tertangkap — markup tak dinilai",
+                                        area))
+                else:
+                    present = txt in body
+                    want = (action == "expect_html")
+                    results.append(_res(action, present == want, conclusive,
+                                        f"markup present={present} (diharapkan={want}): {txt[:50]}",
+                                        area))
             elif action == "expect_no_console_error":
                 errs = ctx.get("console_sink", [])[ctx.get("console_base", 0):]
                 # `ignore` = pola regex (case-insensitive) atas PESAN yang ditoleransi: derau
@@ -1366,6 +1484,20 @@ def run_steps(page, steps, ctx):
                                         + (f" ({skipped} diabaikan oleh ignore)" if skipped else "")
                                         + (f": {sample}" if kept else ""),
                                         "browser-console"))
+            elif action == "console_error_mark":
+                # Titik nol untuk expect_no_console_error berikutnya — sama persis arti
+                # `reset_console_baseline`, hanya memakai nama lama yang sudah dipakai spec
+                # authored. BUKAN assertion: menggerakkan state tanpa menegakkan benar/salah.
+                sink = ctx.get("console_sink")
+                if sink is None:
+                    results.append(_res(action, False, False,
+                                        "mesin tanpa penangkap console — baseline tak dipindah",
+                                        "browser-console"))
+                else:
+                    ctx["console_base"] = len(sink)
+                    results.append(_res(action, True, True,
+                                        f"baseline error console dimuat ulang di {len(sink)} pesan",
+                                        "browser-console"))
             elif action == "reset_console_baseline":
                 # Pindahkan baseline error console ke SINI: derau yang sudah lewat (mis. aset
                 # 404 dari halaman install) berhenti dihitung, TANPA membutkan halaman dari
@@ -1383,16 +1515,20 @@ def run_steps(page, steps, ctx):
                                         f"baseline error console dimuat ulang di {len(sink)} pesan",
                                         "browser-console"))
             elif action == "click":
-                page.click(step.get("selector", ""))
-                results.append(_res(action, True, conclusive, "clicked", step.get("selector", "")))
+                sel = step.get("selector", "")
+                attempts = _run_interaction(page, "click", sel,
+                                            repeatable=not step.get("no_retry", False))
+                results.append(_res(action, True, conclusive, _note("clicked", attempts), sel))
             elif action == "click_optional":
                 # Utk elemen yang hanya muncul di sebagian versi (mis. interstitial
                 # "Invalid security token" BO legacy 1.7/8, absen di Symfony 9):
                 # klik bila ada, lewati TANPA gagal bila tidak.
                 sel = step.get("selector", "")
                 if page.locator(sel).count() > 0:
-                    page.click(sel)
-                    results.append(_res(action, True, conclusive, "clicked (elemen ada)", sel))
+                    attempts = _run_interaction(page, "click", sel,
+                                                repeatable=not step.get("no_retry", False))
+                    results.append(_res(action, True, conclusive,
+                                        _note("clicked (elemen ada)", attempts), sel))
                 else:
                     results.append(_res(action, True, conclusive, "dilewati — elemen tak ada", sel))
             elif action == "dispatch_click":
@@ -1408,9 +1544,34 @@ def run_steps(page, steps, ctx):
                 page.locator(sel).evaluate(DISPATCH_CLICK_JS)
                 results.append(_res(action, True, conclusive,
                                     "clicked (dispatch, tanpa hit-testing)", sel))
+            elif action == "click_force":
+                # Klik tanpa hit-testing koordinat (Playwright `force=True`): elemen yang
+                # aksinya sah tapi dekorasi CSS-nya menelan pointer. Aktivasi tetap jalan.
+                sel = step.get("selector", "")
+                attempts = _run_interaction(page, "click_force", sel,
+                                            repeatable=not step.get("no_retry", False))
+                results.append(_res(action, True, conclusive,
+                                    _note("clicked (force)", attempts), sel))
+            elif action == "hover":
+                sel = step.get("selector", "")
+                attempts = _run_interaction(page, "hover", sel,
+                                            repeatable=not step.get("no_retry", False))
+                results.append(_res(action, True, conclusive, _note("hovered", attempts), sel))
+            elif action == "press":
+                # Tombol keyboard, mis. "Escape" untuk menutup modal. `selector` opsional:
+                # tanpa selector tombol dikirim ke page.keyboard (fokus halaman).
+                sel = step.get("selector", "")
+                key = substitute(step.get("value", ""), ctx)
+                attempts = _run_interaction(page, "press", sel, key,
+                                            repeatable=not step.get("no_retry", False))
+                results.append(_res(action, True, conclusive,
+                                    _note(f"pressed {key}", attempts), sel or "keyboard"))
             elif action == "fill":
-                page.fill(step.get("selector", ""), substitute(step.get("value", ""), ctx))
-                results.append(_res(action, True, conclusive, "filled", step.get("selector", "")))
+                sel = step.get("selector", "")
+                val = substitute(step.get("value", ""), ctx)
+                attempts = _run_interaction(page, "fill", sel, val,
+                                            repeatable=not step.get("no_retry", False))
+                results.append(_res(action, True, conclusive, _note("filled", attempts), sel))
             elif action == "select":
                 # Dipilih lewat LABEL (teks yang dilihat manusia), bukan value: spec ditulis
                 # operator yang membaca dropdown, dan value-nya id numerik yang berbeda antar
@@ -1423,13 +1584,10 @@ def run_steps(page, steps, ctx):
                 sel = step.get("selector", "")
                 val = substitute(step.get("value", ""), ctx)
                 by = step.get("by", "label")
-                if by == "value":
-                    page.select_option(sel, value=val)
-                elif by == "index":
-                    page.select_option(sel, index=int(val))
-                else:
-                    page.select_option(sel, label=val)
-                results.append(_res(action, True, conclusive, f"selected {by}={val}", sel))
+                attempts = _run_interaction(page, "select", sel, val, by=by,
+                                            repeatable=not step.get("no_retry", False))
+                results.append(_res(action, True, conclusive,
+                                    _note(f"selected {by}={val}", attempts), sel))
             elif action == "wait_for_text":
                 txt = substitute(step.get("text", ""), ctx)
                 limit_ms = int(step.get("timeout_ms", WAIT_TEXT_TIMEOUT_MS))

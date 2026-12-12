@@ -29,12 +29,17 @@ Bentuk skenario (`<module>/tests/scenarios/*.json`):
 
 Kunci lain (top-level selain name/description/given/when/then/note; entri `then` selain
 query/expect/note), tipe yang salah, atau tabel `ps_` yang diketik = skenario dilewati dgn
-catatan — terbaca sebelum boot lewat `ps-spec-lint.py`.
+catatan — terbaca sebelum boot lewat `ps-spec-lint.py`. `notes` diterima sebagai ejaan jamak
+dari `note` dan dinormalisasi ke `note` sebelum digerbang, jadi ejaan tunggal tetap kanonik di
+seluruh hilir.
 
 `{prefix}` disubstitusi dari `database_prefix` instalasi — skenario tak boleh mengetik `ps_`,
 karena toko nyata sering memakai prefix lain dan skenario yang mengetiknya akan hijau palsu
 (query menunjuk tabel yang tak ada -> error -> tertangkap, tapi hanya kalau kita menggerbang;
-lebih baik tak punya permukaannya).
+lebih baik tak punya permukaannya). `{version}` (di `given`, `query`, dan `expect` string)
+disubstitusi dari `<version>` config.xml modul — skenario tak boleh mengetik versi rilis,
+sebab assertion pasca-upgrade menilai stamp versi yang ditulis modul sendiri dan literal mati
+patah tiap bump versi. Versi tak terbaca padahal token dipakai = skenario tak konklusif.
 
 ISOLASI: DB di-snapshot SEKALI sesudah install, lalu DIPULIHKAN — bersama cache runtime di
 `var/cache` — sebelum tiap skenario. Tanpa itu skenario jadi urut-bergantung — yang satu
@@ -158,6 +163,14 @@ def discover_scenarios(module_dir):
 
 
 SCENARIO_KEYS = ("name", "description", "given", "when", "then", "note")
+# Alias ejaan jamak untuk kunci catatan TOP-LEVEL saja (file skenario authored menulis `notes`).
+# Ejaan tunggal tetap KANONIK: `SCENARIO_KEYS` di atas tak ditambah, alias dipindahkan ke `note`
+# oleh `_normalize_note_key` di puncak `validate_scenario` — satu titik sehingga tiap pemanggil
+# (discover_scenarios, ps-spec-lint) hanya pernah melihat `note`, dan kunci lain yang mirip
+# (`notez`, `n0te`) tetap menghasilkan SATU pesan "kunci tak dikenal".
+NOTE_KEY_ALIAS = "notes"
+# Entri `then` tak ikut punya alias: catatan per-assertion belum pernah ditulis di sana, jadi
+# daftarnya tetap sempit — `notes` di dalam entri `then` = salah tempat, bukan alias.
 THEN_KEYS = ("query", "expect", "note")
 # Nama tabel ber-prefix `ps_` yang diketik langsung (bukan `{prefix}`): hanya posisi tabel, supaya
 # nilai seperti `name = 'ps_checkout'` (nama module) tak ikut tertangkap.
@@ -193,6 +206,21 @@ def given_problem(given):
     return None
 
 
+def _normalize_note_key(data):
+    """Pindahkan `notes` ke ejaan kanonik `note` pada dict skenario (in place).
+
+    Return None bila tak ada yang perlu dinormalisasi atau pemindahan berhasil, atau alasan satu
+    baris bila kedua ejaan ada sekaligus — dua catatan yang mungkin bertentangan lebih jujur
+    ditolak daripada salah satunya dipilih diam-diam.
+    """
+    if NOTE_KEY_ALIAS not in data:
+        return None
+    if "note" in data:
+        return f"punya `note` dan `{NOTE_KEY_ALIAS}` sekaligus — pilih satu (`note`)"
+    data["note"] = data.pop(NOTE_KEY_ALIAS)
+    return None
+
+
 def validate_scenario(data):
     """Return None bila bentuknya sah, atau alasan satu baris kenapa tidak.
 
@@ -203,6 +231,9 @@ def validate_scenario(data):
         return "bukan objek JSON"
     if not isinstance(data.get("name"), str) or not data["name"]:
         return "tanpa `name`"
+    problem = _normalize_note_key(data)
+    if problem:
+        return problem
     extra = sorted(k for k in data if k not in SCENARIO_KEYS)
     if extra:
         return f"kunci tak dikenal ({', '.join(extra)}; sah: {', '.join(SCENARIO_KEYS)})"
@@ -234,9 +265,28 @@ def validate_scenario(data):
     return None
 
 
-def substitute_prefix(sql, prefix):
-    """Ganti `{prefix}` dengan prefix tabel instalasi."""
-    return (sql or "").replace("{prefix}", prefix)
+def substitute_tokens(sql, prefix, version=""):
+    """Ganti `{prefix}` dengan prefix tabel instalasi dan `{version}` dengan versi
+    modul yang dideklarasikan config.xml.
+
+    Token kedua ada supaya skenario tak mengetik versi rilis: assertion `then`
+    pasca-upgrade menilai versi yang STAMP-nya ditulis modul sendiri — literal
+    yang diketik mati assertionnya patah di bump versi berikutnya (hijau palsu
+    sesaat, merah palsu selamanya; ditemukan 2026-11-24 saat 2.0.6->2.0.8).
+    """
+    out = (sql or "").replace("{prefix}", prefix)
+    return out.replace("{version}", version) if version else out
+
+
+def read_declared_version(module_dir):
+    """Versi modul dari config.xml ('' bila tak terbaca)."""
+    try:
+        xml = (Path(module_dir) / "config.xml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.search(r"<version><!\[CDATA\[(.*?)\]\]></version>", xml, re.S) \
+        or re.search(r"<version>\s*(.*?)\s*</version>", xml, re.S)
+    return m.group(1).strip() if m else ""
 
 
 def compare_expect(actual, expected):
@@ -350,10 +400,17 @@ def module_action(session, mod_name, action, timeout):
     return cp.returncode == 0, _step_detail(cp)
 
 
-def run_scenario(session, scenario, mod_name, prefix, timeout):
+def run_scenario(session, scenario, mod_name, prefix, timeout, version=""):
     """Terapkan given -> jalankan when -> nilai then. Return dict hasil satu skenario."""
     out = {"name": scenario["name"], "source": scenario.get("source", ""),
            "ok": True, "conclusive": True, "steps": [], "note": ""}
+
+    if not version and "{version}" in json.dumps(scenario):
+        # Token tak terlubangi = assertion menilai '{version}' sebagai teks. Lebih
+        # baik tak menilai daripada memberi vonis yang tak berarti.
+        out.update(ok=False, conclusive=False,
+                   note="versi modul tak terbaca dari config.xml — token {version} tak bisa dinilai")
+        return out
 
     ok, err = restore_db(session)
     if not ok:
@@ -366,7 +423,7 @@ def run_scenario(session, scenario, mod_name, prefix, timeout):
             good, detail = cp.returncode == 0, _step_detail(cp)
             label = f"sh: {g['sh'][:60]}"
         else:
-            good, detail = run_sql(session, substitute_prefix(g, prefix))
+            good, detail = run_sql(session, substitute_tokens(g, prefix, version))
             label = f"sql: {g[:60]}"
         out["steps"].append({"phase": "given", "step": label, "ok": good, "detail": detail})
         if not good:
@@ -389,15 +446,18 @@ def run_scenario(session, scenario, mod_name, prefix, timeout):
         return out
 
     for a in scenario.get("then", []):
-        good, actual = query_scalar(session, substitute_prefix(a["query"], prefix))
+        good, actual = query_scalar(session, substitute_tokens(a["query"], prefix, version))
         if not good:
             out["steps"].append({"phase": "then", "step": a["query"][:60], "ok": False,
                                  "detail": f"query error: {actual}"})
             out.update(ok=False, conclusive=False, note="query `then` error — assertion tak dinilai")
             return out
-        match = compare_expect(actual, a["expect"])
+        # `expect` boleh angka (validate_scenario) — token hanya ada di string.
+        expected = (substitute_tokens(a["expect"], prefix, version)
+                    if isinstance(a["expect"], str) else a["expect"])
+        match = compare_expect(actual, expected)
         out["steps"].append({"phase": "then", "step": a["query"][:60], "ok": match,
-                             "detail": f"dapat={actual!r} harap={a['expect']!r}"})
+                             "detail": f"dapat={actual!r} harap={expected!r}"})
         if not match:
             out["ok"] = False
 
@@ -489,6 +549,8 @@ def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestra
             res["errors"].append("prefix tabel tak terbaca dari parameters.php")
             return res
         res["db_prefix"] = prefix
+        declared = read_declared_version(module_dir)
+        res["module_version"] = declared
 
         with fl.phase("snapshot-db", op_timeout):
             snap_ok, snap_err = snapshot_db(session)
@@ -501,7 +563,7 @@ def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestra
 
         for scenario in scenarios:
             with fl.phase("scenario", op_timeout, str(scenario.get("name", ""))):
-                out = run_scenario(session, scenario, mod_name, prefix, op_timeout)
+                out = run_scenario(session, scenario, mod_name, prefix, op_timeout, declared)
             res["scenarios"].append(out)
             if not out["conclusive"]:
                 res["inconclusive"].append({"scenario": out["name"], "note": out["note"]})

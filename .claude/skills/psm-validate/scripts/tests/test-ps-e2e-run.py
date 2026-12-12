@@ -119,6 +119,12 @@ class _Loc:
             self._log.append(("locator_evaluate", self._sel, script, arg))
         return None
 
+    def press(self, key, **kw):
+        # Permukaan `press` ber-selector: tombol keyboard dikirim ke elemen tertentu.
+        if self._log is not None:
+            self._log.append(("locator_press", self._sel, key))
+        return None
+
 
 class _TextLoc:
     """Locator teks dengan VISIBILITAS sebagai sumbu nyata, bukan turunan markup.
@@ -137,6 +143,15 @@ class _TextLoc:
 
     def filter(self, visible=False):
         return _TextLoc(self._vis, 0 if visible else self._hid)
+
+
+class _Keyboard:
+    """Permukaan `page.keyboard` untuk aksi `press` tanpa selector."""
+    def __init__(self, log):
+        self._log = log
+
+    def press(self, key):
+        self._log.append(("keyboard_press", key))
 
 
 class _FakeReq:
@@ -212,23 +227,34 @@ class FakePage:
             raise RuntimeError("locator gagal")
         return _Loc(self._visible, self._loc_count, self.log, sel, self._input_value)
 
-    def click(self, sel):
-        self.log.append(("click", sel))
+    def click(self, sel, force=False, **kw):
+        # `force` dicatat di log: `click_force` harus TERBUKTI mengirim force=True, bukan
+        # sekadar klik biasa yang kebetulan lulus.
+        self.log.append(("click", sel, True) if force else ("click", sel))
         if "click" in self._raise_on:
             raise RuntimeError("click gagal")
         if self._url_after_click is not None:
             self.url = self._url_after_click
 
-    def fill(self, sel, val):
+    def fill(self, sel, val, **kw):
         self.log.append(("fill", sel, val))
         if "fill" in self._raise_on:
             raise RuntimeError("fill gagal")
 
-    def select_option(self, sel, label=None, value=None, index=None):
+    def select_option(self, sel, label=None, value=None, index=None, **kw):
         self.log.append(("select_option", sel, label, value) if index is None
                         else ("select_option", sel, label, value, index))
         if "select" in self._raise_on:
             raise RuntimeError("select gagal")
+
+    def hover(self, sel, **kw):
+        self.log.append(("hover", sel))
+        if "hover" in self._raise_on:
+            raise RuntimeError("hover gagal")
+
+    @property
+    def keyboard(self):
+        return _Keyboard(self.log)
 
     def on(self, event, handler):
         self.log.append(("on", event))
@@ -2188,6 +2214,144 @@ def test_step_problems():
     found, notes = _disc(_bankwire_specs())
     ok &= check("spec bankwire lolos tanpa catatan",
                 notes == [] and len(found) == len(_bankwire_specs()))
+    return ok
+
+
+class _TimeoutClickPage(FakePage):
+    """Klik gagal `fail_first` kali pertama dengan timeout Playwright.
+
+    Memisahkan aksi interaksi yang DIULANG (retry) dari yang sekali coba, dan membuat
+    `no_retry: true` bisa dibuktikan: klik submit hanya boleh dicoba sekali, karena
+    timeout bisa datang SESUDAH POST mendarat.
+    """
+    def __init__(self, fail_first=1, exc=None, **kw):
+        super().__init__(**kw)
+        self._fail_first = fail_first
+        self._exc = exc or TimeoutError("Timeout 60000ms exceeded")
+        self.clicks = 0
+
+    def click(self, sel, force=False, **kw):
+        self.clicks += 1
+        self.log.append(("click", sel, True) if force else ("click", sel))
+        if self.clicks <= self._fail_first:
+            raise self._exc
+        if self._url_after_click is not None:
+            self.url = self._url_after_click
+
+
+def test_ported_actions():
+    """Aksi & kunci yang dipulihkan ke harness (click_force, hover, press, expect_attached,
+    expect_html/expect_no_html, console_error_mark, `no_retry`) — langkah yang tak dikenal
+    DILEWATI diam-diam, jadi tiap satu diuji, bukan cuma diterima tabel."""
+    ok = True
+    print("\n[Aksi hasil port: retry interaksi, attached, markup, baseline console]")
+
+    # (1) retry interaksi + jejaknya di laporan
+    pg = _TimeoutClickPage(fail_first=1)
+    r = mod.run_steps(pg, [{"action": "click", "selector": "#save"}], _ctx())
+    got = _by_action(r, "click")[0]
+    ok &= check("click timeout -> dicoba lagi dan lulus, '(coba=2)' tercatat",
+                got["ok"] and got["conclusive"] and "coba=2" in got["message"] and pg.clicks == 2)
+    pg = _TimeoutClickPage(fail_first=9)
+    r = mod.run_steps(pg, [{"action": "click", "selector": "#save"}], _ctx())
+    got = _by_action(r, "click")[0]
+    ok &= check("click timeout terus -> merah, jumlah percobaan terlihat",
+                not got["ok"] and pg.clicks == mod.INTERACTION_MAX_ATTEMPTS)
+    pg = _TimeoutClickPage(fail_first=9)
+    r = mod.run_steps(pg, [{"action": "click", "selector": "#save", "no_retry": True}], _ctx())
+    got = _by_action(r, "click")[0]
+    ok &= check("no_retry: true -> SATU percobaan, form tak terkirim dua kali",
+                not got["ok"] and pg.clicks == 1)
+    pg = _TimeoutClickPage(fail_first=9, exc=LookupError("no node"))
+    r = mod.run_steps(pg, [{"action": "click", "selector": "#x"}], _ctx())
+    ok &= check("bukan timeout (selector salah) -> tak diulang",
+                not _by_action(r, "click")[0]["ok"] and pg.clicks == 1)
+    ok &= check("step_problems: no_retry bool sah, string ditolak",
+                mod.step_problems({"action": "click", "selector": "#a", "no_retry": True}) == []
+                and any("no_retry" in x for x in mod.step_problems(
+                    {"action": "click", "selector": "#a", "no_retry": "yes"})))
+    ok &= check("press wajib value (nama tombol)",
+                any("`value` wajib" in x for x in mod.step_problems({"action": "press"})))
+
+    # (2) click_force / hover / press benar-benar mencapai permukaan Playwright-nya
+    pg = FakePage()
+    mod.run_steps(pg, [{"action": "click_force", "selector": "#switch"}], _ctx())
+    ok &= check("click_force -> page.click(force=True)",
+                ("click", "#switch", True) in pg.log)
+    pg = FakePage()
+    r = mod.run_steps(pg, [{"action": "hover", "selector": "article.p"}], _ctx())
+    ok &= check("hover -> page.hover(selector)",
+                _by_action(r, "hover")[0]["ok"] and ("hover", "article.p") in pg.log)
+    pg = FakePage()
+    r = mod.run_steps(pg, [{"action": "press", "value": "Escape"}], _ctx())
+    ok &= check("press tanpa selector -> page.keyboard.press",
+                _by_action(r, "press")[0]["ok"] and ("keyboard_press", "Escape") in pg.log)
+    pg = FakePage()
+    mod.run_steps(pg, [{"action": "press", "selector": "#modal", "value": "Escape"}], _ctx())
+    ok &= check("press ber-selector -> locator.press",
+                ("locator_press", "#modal", "Escape") in pg.log)
+
+    # (3) expect_attached: menegakkan TERPASANG, bukan terlihat (bentuk penuhnya diuji di
+    #     test_aksi_attached_value_no_text; di sini cukup kasus jBox dari project asal port ini)
+    pg = FakePage(visible=False, loc_count=1)
+    r = mod.run_steps(pg, [{"action": "expect_attached", "selector": "div.jBox", "timeout_ms": 50}],
+                      _ctx())
+    got = _by_action(r, "expect_attached")[0]
+    ok &= check("expect_attached lulus tanpa elemen terlihat (ada di DOM)", got["ok"])
+    pg = FakePage(visible=False, loc_count=0)
+    r = mod.run_steps(pg, [{"action": "expect_attached", "selector": "div.jBox",
+                            "timeout_ms": 50}], _ctx())
+    got = _by_action(r, "expect_attached")[0]
+    ok &= check("expect_attached gagal -> MERAH konklusif (bukan dilewati)",
+                not got["ok"] and got["conclusive"])
+
+    # (4) expect_html / expect_no_html menilai body MENTAH
+    pg = FakePage(raw_body='<html><link href="jBox.min.css"><body>ok</body></html>')
+    r = mod.run_steps(pg, [{"action": "goto", "area": "bo", "path": "/index.php"},
+                           {"action": "expect_html", "text": "jBox.min.css"},
+                           {"action": "expect_no_html", "text": "jBox.min.js"}], _wired(pg))
+    ok &= check("expect_html/expect_no_html atas markup mentah",
+                _by_action(r, "expect_html")[0]["ok"]
+                and _by_action(r, "expect_no_html")[0]["ok"])
+    pg = FakePage(raw_body='<html><script src="jBox.min.js"></script><body>ok</body></html>')
+    r = mod.run_steps(pg, [{"action": "goto", "area": "bo", "path": "/index.php"},
+                           {"action": "expect_html", "text": "jBox.min.css"}], _wired(pg))
+    got = _by_action(r, "expect_html")[0]
+    ok &= check("expect_html markup absent -> merah konklusif",
+                not got["ok"] and got["conclusive"])
+    pg = FakePage(raw_body=None)
+    r = mod.run_steps(pg, [{"action": "goto", "area": "bo", "path": "/index.php"},
+                           {"action": "expect_no_html", "text": "x"}], _wired(pg))
+    got = _by_action(r, "expect_no_html")[0]
+    ok &= check("tanpa body mentah -> TAK menilai (bukan lulus diam-diam)",
+                not got["ok"] and not got["conclusive"])
+
+    # (5) console_error_mark = titik nol expect_no_console_error
+    sink = [{"type": "error", "text": "derau pra-kondisi"}]
+    ctx = {**_ctx(True), "console_sink": sink}
+    r = mod.run_steps(FakePage(), [{"action": "console_error_mark"},
+                                   {"action": "expect_no_console_error"}], ctx)
+    ok &= check("console_error_mark -> error sebelumnya tak dihitung",
+                _by_action(r, "console_error_mark")[0]["ok"]
+                and _by_action(r, "expect_no_console_error")[0]["ok"])
+    ctx = {**_ctx(True), "console_sink": [{"type": "error", "text": "derau"}]}
+    r = mod.run_steps(FakePage(), [{"action": "expect_no_console_error"}], ctx)
+    ok &= check("tanpa mark, error tetap dihitung (mark bukan hiasan)",
+                not _by_action(r, "expect_no_console_error")[0]["ok"])
+    r = mod.run_steps(FakePage(), [{"action": "console_error_mark"}], _ctx())
+    got = _by_action(r, "console_error_mark")[0]
+    ok &= check("console_error_mark tanpa penangkap console -> TAK menilai",
+                not got["ok"] and not got["conclusive"])
+
+    # (6) tabel aksi & kunci tetap sinkron, assertion baru ikut terhitung
+    ok &= check("expect_attached/expect_html/expect_no_html ikut ASSERT_ACTIONS",
+                all(a in mod.ASSERT_ACTIONS for a in ("expect_attached", "expect_html",
+                                                      "expect_no_html")))
+    ok &= check("aksi non-assertion tak masuk ASSERT_ACTIONS",
+                not any(a in mod.ASSERT_ACTIONS for a in ("click_force", "hover", "press",
+                                                          "console_error_mark")))
+    ok &= check("expect_html/expect_no_html konklusif tanpa login BO",
+                all(a in mod.SESSION_INDEPENDENT_ACTIONS for a in ("expect_html", "expect_no_html")))
     return ok
 
 
@@ -4901,6 +5065,7 @@ def main():
     ok &= test_cap7_worker_main_inprocess()
     ok &= test_cap7_worker_spawn()
     ok &= test_step_problems()
+    ok &= test_ported_actions()
     ok &= test_cap4_discover()
     ok &= test_cap4_select()
     ok &= test_cap4_main()
