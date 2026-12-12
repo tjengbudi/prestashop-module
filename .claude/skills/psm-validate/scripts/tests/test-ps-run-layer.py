@@ -987,7 +987,8 @@ CONTRACT_FIELDS = (
     "job_id", "tier", "state", "conclusive", "reason", "errors", "install", "launch_error",
     "bo_authed", "findings", "inconclusive", "authored_assertions", "scenario_notes",
     "browser_notes", "parallel_only", "console_errors", "screenshots", "scenario_spans",
-    "phase_durations", "boot_phases", "keeper_boot", "wall_clock")
+    "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "extra_modules",
+    "skipped_scenarios")
 RECORD_FIELDS = set(CONTRACT_FIELDS) | {"boot_wall_clock", "boot_log"}
 PL = mod.plan_layers()
 

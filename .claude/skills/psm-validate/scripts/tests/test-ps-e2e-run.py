@@ -2802,7 +2802,7 @@ def test_cap5_warm_requested():
     ok &= check("default: nilai DIMINTA (orchestrator auto, ps_domain apa adanya)",
                 d == {"orchestrator": mod.fl.DEFAULT_ORCHESTRATOR,
                       "ps_domain": mod.fl.DEFAULT_PS_DOMAIN, "db_image": mod.fl.DEFAULT_DB_IMAGE,
-                      "admin_path": mod.DEFAULT_ADMIN_PATH})
+                      "admin_path": mod.DEFAULT_ADMIN_PATH, "extra_modules": ""})
     with tempfile.TemporaryDirectory() as td:
         cfg = Path(td) / "c.json"
         cfg.write_text(json.dumps({"psm_flashlight_orchestrator": "manual",
@@ -2812,7 +2812,18 @@ def test_cap5_warm_requested():
         d = mod.warm_requested(["/m", "--versions", "9.1", "--config", str(cfg)])
         ok &= check("--config mengisi yang tak eksplisit (apply_config_file seperti main)",
                     d == {"orchestrator": "manual", "ps_domain": "shop.local:9000",
-                          "db_image": "mysql:8", "admin_path": "admin-dev"})
+                          "db_image": "mysql:8", "admin_path": "admin-dev", "extra_modules": ""})
+        comp = Path(td) / "bankwire"
+        comp.mkdir()
+        (comp / "config.xml").write_text("<module/>")
+        cfg2 = Path(td) / "c2.json"
+        cfg2.write_text(json.dumps({"psm_e2e_extra_modules": str(comp)}))
+        d = mod.warm_requested(["/m", "--versions", "9.1", "--config", str(cfg2)])
+        ok &= check("extra_modules: path absolut pendamping dari config (dunia keeper)",
+                    d["extra_modules"] == str(comp.resolve()))
+        d = mod.warm_requested(["/m", "--versions", "9.1", "--config", str(cfg2),
+                                "--no-extra-modules"])
+        ok &= check("--no-extra-modules: dunia tanpa pendamping", d["extra_modules"] == "")
         d = mod.warm_requested(["/m", "--versions", "9.1", "--config", str(cfg),
                                 "--db-image", "mariadb:11", "--admin-path", "adm"])
         ok &= check("flag eksplisit menang atas --config",
@@ -3015,7 +3026,8 @@ def test_cap5_keeper():
                     and sj.get("version") == "9.1" and sj.get("image_tag") == _TAG)
         ok &= check("session.json: requested (sebelum auto/port mengambang) & resolved",
                     sj.get("requested") == {"orchestrator": "auto", "ps_domain": "localhost:8000",
-                                            "db_image": "mariadb:lts", "admin_path": "admin-dev"}
+                                            "db_image": "mariadb:lts", "admin_path": "admin-dev",
+                                            "extra_modules": ""}
                     and sj.get("resolved", {}).get("orchestrator") == "compose"
                     and sj["resolved"].get("ps_domain") == f"localhost:{sj['resolved'].get('port')}"
                     and isinstance(sj["resolved"].get("port"), int))

@@ -772,10 +772,12 @@ RECORD_KEYS = (
     "job_id", "tier", "state", "conclusive", "reason", "errors", "install", "launch_error",
     "bo_authed", "findings", "inconclusive", "authored_assertions", "scenario_notes",
     "browser_notes", "parallel_only", "console_errors", "screenshots", "scenario_spans",
-    "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "boot_wall_clock", "boot_log")
+    "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "extra_modules",
+    "skipped_scenarios", "boot_wall_clock", "boot_log")
 # Field level-versi anak, disalin ke SETIAP rekaman versi itu (browser-unavailable termasuk).
 VERSION_KEYS = ("run_id", "boot", "boot_id", "boot_phases", "boot_wall_clock", "boot_log",
-                "image_tag", "browser_mode", "errors", "install", "scenario_notes")
+                "image_tag", "browser_mode", "errors", "install", "scenario_notes",
+                "extra_modules", "skipped_scenarios")
 # Field per sel dari `cells.<engine>` anak.
 CELL_KEYS = ("started_at", "finished_at", "scenario_set", "scenarios_run", "findings",
              "inconclusive", "authored_assertions", "bo_authed", "launch_error", "browser_notes",
@@ -1163,8 +1165,16 @@ def _e2e_input(args, extra, fl, log):
                                    "resolve dulu di pemanggil" for n, v in bad))
     check_e2e_paths(args.module, args.reports_dir, shot_base)
     tags = resolve_tags(extra, cfg["tag_map"], [v for v, _e in cells], fl)
+    # Pendamping yang AKAN dipakai anak (passthrough --extra-module-path / --no-extra-modules
+    # menang atas psm_e2e_extra_modules) — sidiknya ikut fingerprint bukti; satu jawaban milik
+    # ps-e2e-run, jadi aturan path & penurunan root repo tak digandakan di sini.
     try:
-        fingerprint = pl.source_fingerprint(args.module, args.reports_dir)
+        extras = e2e_module().requested_extra_modules(
+            [args.module, *extra, *(["--config", args.config] if args.config else [])])
+    except SystemExit:
+        raise InputError("module pendamping ditolak ps-e2e-run (lihat pesan di atas)") from None
+    try:
+        fingerprint = pl.e2e_fingerprint(args.module, args.reports_dir, extras)
     except pl.PlanInputError as e:
         raise InputError(str(e)) from None
     requested = None
@@ -1416,7 +1426,7 @@ def _with_run_id(cmd, run_id):
 
 WARM_SESSION_TYPES = {"owner": str, "module": str, "version": str, "image_tag": str,
                       "boot_id": str}
-WARM_REQUESTED_KEYS = ("orchestrator", "ps_domain", "db_image", "admin_path")
+WARM_REQUESTED_KEYS = ("orchestrator", "ps_domain", "db_image", "admin_path", "extra_modules")
 
 
 class _WarmTransient(Exception):

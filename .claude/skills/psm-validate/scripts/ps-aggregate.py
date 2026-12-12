@@ -1101,7 +1101,8 @@ def main():
     try:
         if args.reports_dir:
             module_dir = Path(args.module).resolve()
-            fingerprint = pl.source_fingerprint(module_dir, args.reports_dir)
+            fingerprint = pl.e2e_fingerprint(module_dir, args.reports_dir,
+                                             pl.config_extra_modules(args.config))
             layers_fp = (pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
                          if args.release else None)
             current_notes = pl._e2e_scenario_notes(module_dir)

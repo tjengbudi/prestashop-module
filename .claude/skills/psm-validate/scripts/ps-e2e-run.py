@@ -133,6 +133,10 @@ lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewat
 catatan (terbaca sebelum boot). `code` langkah `php` = potongan PHP tanpa `<?php`,
 di-exec MENTAH di container PS — placeholder tak disubstitusi di sana, `require`
 config.inc.php (atau init.php) ditulis oleh spec sendiri bila butuh kerangka PrestaShop.
+Spec boleh membawa `requires_modules` / `absent_modules` (nama atau list nama module PENDAMPING):
+per versi, spec yang prasyaratnya tak terpenuhi oleh module yang BENAR-BENAR ter-install tak
+di-drive dan tercatat di `skipped_scenarios`. Pendamping = psm_e2e_extra_modules (--config) /
+--extra-module-path, di-mount read-only & di-install sebelum module yang diuji.
 Spec boleh membawa `given`: kondisi yang ditanam di container PS sebelum langkah browser,
 bentuk identik Lapis 5 (string = SQL dgn `{prefix}`, {"sh": "..."} = perintah shell). Entri
 gagal = skenario TIDAK KONKLUSIF, langkah browser-nya tak dijalankan (apply_given). `note`
@@ -637,7 +641,11 @@ def deleted_specs(module_dir):
 # Kunci tingkat atas spec E2E yang sah. Kunci lain = spec dilewati dgn catatan (discover_scenarios).
 # `note` = komentar bebas penulis, seperti di skenario Lapis 5; ejaan jamak `notes` dinormalisasi
 # ke `note` oleh pemilik aturan yang sama (`ps-scenario-run._normalize_note_key`).
-SPEC_KEYS = ("name", "description", "steps", "requires", "given", "note")
+# `requires_modules` / `absent_modules` = prasyarat module PENDAMPING (lihat
+# filter_scenarios_by_modules): satu container hanya bisa mewakili satu dunia.
+SPEC_KEYS = ("name", "description", "steps", "requires", "given", "note",
+             "requires_modules", "absent_modules")
+MODULE_PREREQ_KEYS = ("requires_modules", "absent_modules")
 SMOKE_NAME = "psm-universal-smoke"  # nama smoke built-in: dicadangkan, selalu jalan pertama
 
 
@@ -850,6 +858,12 @@ def discover_scenarios(module_dir):
             per_file.append((f.name, f"{f.name}: {given_bad} — dilewati"))
             dropped_names.add(_effective_name(f, data))
             continue
+        prereq_bad = [k for k in MODULE_PREREQ_KEYS if k in data and module_names(data[k]) is None]
+        if prereq_bad:
+            per_file.append((f.name, f"{f.name}: {', '.join(prereq_bad)} harus nama module "
+                             "(string) atau list nama module — dilewati"))
+            dropped_names.add(_effective_name(f, data))
+            continue
         # Spec tanpa satu pun aksi expect_* tak menegakkan apa pun — ia tetap DIJALANKAN
         # (sebuah `goto` yang kena HTTP 500 tetap temuan yang memblok), tapi tak dihitung
         # sebagai cakupan uji perilaku. Catatannya lahir di sini, pemilik tunggal aturan
@@ -861,7 +875,8 @@ def discover_scenarios(module_dir):
                                 f"apa pun, jadi tak dihitung sebagai cakupan uji perilaku (tetap "
                                 f"dijalankan); assertion yang sah: {', '.join(ASSERT_ACTIONS)}")
         cands.append({"name": _effective_name(f, data), "source": f.name, "steps": steps,
-                      "_data": data, "_given": data.get("given") or []})
+                      "_data": data, "_given": data.get("given") or [],
+                      "_mods": {k: module_names(data.get(k)) or [] for k in MODULE_PREREQ_KEYS}})
 
     # (1) nama efektif ganda / nama smoke yang dicadangkan.
     by_name = {}
@@ -968,8 +983,57 @@ def discover_scenarios(module_dir):
             continue
         c = live[n]
         found.append({"name": c["name"], "source": c["source"], "steps": c["steps"],
-                      "requires": c["requires"], "given": list(c["_given"])})
+                      "requires": c["requires"], "given": list(c["_given"]), **c["_mods"]})
     return found, notes
+
+
+def module_names(raw):
+    """Nilai `requires_modules`/`absent_modules` -> daftar nama bersih, atau None bila bentuknya
+    salah (bukan string / list string). Absen (None) = daftar kosong. Duplikat diringkas."""
+    if raw is None:
+        return []
+    items = [raw] if isinstance(raw, str) else raw
+    if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+        return None
+    out = []
+    for x in items:
+        x = x.strip()
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def filter_scenarios_by_modules(scenarios, installed):
+    """Pisah skenario yang prasyarat module PENDAMPING-nya terpenuhi. Return (jalan, dilewati).
+
+    Satu container hanya bisa mewakili SATU dunia: "bankwire tak terpasang -> halaman menampilkan
+    peringatan" dan "bankwire terpasang -> daftar ter-render" mustahil hijau berdua di toko yang
+    sama. Dinilai terhadap module yang BENAR-BENAR ter-install di container versi ini (`installed`,
+    sudah diverifikasi ke ps_module), bukan yang diminta — install bisa gagal:
+      requires_modules -> semua harus ada, kalau tidak dilewati;
+      absent_modules   -> satu pun ada = dilewati.
+    Skenario yang `requires`-nya (urutan) menunjuk skenario yang dilewati ikut dilewati: ia
+    dirancang berjalan sesudah prasyarat itu. Smoke universal tak punya kunci ini, jadi tak pernah
+    tersaring. Yang dilewati dicatat beralasan (`skipped_scenarios`), bukan dianggap lolos —
+    dan tidak masuk `scenario_notes` (itu catatan statis spec; plan membandingkannya)."""
+    have = set(installed or [])
+    run, skipped, gone = [], [], set()
+    for sc in scenarios:
+        missing = [m for m in sc.get("requires_modules") or [] if m not in have]
+        present = [m for m in sc.get("absent_modules") or [] if m in have]
+        after = [r for r in sc.get("requires") or [] if r in gone]
+        if missing:
+            why = f"butuh module pendamping yang tak ter-install: {', '.join(missing)}"
+        elif present:
+            why = f"menuntut module pendamping ABSEN, tapi terpasang: {', '.join(present)}"
+        elif after:
+            why = f"prasyarat skenario dilewati: {', '.join(after)}"
+        else:
+            run.append(sc)
+            continue
+        gone.add(sc.get("name"))
+        skipped.append({"scenario": sc.get("name"), "source": sc.get("source"), "reason": why})
+    return run, skipped
 
 
 def select_scenarios(authored, seed):
@@ -1781,6 +1845,61 @@ def wait_http(url, timeout, poll=2.0):
 # tetap ada: pemanggil di bawah mencarinya lewat global, jadi seam test `mod.install_module`
 # tetap berlaku. Return (info, err_or_None); info memuat ok/no_console/no_psroot/no_verdict.
 install_module = fl.install_module
+
+
+def _console_tail(cp, limit=500):
+    """Ekor keluaran exec install/verifikasi: sebab gagal terbaca TANPA boot ulang (±3 menit)."""
+    text = "\n".join(p for p in ((cp.stdout, cp.stderr) if cp else ()) if p).strip()
+    return text[-limit:] if text else None
+
+
+def install_extra_modules(session, extras, timeout):
+    """Install module PENDAMPING (`[{name, path}]`, urutan config) di container yang sudah hidup,
+    SEBELUM module yang diuji — seperti toko nyata, dan sama di boot dingin maupun keeper warm
+    (baseline keeper memuatnya). Return `[{name, path, ok, error, detail}]`.
+
+    Lewat INSTALL_BLOCK_SH yang sama dengan mount-nya sendiri ($SRC = fl.extra_mount_path(i)).
+    Gagal TIDAK membatalkan versi: namanya tak ikut terpasang, jadi skenario yang membutuhkannya
+    dilewati beralasan — bukan merah, bukan lolos diam-diam. Console yang bilang sukses
+    diverifikasi ke ps_module (fl.VERIFY_INSTALL_SH): `not_registered` = gagal; verifier yang tak
+    berjalan (infra) mempertahankan vonis console."""
+    out = []
+    for i, extra in enumerate(extras or []):
+        row = {"name": extra["name"], "path": extra["path"], "ok": False, "error": None,
+               "detail": None}
+        try:
+            with fl.phase("install-extra", timeout, extra["name"]):
+                cp = fl._exec(session, {"MOD_NAME": extra["name"], "SRC": fl.extra_mount_path(i)},
+                              fl.INSTALL_BLOCK_SH, timeout)
+        except subprocess.TimeoutExpired:
+            out.append({**row, "error": f"timeout {timeout}s meng-install module pendamping"})
+            continue
+        inst = fl.parse_install((cp.stdout or "") + (cp.stderr or ""))
+        if inst.get("copy_fail"):
+            out.append({**row, "error": "gagal menyalin module pendamping dari mount-nya",
+                        "detail": _console_tail(cp)})
+            continue
+        if not inst.get("ok"):
+            out.append({**row, "error": "core menolak install module pendamping",
+                        "detail": _console_tail(cp)})
+            continue
+        try:
+            vcp = fl._exec(session, {"MOD_NAME": extra["name"]}, fl.VERIFY_INSTALL_SH, timeout)
+            reg = fl.parse_registered((vcp.stdout or "") + (vcp.stderr or ""))
+        except subprocess.TimeoutExpired:
+            vcp, reg = None, {}
+        if reg.get("not_registered"):
+            out.append({**row, "error": "console melaporkan install berhasil, tapi module tidak "
+                                        "terdaftar di ps_module (install() pulang false)",
+                        "detail": "\n".join(t for t in (_console_tail(cp), _console_tail(vcp)) if t)})
+        else:
+            out.append({**row, "ok": True})
+    return out
+
+
+def installed_extra_names(results):
+    """Nama module pendamping yang benar-benar ter-install dari hasil install_extra_modules."""
+    return [r["name"] for r in results or [] if isinstance(r, dict) and r.get("ok")]
 
 
 def _bo_login(page, ctx):
@@ -3065,7 +3184,7 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
                            requested_browsers=None, orchestrator, db_image, ps_domain, admin_path,
                            admin_email, admin_password, startup_timeout, op_timeout, nav_timeout,
                            allow_pull, headed=False, screenshot_dir=None, slot_cost=1,
-                           sequential_browsers=False):
+                           sequential_browsers=False, extra_modules=None):
     """Bangun flashlight (port publish) utk satu versi, install module, drive tiap browser.
 
     `browsers` = engine yang benar-benar akan di-drive (binary terpasang); `requested_browsers`
@@ -3098,7 +3217,7 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
                                   orchestrator=orchestrator, db_image=db_image,
                                   ps_domain=ps_domain, startup_timeout=startup_timeout,
                                   op_timeout=op_timeout, allow_pull=allow_pull,
-                                  slot_cost=slot_cost)
+                                  slot_cost=slot_cost, extra_modules=extra_modules)
         if session is None:
             return res
         return _post_boot(res, session, mod_name, full_ver, browsers, scenarios,
@@ -3106,7 +3225,8 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
                           admin_email=admin_email, admin_password=admin_password,
                           startup_timeout=startup_timeout, op_timeout=op_timeout,
                           nav_timeout=nav_timeout, headed=headed, screenshot_dir=screenshot_dir,
-                          parallel=parallel, sequential_browsers=sequential_browsers)
+                          parallel=parallel, sequential_browsers=sequential_browsers,
+                          extra_modules=extra_modules)
     finally:
         if keep.get("session"):
             fl._teardown(keep["session"])
@@ -3121,6 +3241,7 @@ def _version_res(full_ver, tag, browsers, parallel, *, boot, boot_id):
             "run_id": fl.RUN_ID, "boot": boot, "boot_id": boot_id, "image_tag": tag,
             "browser_mode": "parallel" if parallel else "sequential", "boot_phases": {},
             "boot_wall_clock": None, "boot_log": None,
+            "extra_modules": [], "skipped_scenarios": [],
             "cells": {e: _new_cell() for e in browsers}}
 
 
@@ -3142,7 +3263,8 @@ def _browser_gate(res, browsers, requested_browsers):
 
 
 def _boot_container(res, module_dir, full_ver, image_ref, *, keep, orchestrator, db_image,
-                    ps_domain, startup_timeout, op_timeout, allow_pull, slot_cost):
+                    ps_domain, startup_timeout, op_timeout, allow_pull, slot_cost,
+                    extra_modules=None):
     """Separuh BOOT satu versi (dingin & keeper warm): orchestrator `auto`, gerbang image
     (`--allow-image-pull`), pilih port + satu retry, bring-up, `wait-healthy` (+ `boot_log`).
 
@@ -3181,6 +3303,7 @@ def _boot_container(res, module_dir, full_ver, image_ref, *, keep, orchestrator,
     # bind karena tabrakan port, pilih port ephemeral baru lalu ulang sekali.
     preferred_port = preferred_host_port(ps_domain, full_ver)
     host = host_from_domain(ps_domain)  # host dipertahankan; hanya port yang mengambang
+    extra_dirs = [e["path"] for e in extra_modules or []]  # mount read-only pendamping
     session, err, ps_domain_eff = None, None, None
     for attempt in range(2):
         host_port = pick_free_host_port(preferred_port if attempt == 0 else 0)
@@ -3189,10 +3312,12 @@ def _boot_container(res, module_dir, full_ver, image_ref, *, keep, orchestrator,
         if mode == "compose":
             session, err = fl._bring_up_compose(module_dir, full_ver, image_ref, db_image,
                                                 ps_domain_eff, op_timeout, publish,
-                                                slot_cost=slot_cost)
+                                                slot_cost=slot_cost,
+                                                extra_module_dirs=extra_dirs)
         else:
             session, err = fl._bring_up_manual(module_dir, image_ref, db_image, ps_domain_eff,
-                                               startup_timeout, publish, slot_cost=slot_cost)
+                                               startup_timeout, publish, slot_cost=slot_cost,
+                                               extra_module_dirs=extra_dirs)
         if err and _is_port_conflict(err) and attempt == 0:
             fl._teardown(session)  # port disambar sesi lain di jendela race → coba port lain
             continue
@@ -3214,11 +3339,22 @@ def _boot_container(res, module_dir, full_ver, image_ref, *, keep, orchestrator,
 
 def _post_boot(res, session, mod_name, full_ver, browsers, scenarios, *, ps_domain, admin_path,
                admin_email, admin_password, startup_timeout, op_timeout, nav_timeout, headed,
-               screenshot_dir, parallel, sequential_browsers):
-    """Separuh SESUDAH boot (dingin & iterasi warm): `install`, `wait-http`, `warmup-bo`,
-    `snapshot-db` (boot yang men-drive > 1 engine), drive tiap engine, rollup. Kegagalan
-    install / tanpa respons HTTP = `errors`/`install` (aturan state dingin), return dini.
-    Tak pernah membongkar container (itu milik pemanggil)."""
+               screenshot_dir, parallel, sequential_browsers, extra_modules=None,
+               extra_results=None):
+    """Separuh SESUDAH boot (dingin & iterasi warm): `install-extra` (module pendamping, boot
+    dingin), `install`, `wait-http`, `warmup-bo`, `snapshot-db` (boot yang men-drive > 1 engine),
+    drive tiap engine, rollup. Kegagalan install / tanpa respons HTTP = `errors`/`install` (aturan
+    state dingin), return dini. Tak pernah membongkar container (itu milik pemanggil).
+
+    `extra_modules` = pendamping yang di-install di sini (boot dingin); `extra_results` = hasil
+    install yang sudah dilakukan keeper warm (iterasi tak meng-install ulang: baseline memuatnya).
+    Skenario disaring terhadap yang benar-benar terpasang (filter_scenarios_by_modules)."""
+    if extra_results is not None:
+        res["extra_modules"] = list(extra_results)
+    elif extra_modules:
+        res["extra_modules"] = install_extra_modules(session, extra_modules, op_timeout)
+    scenarios, res["skipped_scenarios"] = filter_scenarios_by_modules(
+        scenarios, [mod_name] + installed_extra_names(res["extra_modules"]))
     install, ierr = install_module(session, mod_name, op_timeout)
     res["install"] = {"ok": install["ok"], "no_console": install.get("no_console", False),
                       "no_psroot": install.get("no_psroot", False),
@@ -3395,7 +3531,7 @@ def _keeper_on_sigterm(signum, frame):
     raise fl.JobStopped()
 
 
-def keeper_main(args, argv, module_dir, mod_name, full_ver, tag, slot_cost):
+def keeper_main(args, argv, module_dir, mod_name, full_ver, tag, slot_cost, extras=None):
     """`--keep-warm`: boot (pull, bring-up ber-`--slot-cost`, wait-healthy), `baseline`, lalu
     `lease` + `session.json` dan tahan container di fase `idle` sampai TTL / SIGTERM.
 
@@ -3437,9 +3573,13 @@ def keeper_main(args, argv, module_dir, mod_name, full_ver, tag, slot_cost):
                                   orchestrator=args.orchestrator, db_image=args.db_image,
                                   ps_domain=args.ps_domain, startup_timeout=args.startup_timeout,
                                   op_timeout=args.timeout, allow_pull=args.allow_image_pull,
-                                  slot_cost=slot_cost)
+                                  slot_cost=slot_cost, extra_modules=extras)
         if session is None:
             return rc
+        # Pendamping di-install SEBELUM baseline: dump & daftar docroot baseline memuatnya, jadi
+        # tiap iterasi (reset ke baseline lalu install module yang diuji) melihat dunia yang sama
+        # dengan boot dingin. Gagal install = skenario bersyarat dilewati, keeper tetap berguna.
+        extra_results = install_extra_modules(session, extras, args.timeout) if extras else []
         err = baseline(session, mod_name, args.timeout)
         if err is not None:
             res["errors"].append(err)
@@ -3455,7 +3595,7 @@ def keeper_main(args, argv, module_dir, mod_name, full_ver, tag, slot_cost):
             "requested": requested,
             "resolved": {"orchestrator": res["orchestrator"], "ps_domain": res["ps_domain"],
                          "port": host_port_from_domain(res["ps_domain"])},
-            "session": session,
+            "session": session, "extra_modules": extra_results,
             "progress_file": str(fl._PROGRESS["path"]) if fl._PROGRESS["path"] else None,
             "boot_id": fl.RUN_ID, "boot_phases": sink.as_dict()["boot_phases"],
             "wall_clock": round(time.monotonic() - t0, 3)}
@@ -3586,7 +3726,9 @@ def _warm_iteration_inner(mod_name, full_ver, tag, browsers, scenarios, *, warm_
                    admin_path=warm["requested"]["admin_path"], admin_email=admin_email,
                    admin_password=admin_password, startup_timeout=startup_timeout,
                    op_timeout=op_timeout, nav_timeout=nav_timeout, headed=headed,
-                   screenshot_dir=screenshot_dir, parallel=False, sequential_browsers=False)
+                   screenshot_dir=screenshot_dir, parallel=False, sequential_browsers=False,
+                   extra_results=[r for r in warm.get("extra_modules") or []
+                                  if isinstance(r, dict)])
     if warm_container_gone(warm_id, session):
         print(f"versi {full_ver}: container warm {warm_id} hilang — sel stopped", file=sys.stderr)
         _mark_warm_cells(res, "stopped")
@@ -3705,6 +3847,14 @@ def build_parser():
     ap.add_argument("--screenshot-dir", help="Bila diset, simpan screenshot per halaman & pada kegagalan ke "
                                              "folder ini (artefak visual '<ver>/<engine>-<scenario>-...png').")
     ap.add_argument("--timeout", type=int, default=600, help="Timeout operasi per versi (detik): pull/up/exec")
+    ap.add_argument("--extra-module-path", action="append", default=[], metavar="PATH",
+                    help="Folder module PENDAMPING (prasyarat runtime, mis. bankwire) yang di-mount "
+                         "read-only & di-install SEBELUM module yang diuji; boleh diulang. Menimpa "
+                         "psm_e2e_extra_modules dari --config. Spec dgn requires_modules/"
+                         "absent_modules disaring terhadap yang benar-benar ter-install")
+    ap.add_argument("--no-extra-modules", action="store_true",
+                    help="Abaikan psm_e2e_extra_modules (dunia TANPA pendamping, mis. bukti spec "
+                         "absent_modules) — pakai --reports-dir terpisah; bukti utama mengikuti config")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
     ap.add_argument("--run-id", help="Diset ps-run-layer: RUN_ID klaim slot [0-9a-f]{12} — dipakai "
                                      "untuk label psm.run, registry job & log kemajuan")
@@ -3749,8 +3899,43 @@ def warm_requested(argv):
     args = ap.parse_args(list(argv))
     if args.config:
         fl.apply_config_file(args, ap, args.config)
+    extras, err = extra_modules_from_args(args)
+    if err:
+        print(f"error: {err}", file=sys.stderr)
+        raise SystemExit(2)
     return {"orchestrator": args.orchestrator, "ps_domain": args.ps_domain,
-            "db_image": args.db_image, "admin_path": args.admin_path}
+            "db_image": args.db_image, "admin_path": args.admin_path,
+            # Dunia keeper: set pendamping beda = baseline beda, jangan dipakai ulang.
+            "extra_modules": ",".join(e["path"] for e in extras)}
+
+
+def extra_modules_from_args(args):
+    """Module PENDAMPING yang diminta: `--no-extra-modules` -> []; `--extra-module-path` (menang);
+    else `psm_e2e_extra_modules` dari --config. Return ([{name, path}], None) | (None, pesan).
+    Satu jawaban untuk runner, keeper (warm_requested) dan sidik ps-run-layer."""
+    if getattr(args, "no_extra_modules", False):
+        return [], None
+    raw = args.extra_module_path or None
+    if raw is None and args.config:
+        try:
+            cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            return None, f"gagal baca --config {args.config}: {e}"
+        raw = cfg.get("psm_e2e_extra_modules") if isinstance(cfg, dict) else None
+    extras, err = fl.parse_extra_modules(raw)
+    return (None, f"module pendamping: {err}") if err else (extras, None)
+
+
+def requested_extra_modules(argv):
+    """Pendamping yang AKAN dipakai anak untuk `argv` (`[module, --versions V] + passthrough +
+    --config`) — ps-run-layer memasukkan sidiknya ke fingerprint bukti. Input salah = SystemExit."""
+    ap = build_parser()
+    args = ap.parse_args(list(argv))
+    extras, err = extra_modules_from_args(args)
+    if err:
+        print(f"error: {err}", file=sys.stderr)
+        raise SystemExit(2)
+    return extras
 
 
 def _versions_list(raw):
@@ -3838,6 +4023,13 @@ def main(argv=None):
         print(f"error: bukan folder: {module_dir}", file=sys.stderr)
         return 2
     mod_name = module_dir.name
+    extras, xerr = extra_modules_from_args(args)
+    if xerr:
+        print(f"error: {xerr}", file=sys.stderr)
+        return 2
+    if any(e["name"] == mod_name for e in extras):
+        print(f"error: module pendamping {mod_name!r} sama dengan module yang diuji", file=sys.stderr)
+        return 2
     fl.progress_init(args.progress_file, args.slow_after, truncate=not args.progress_append)
     if not fl.job_start(args, mod_name, "e2e-warm" if args.keep_warm else "e2e"):
         return 2
@@ -3847,7 +4039,7 @@ def main(argv=None):
         # Keeper tak men-drive browser: cabangnya SEBELUM cek Playwright.
         full_ver = _versions_list(args.versions)[0]
         return keeper_main(args, argv, module_dir, mod_name, full_ver,
-                           fl.resolve_tag(tag_map, full_ver), slot_cost or 1)
+                           fl.resolve_tag(tag_map, full_ver), slot_cost or 1, extras=extras)
 
     if not playwright_available():
         _emit({"module": mod_name, "e2e_available": False, "status": "skipped",
@@ -3889,7 +4081,8 @@ def main(argv=None):
               "orchestrator": args.orchestrator, "browsers": requested, "browsers_available": usable,
               "headed": args.headed, "screenshot_dir": shot_dir,
               "scenario_sources": ["builtin:psm-universal-smoke"] + [s["source"] for s in driven],
-              "scenario_notes": notes, "versions": {}}
+              "scenario_notes": notes, "extra_modules": [e["name"] for e in extras],
+              "versions": {}}
     overall_pass = True
     if args.use_warm is not None:
         # Iterasi warm: percaya --use-warm (lookup & pre-iteration check milik ps-run-layer).
@@ -3924,7 +4117,8 @@ def main(argv=None):
                             startup_timeout=args.startup_timeout, op_timeout=args.timeout,
                             nav_timeout=args.nav_timeout * 1000, allow_pull=args.allow_image_pull,
                             headed=args.headed, screenshot_dir=shot_dir, scenario_notes=notes,
-                            scenario_set=scenario_set, slot_cost=slot_cost, sequential_browsers=args.sequential_browsers)
+                            scenario_set=scenario_set, slot_cost=slot_cost, sequential_browsers=args.sequential_browsers,
+                            extra_modules=extras)
         result["versions"][full_ver] = r
         overall_pass = overall_pass and r["pass"]
     result["pass"] = overall_pass  # field lama run langsung; exit code memakai State per sel

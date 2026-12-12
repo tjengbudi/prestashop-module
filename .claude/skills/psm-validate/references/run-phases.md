@@ -42,6 +42,11 @@ editor, `cp`) tak membuang bukti apa pun. Dua cakupan fingerprint (`ps-plan-laye
 | Spec `tests/e2e/*.json` | segar | **basi** |
 | File lain (PHP, template, aset, `config.xml`, `tests/scenarios/`, `vendor/`…) | **basi** | **basi** |
 
+Lapis 4 juga menghitung **module pendamping** (`psm_e2e_extra_modules`): fingerprint E2E
+(`e2e_fingerprint`) = fingerprint module + fingerprint cakupan Lapis 1/2/5 tiap pendamping, jadi
+source pendamping yang berubah membasikan bukti E2E. Tanpa pendamping, nilainya sama persis dengan
+fingerprint module. Keeper warm yang di-boot dengan set pendamping lain tak dipakai ulang.
+
 Lapis 1/2/5 bercap `versions[ver].evidence` `{source_fingerprint, session}` saat ditulis (plan:
 `layers_fingerprint`); file lapis lama tanpa cap masih dinilai lewat mtime sampai lapisnya
 jalan lagi. Lapis 3 ikut plan (`layers.adversarial`): file ber-`reviewed.layers_fingerprint`

@@ -93,9 +93,11 @@ PHPSTAN_SENTINEL_PREFIX = "PSM_PHPSTAN"
 # di sini berpasangan dengan parse_install di bawah. Seam-nya dulu asimetris — reader dibagi
 # lewat impor, writer disalin — jadi rename satu sentinel di satu sisi bikin install dilaporkan
 # GAGAL untuk module yang sebenarnya sukses, lalu jatuh jadi tak-konklusif berbentuk infra dan
-# `ready` turun tanpa ada yang menyebut sebabnya. $MOD_NAME dari env.
+# `ready` turun tanpa ada yang menyebut sebabnya. $MOD_NAME dari env; $SRC (opsional) = titik
+# mount sumbernya — module PENDAMPING Lapis 4 memakai mount-nya sendiri (extra_mount_path),
+# module yang diuji jatuh ke /ps-module-src.
 INSTALL_BLOCK_SH = r'''
-if ! cp -r /ps-module-src "/var/www/html/modules/$MOD_NAME" 2>&1; then echo PSM_COPY_FAIL; fi
+if ! cp -r "${SRC:-/ps-module-src}" "/var/www/html/modules/$MOD_NAME" 2>&1; then echo PSM_COPY_FAIL; fi
 cd /var/www/html || echo PSM_NO_PSROOT
 if [ ! -f bin/console ]; then
   echo PSM_NO_CONSOLE
@@ -104,6 +106,18 @@ elif php -d memory_limit=-1 bin/console prestashop:module --no-interaction insta
 else
   echo PSM_INSTALL_FAIL
 fi
+'''
+
+# Verifikasi HASIL install, bukan cuma exit code console. Console PrestaShop (diuji di 8.1/9.1)
+# pulang exit 0 + "Install action on module X succeeded" walau install() module mengembalikan
+# false; module yang membersihkan dirinya saat install separuh gagal (bankwire 1.0.25:
+# uninstallDb + parent::uninstall) lalu hilang tanpa jejak di ps_module, dan PSM_INSTALL_OK
+# menjual module itu sebagai terpasang — skenario `requires_modules` lalu MERAH palsu.
+# Nama module lewat env: kode PHP dibungkus petik satu sh, jadi $MOD_NAME tak bisa menempel.
+VERIFY_INSTALL_SH = r'''
+cd /var/www/html || { echo PSM_NO_PSROOT; exit 0; }
+[ -f config/config.inc.php ] || { echo PSM_NO_CONFIG; exit 0; }
+php -r 'require "config/config.inc.php"; $n = getenv("MOD_NAME"); $c = (int) Db::getInstance()->getValue("SELECT COUNT(*) FROM "._DB_PREFIX_."module WHERE name=\"" . pSQL($n) . "\""); echo $c ? "PSM_REGISTERED\n" : "PSM_NOT_REGISTERED\n";' 2>&1
 '''
 
 # Skrip yang dijalankan DI DALAM container flashlight setelah healthy: salin module,
@@ -313,6 +327,18 @@ def utc_now():
     histori dan dibaca ps-plan-layers.parse_utc. Satu writer untuk Lapis 4 (ps-e2e-run) dan
     orkestrator (ps-run-layer) — dua salinan yang kebetulan sama tak menahan drift format."""
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def parse_registered(out):
+    """Baca penanda VERIFY_INSTALL_SH.
+
+    Hanya `not_registered` bukti bahwa install tak meninggalkan module terdaftar — itu vonis.
+    `no_psroot`/`no_config`/sentinel absen = verifikasi tak berjalan (infra): pemanggil
+    membiarkan vonis console apa adanya, bukan menukar 'tak terbukti' dengan 'gagal install'.
+    """
+    return {"registered": "PSM_REGISTERED" in out,
+            "not_registered": "PSM_NOT_REGISTERED" in out,
+            "no_psroot": "PSM_NO_PSROOT" in out, "no_config": "PSM_NO_CONFIG" in out}
 
 
 def parse_phpstan(out):
@@ -1322,8 +1348,54 @@ def _logs(container):
     return (r.stdout or "") + (r.stderr or "")
 
 
+EXTRA_MOUNT_PREFIX = "/ps-extra-src-"
+
+
+def extra_mount_path(index):
+    """Titik mount read-only module PENDAMPING ke-`index` (Lapis 4, `psm_e2e_extra_modules`).
+
+    Terpisah dari /ps-module-src: module yang DIUJI tetap satu-satunya yang menempati mount itu,
+    pendamping di-install dari mount-nya sendiri ($SRC INSTALL_BLOCK_SH)."""
+    return f"{EXTRA_MOUNT_PREFIX}{int(index)}"
+
+
+def parse_extra_modules(raw):
+    """Daftar folder module PENDAMPING -> ([{"name", "path"}], None) | (None, pesan).
+
+    `raw` = list path atau string dipisah koma (psm_e2e_extra_modules). Satu pemilik untuk
+    runner (mount + install) dan plan/agregat (sidik), jadi keduanya melihat folder yang sama:
+    - path disimpan ABSOLUT: bentuk relatif jadi bind source file compose di mkdtemp() dan Docker
+      me-resolve-nya terhadap folder compose -> mount KOSONG -> 8.1/9.1 pulang 0 tanpa meng-install
+      apa pun (terbukti 2026-11-29, bankwire 9.1.4). Relatif = terhadap cwd pemanggil; resolver
+      config sudah mengubahnya jadi absolut terhadap root project.
+    - root checkout (tanpa `config.xml`/`<nama>.php`) yang punya `modules/<nama>` diturunkan ke
+      folder module sungguhan: menyalin root sebagai modules/<nama> membentuk pohon tanpa
+      config.xml -> 1.7.8 gagal ("could not be found on Addons"), 8.x/9.x diam-diam MENGUNDUH
+      module resmi dan dunia yang diuji bukan yang ditunjuk (2026-11-23).
+    Nama module = nama folder (konvensi PS); nama ganda di-install sekali. Folder tak ada =
+    kesalahan PANGGIL (exit 2), bukan vonis lapis."""
+    if raw is None:
+        return [], None
+    items = raw.split(",") if isinstance(raw, str) else list(raw)
+    out, seen = [], set()
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        d = Path(item.strip()).expanduser().resolve()
+        if not d.is_dir():
+            return None, f"folder module pendamping tak ada: {item.strip()}"
+        inner = d / "modules" / d.name
+        if not ((d / "config.xml").is_file() or (d / f"{d.name}.php").is_file()) and inner.is_dir():
+            d = inner
+        if d.name in seen:
+            continue
+        seen.add(d.name)
+        out.append({"name": d.name, "path": str(d)})
+    return out, None
+
+
 def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None, *,
-                       slot_cost=None):
+                       slot_cost=None, extra_module_dirs=None):
     """docker-compose ephemeral: mariadb (healthcheck) + flashlight (depends_on healthy).
 
     `publish` (opsional, mis. '8000:80') memetakan port HTTP flashlight ke host —
@@ -1333,6 +1405,9 @@ def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None,
 
     `slot_cost` (keyword) = label `psm.slots=<n>` di service `ps:` SAJA (slot_labels) —
     diberi hanya oleh ps-e2e-run; DB, network dan Lapis 2/5 tak pernah dihitung.
+
+    `extra_module_dirs` (keyword) = folder module PENDAMPING (path absolut), di-mount read-only
+    ke extra_mount_path(i); yang meng-install-nya pemanggil (Lapis 4).
     """
     return (
         "services:\n"
@@ -1365,6 +1440,8 @@ def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None,
         + (f'    ports:\n      - "{publish}"\n' if publish else "")
         + "    volumes:\n"
         f"      - {module_dir}:/ps-module-src:ro\n"
+        + "".join(f"      - {d}:{extra_mount_path(i)}:ro\n"
+                  for i, d in enumerate(extra_module_dirs or []))
         # Network default compose diberi label yang sama: `docker compose down -v` memang
         # membereskannya di jalur normal, tapi run yang di-kill paksa meninggalkannya —
         # dan tanpa label, pembersih tak punya bukti untuk menghapusnya.
@@ -1504,18 +1581,19 @@ def _bring_up_status(err):
 
 
 def _bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout, publish=None,
-                      *, slot_cost=None):
+                      *, slot_cost=None, extra_module_dirs=None):
     with phase("bring-up", op_timeout, "compose") as ph:
         session, err = _bring_up_compose_inner(module_dir, full_ver, image_ref, db_image,
                                                ps_domain, op_timeout, publish,
-                                               slot_cost=slot_cost)
+                                               slot_cost=slot_cost,
+                                               extra_module_dirs=extra_module_dirs)
         if err:
             ph.status = _bring_up_status(err)
         return session, err
 
 
 def _bring_up_compose_inner(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout,
-                            publish=None, *, slot_cost=None):
+                            publish=None, *, slot_cost=None, extra_module_dirs=None):
     proj = _project_name(full_ver)
     tmpdir = tempfile.mkdtemp(prefix=COMPOSE_DIR_PREFIX)
     # Label pemilik DULU (sebelum file compose): run yang di-kill paksa sesudah titik ini
@@ -1523,7 +1601,8 @@ def _bring_up_compose_inner(module_dir, full_ver, image_ref, db_image, ps_domain
     (Path(tmpdir) / COMPOSE_OWNER_FILE).write_text(json.dumps(owner_labels()), encoding="utf-8")
     compose_path = Path(tmpdir) / "docker-compose.yml"
     compose_path.write_text(_compose_file_text(db_image, image_ref, ps_domain, module_dir, publish,
-                                               slot_cost=slot_cost),
+                                               slot_cost=slot_cost,
+                                               extra_module_dirs=extra_module_dirs),
                             encoding="utf-8")
     session = {"mode": "compose", "project": proj, "compose_file": str(compose_path),
                "tmpdir": tmpdir, "ps_container": None}
@@ -1547,11 +1626,12 @@ def _bring_up_compose_inner(module_dir, full_ver, image_ref, db_image, ps_domain
 
 
 def _bring_up_manual(module_dir, image_ref, db_image, ps_domain, startup_timeout, publish=None,
-                     *, slot_cost=None):
+                     *, slot_cost=None, extra_module_dirs=None):
     with phase("bring-up", None, "manual") as ph:
         try:
             session, err = _bring_up_manual_inner(module_dir, image_ref, db_image, ps_domain,
-                                                  startup_timeout, publish, slot_cost=slot_cost)
+                                                  startup_timeout, publish, slot_cost=slot_cost,
+                                                  extra_module_dirs=extra_module_dirs)
         except subprocess.TimeoutExpired as e:
             # Sesi parsial (network/DB sudah dibuat) tetap dibongkar pemanggil lewat _teardown;
             # nama-namanya deterministik dari uid, jadi direkonstruksi di _MANUAL_PARTIAL.
@@ -1566,7 +1646,7 @@ _MANUAL_PARTIAL = {}
 
 
 def _bring_up_manual_inner(module_dir, image_ref, db_image, ps_domain, startup_timeout, publish=None,
-                           *, slot_cost=None):
+                           *, slot_cost=None, extra_module_dirs=None):
     uid = uuid.uuid4().hex[:8]
     session = {"mode": "manual", "network": f"{CONTAINER_PREFIX}-{_name_infix()}net-{uid}",
                "db": f"{CONTAINER_PREFIX}-{_name_infix()}db-{uid}", "ps_container": f"{CONTAINER_PREFIX}-{_name_infix()}ps-{uid}"}
@@ -1596,7 +1676,10 @@ def _bring_up_manual_inner(module_dir, image_ref, db_image, ps_domain, startup_t
          "-e", f"MYSQL_USER={DB_USER}", "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
          "-e", f"MYSQL_DATABASE={DB_NAME}",
          *(["-p", publish] if publish else []),
-         "-v", f"{module_dir}:/ps-module-src:ro", image_ref],
+         "-v", f"{module_dir}:/ps-module-src:ro",
+         *[a for i, d in enumerate(extra_module_dirs or [])
+           for a in ("-v", f"{d}:{extra_mount_path(i)}:ro")],
+         image_ref],
         capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
     _MANUAL_PARTIAL.pop("session", None)
     if ps.returncode != 0:

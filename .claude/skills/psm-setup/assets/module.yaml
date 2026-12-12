@@ -63,6 +63,8 @@ psm_e2e_canary:
   description: "Sel canary tier 0 <versi>:<browser>; kosong = versi target terbaru x chromium."
 psm_e2e_warm_ttl:
   description: "Menit idle sebelum keeper container warm Lapis 4 membongkar dirinya."
+psm_e2e_extra_modules:
+  description: "Folder module pendamping Lapis 4 (mis. bankwire), dipisah koma; relatif terhadap root project."
 psm_incremental_classes:
   description: "Kelas perubahan (css-js, tpl) yang boleh melewati rerun Lapis 2/5 di mode harian."
 psm_language_guard_words:
