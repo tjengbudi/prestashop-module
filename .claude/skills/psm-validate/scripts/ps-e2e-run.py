@@ -135,8 +135,9 @@ di-exec MENTAH di container PS — placeholder tak disubstitusi di sana, `requir
 config.inc.php (atau init.php) ditulis oleh spec sendiri bila butuh kerangka PrestaShop.
 Spec boleh membawa `given`: kondisi yang ditanam di container PS sebelum langkah browser,
 bentuk identik Lapis 5 (string = SQL dgn `{prefix}`, {"sh": "..."} = perintah shell). Entri
-gagal = skenario TIDAK KONKLUSIF, langkah browser-nya tak dijalankan (apply_given). Kunci
-tingkat atas di luar SPEC_KEYS = spec dilewati dgn catatan.
+gagal = skenario TIDAK KONKLUSIF, langkah browser-nya tak dijalankan (apply_given). `note`
+(atau `notes`) = komentar bebas penulis. Kunci tingkat atas di luar SPEC_KEYS = spec dilewati
+dgn catatan.
 Placeholder yang disubstitusi di `path`/`url`/`text`/`value`: {mod} {fo} {bo} {browser}.
 `selector` TIDAK disubstitusi — placeholder di sana ditolak.
 Area default `fo`. {browser} = engine aktif — pakai untuk nama data unik per-browser
@@ -634,7 +635,9 @@ def deleted_specs(module_dir):
 
 
 # Kunci tingkat atas spec E2E yang sah. Kunci lain = spec dilewati dgn catatan (discover_scenarios).
-SPEC_KEYS = ("name", "description", "steps", "requires", "given")
+# `note` = komentar bebas penulis, seperti di skenario Lapis 5; ejaan jamak `notes` dinormalisasi
+# ke `note` oleh pemilik aturan yang sama (`ps-scenario-run._normalize_note_key`).
+SPEC_KEYS = ("name", "description", "steps", "requires", "given", "note")
 SMOKE_NAME = "psm-universal-smoke"  # nama smoke built-in: dicadangkan, selalu jalan pertama
 
 
@@ -802,6 +805,11 @@ def discover_scenarios(module_dir):
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
             per_file.append((f.name, f"{f.name}: gagal parse ({str(e)[:80]}) — dilewati"))
             dropped_names.add(f.stem)
+            continue
+        note_bad = _scenario_run()._normalize_note_key(data) if isinstance(data, dict) else None
+        if note_bad:
+            per_file.append((f.name, f"{f.name}: {note_bad} — dilewati"))
+            dropped_names.add(_effective_name(f, data))
             continue
         extra = (sorted(str(k) for k in data if k not in SPEC_KEYS)
                  if isinstance(data, dict) else [])
