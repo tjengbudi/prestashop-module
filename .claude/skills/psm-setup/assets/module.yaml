@@ -41,6 +41,33 @@ psm_reports_dir:
   default: "{project-root}/_bmad-output/psm-validate"
   result: "{value}"
 
+# Setelan lanjutan: tak ditanyakan saat setup (tanpa `prompt`), tapi terdaftar di skema supaya
+# nilai yang disetel tangan di section psm config.yaml BERTAHAN saat psm-setup dijalankan ulang
+# (merge-config hanya mempertahankan key yang dideklarasikan di sini). Nilai absen = default di
+# psm-setup/scripts/resolve-psm-config.py (PSM_DEFAULTS), satu-satunya sumber default-nya.
+psm_flashlight_orchestrator:
+  description: "Orkestrator docker flashlight: auto | compose | manual."
+psm_flashlight_db_image:
+  description: "Image server DB pasangan flashlight."
+psm_flashlight_ps_domain:
+  description: "PS_DOMAIN container flashlight (host dipakai Lapis 4)."
+psm_flashlight_startup_timeout:
+  description: "Maks detik tunggu container flashlight healthy."
+psm_e2e_enabled:
+  description: "Gerbang Lapis 4 psm-validate (browser E2E); false untuk melewati."
+psm_e2e_browsers:
+  description: "Engine Playwright Lapis 4, dipisah koma."
+psm_e2e_slots:
+  description: "Cap slot container E2E sedaemon (bilangan bulat >= 1)."
+psm_e2e_canary:
+  description: "Sel canary tier 0 <versi>:<browser>; kosong = versi target terbaru x chromium."
+psm_e2e_warm_ttl:
+  description: "Menit idle sebelum keeper container warm Lapis 4 membongkar dirinya."
+psm_incremental_classes:
+  description: "Kelas perubahan (css-js, tpl) yang boleh melewati rerun Lapis 2/5 di mode harian."
+psm_language_guard_words:
+  description: "Kata penanda bahasa/dialek yang tak diminta (penjaga bahasa omp); biasanya di config.user.yaml."
+
 directories:
   - "{project-root}/_bmad/psm/memory/tech"
   - "{project-root}/_bmad/psm/memory/ecommerce"
