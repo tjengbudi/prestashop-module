@@ -35,6 +35,29 @@ _os.environ["TMPDIR"] = _TEST_TMP
 tempfile.tempdir = _TEST_TMP
 _atexit.register(_shutil.rmtree, _TEST_TMP, True)
 
+
+# Di bawah pytest SEMUA berkas test dikoleksi dalam satu proses, dan tiap berkas memasang temp
+# root-nya sendiri saat dimuat — yang terakhir dikoleksi menang. Check yang membaca
+# tempfile.gettempdir()/TMPDIR saat jalan lalu melihat root berkas LAIN (lolos sendiri, gagal
+# digabung). Fixture autouse ini memasang ulang root berkas ini sebelum tiap test-nya; tanpa
+# pytest (python3 <berkas>) ia tak pernah dimuat.
+try:
+    import pytest as _pytest
+except ImportError:  # dijalankan sebagai skrip, tanpa pytest
+    _pytest = None
+if _pytest is not None:
+    @_pytest.fixture(autouse=True)
+    def _suite_tmp_root():
+        saved = (tempfile.tempdir, _os.environ.get("TMPDIR"))
+        tempfile.tempdir = _TEST_TMP
+        _os.environ["TMPDIR"] = _TEST_TMP
+        yield
+        tempfile.tempdir = saved[0]
+        if saved[1] is None:
+            _os.environ.pop("TMPDIR", None)
+        else:
+            _os.environ["TMPDIR"] = saved[1]
+
 MOD_PATH = Path(__file__).resolve().parent.parent / "ps-scenario-run.py"
 spec = importlib.util.spec_from_file_location("ps_scenario_run", MOD_PATH)
 assert spec and spec.loader

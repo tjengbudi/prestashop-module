@@ -43,7 +43,7 @@ def triage(rd, ch, fixed, questions=(), ml=(), escalated=None):
                                "questions_for_budi": list(questions), "medium_low": list(ml)})
 
 
-def test_next(td):
+def case_next(td):
     print("next")
     code, a, _ = run("next", "--doc", td / "mod" / ".psm-develop-plan.md", "--out-root", td / "out",
                      "--max-rounds", 2, "--project-root", td)
@@ -72,7 +72,7 @@ def round_dir(td, name="doc-20261122-120000", n=1):
     return rd
 
 
-def test_merge(td):
+def case_merge(td):
     print("merge")
     rd = round_dir(td / "m1")
     write(rd / "adversarial.json", [finding("§2 Step 3", "Ambiguous hook"), finding("§4", "Missing table")])
@@ -128,7 +128,7 @@ skill: x
 """
 
 
-def test_carry(td):
+def case_carry(td):
     print("carry")
     mem = td / "carry.memlog.md"
     write(mem, MEMLOG)
@@ -151,7 +151,7 @@ SHARED = """- (decision) module-wide: keep hook displayHeader
 """
 
 
-def test_carry_scoped(td):
+def case_carry_scoped(td):
     print("carry --doc")
     mem = td / "shared.memlog.md"
     write(mem, SHARED)
@@ -189,7 +189,7 @@ def q(i, osc=False):
     return {"id": f"20261122-120000.r1-q{i}", "finding": "f", "options": ["a"], "recommended": "a", "oscillation": osc}
 
 
-def test_close(td):
+def case_close(td):
     print("close")
     code, c, _ = close_case(td, "c1", [(3, 3, [], [finding("§1", "style")]), (0, 0, [], [finding("§1 ", "Style")])])
     check("fresh round with 0 critical/high is clean", code == 0 and c["stop"] and c["clean"] and c["reason"] is None)
@@ -223,7 +223,7 @@ def test_close(td):
     check("no --doc gives no result line", c["result"] is None)
 
 
-def test_close_scoped(td):
+def case_close_scoped(td):
     print("close --doc")
     doc = td / "mod" / ".psm-develop-plan.md"
     doc.parent.mkdir()
@@ -252,7 +252,7 @@ def pin_cap(root, value, user=None):
         write(custom / "psm-review-loop.user.toml", f"[workflow]\nmax_rounds = {user}\n")
 
 
-def test_cap(td):
+def case_cap(td):
     print("cap")
     shipped = SCRIPT.parent.parent / "customize.toml"
     want = int(next(ln.split("=")[1] for ln in shipped.read_text().splitlines() if ln.startswith("max_rounds")))
@@ -301,7 +301,7 @@ def test_cap(td):
     check("a non-positive max_rounds is an error (exit 2)", code == 2 and "positive" in err)
 
 
-def test_reviewed(td):
+def case_reviewed(td):
     print("reviewed")
     d = td / "rv"
     d.mkdir()
@@ -327,7 +327,7 @@ def test_reviewed(td):
     check("missing doc: not clean, null hash", code == 0 and not r["clean"] and r["sha256"] is None)
 
 
-def test_bundled_lenses():
+def case_bundled_lenses():
     """The loop must not need BMAD: every lens file SKILL.md names ships with this skill."""
     import re
     skill_root = Path(__file__).resolve().parents[2]
@@ -348,19 +348,35 @@ def test_bundled_lenses():
           "skill `bmad-review-adversarial-general` on" not in text and "skill `bmad-review-edge-case-hunter` on" not in text)
 
 
+def run_all(td):
+    """Seluruh suite, BERURUTAN di satu folder: tiap kasus membaca keluaran kasus sebelumnya.
+
+    Kasusnya bernama `case_*`, bukan `test_*`: pytest akan mengoleksi `test_next(td)` sebagai
+    test tersendiri dan error karena fixture `td` tak ada (CI pytest di project yang memasang
+    psm jadi merah), dan `_failures` tak pernah dibaca pytest. Gerbang pytest-nya test_suite.
+    """
+    case_bundled_lenses()
+    pin_cap(td, 5)  # the pre-existing cases assume a 5-round cap
+    case_next(td)
+    case_merge(td)
+    case_carry(td)
+    case_carry_scoped(td)
+    case_close(td)
+    case_close_scoped(td)
+    case_reviewed(td)
+    case_cap(td)
+
+
+def test_suite(tmp_path):
+    """Gerbang pytest: urutan yang sama dengan main(), gagal bila ada check() yang gagal."""
+    before = len(_failures)
+    run_all(tmp_path)
+    assert len(_failures) == before, f"check gagal: {_failures[before:]}"
+
+
 def main():
-    test_bundled_lenses()
     with tempfile.TemporaryDirectory() as t:
-        td = Path(t)
-        pin_cap(td, 5)  # the pre-existing cases assume a 5-round cap
-        test_next(td)
-        test_merge(td)
-        test_carry(td)
-        test_carry_scoped(td)
-        test_close(td)
-        test_close_scoped(td)
-        test_reviewed(td)
-        test_cap(td)
+        run_all(Path(t))
     print(f"{len(_checks) - len(_failures)}/{len(_checks)} passed")
     if _failures:
         print(f"FAILED: {_failures}")

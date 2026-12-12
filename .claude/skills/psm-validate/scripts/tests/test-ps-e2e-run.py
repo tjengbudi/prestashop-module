@@ -34,6 +34,29 @@ os.environ["TMPDIR"] = _TEST_TMP
 tempfile.tempdir = _TEST_TMP
 _atexit.register(_shutil.rmtree, _TEST_TMP, True)
 
+
+# Di bawah pytest SEMUA berkas test dikoleksi dalam satu proses, dan tiap berkas memasang temp
+# root-nya sendiri saat dimuat — yang terakhir dikoleksi menang. Check yang membaca
+# tempfile.gettempdir()/TMPDIR saat jalan lalu melihat root berkas LAIN (lolos sendiri, gagal
+# digabung). Fixture autouse ini memasang ulang root berkas ini sebelum tiap test-nya; tanpa
+# pytest (python3 <berkas>) ia tak pernah dimuat.
+try:
+    import pytest as _pytest
+except ImportError:  # dijalankan sebagai skrip, tanpa pytest
+    _pytest = None
+if _pytest is not None:
+    @_pytest.fixture(autouse=True)
+    def _suite_tmp_root():
+        saved = (tempfile.tempdir, os.environ.get("TMPDIR"))
+        tempfile.tempdir = _TEST_TMP
+        os.environ["TMPDIR"] = _TEST_TMP
+        yield
+        tempfile.tempdir = saved[0]
+        if saved[1] is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved[1]
+
 MOD_PATH = Path(__file__).resolve().parent.parent / "ps-e2e-run.py"
 spec = importlib.util.spec_from_file_location("ps_e2e_run", MOD_PATH)
 assert spec and spec.loader
@@ -2037,7 +2060,10 @@ def test_cap7_worker_spawn():
 # CAP-4: prasyarat `requires`, urutan jalan Kahn, seleksi --scenarios, stempel scenario_set
 # ---------------------------------------------------------------------------
 _ABSENT = object()
-_BANKWIRE_E2E = Path(__file__).resolve().parents[5] / "modules" / "bankwire" / "tests" / "e2e"
+# Korpus spec nyata (salinan modules/bankwire/tests/e2e repo psm) DIBUNDEL bersama test: suite
+# ini ikut terpasang ke tiap project lewat install-psm, dan di sana `modules/bankwire` tak ada —
+# membaca path repo membuat test_cap4_* gagal di setiap project (CI pytest project merah).
+_BANKWIRE_E2E = Path(__file__).resolve().parent / "fixtures" / "bankwire-e2e"
 
 
 def _expected_run(bw, seed_name):

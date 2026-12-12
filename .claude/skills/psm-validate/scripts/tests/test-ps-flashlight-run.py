@@ -68,6 +68,29 @@ os.environ["TMPDIR"] = _TEST_TMP
 tempfile.tempdir = _TEST_TMP
 _atexit.register(_shutil.rmtree, _TEST_TMP, True)
 
+
+# Di bawah pytest SEMUA berkas test dikoleksi dalam satu proses, dan tiap berkas memasang temp
+# root-nya sendiri saat dimuat — yang terakhir dikoleksi menang. Check yang membaca
+# tempfile.gettempdir()/TMPDIR saat jalan lalu melihat root berkas LAIN (lolos sendiri, gagal
+# digabung). Fixture autouse ini memasang ulang root berkas ini sebelum tiap test-nya; tanpa
+# pytest (python3 <berkas>) ia tak pernah dimuat.
+try:
+    import pytest as _pytest
+except ImportError:  # dijalankan sebagai skrip, tanpa pytest
+    _pytest = None
+if _pytest is not None:
+    @_pytest.fixture(autouse=True)
+    def _suite_tmp_root():
+        saved = (tempfile.tempdir, os.environ.get("TMPDIR"))
+        tempfile.tempdir = _TEST_TMP
+        os.environ["TMPDIR"] = _TEST_TMP
+        yield
+        tempfile.tempdir = saved[0]
+        if saved[1] is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved[1]
+
 MOD_PATH = Path(__file__).resolve().parent.parent / "ps-flashlight-run.py"
 spec = importlib.util.spec_from_file_location("ps_flashlight_run", MOD_PATH)
 mod = importlib.util.module_from_spec(spec)
@@ -1263,7 +1286,7 @@ def test_job_id():
 
             # entry_state: konteks asing / PID daur-ulang tak pernah 'alive'
             me = {"pid": mod.OWNER_PID, "host": mod.OWNER_HOST, "boot": mod.OWNER_BOOT,
-                  "ns": mod.OWNER_NS, "script": Path(sys.argv[0]).name}
+                  "ns": mod.OWNER_NS, "script": mod._script_token()}
             ok &= check("entry_state: host lain -> foreign",
                         mod.entry_state(me | {"host": "lain"})[0] == "foreign")
             if mod.OWNER_NS:
@@ -1440,7 +1463,7 @@ def test_cap3_plumbing():
             import signal as _sig
             _sig.signal(_sig.SIGTERM, _sig.SIG_DFL)
             ok &= check("LOCK_DIR = <tmp>/psm-locks (di luar psm-jobs)",
-                        mod.LOCK_DIR == Path(tempfile.gettempdir()) / "psm-locks")
+                        mod.LOCK_DIR == Path(_TEST_TMP) / "psm-locks")
 
             # Label psm.slots: HANYA service/container PS, hanya bila cost diberikan.
             y2 = mod._compose_file_text("db", "img", "localhost:8000", "/m", slot_cost=2)
@@ -1536,7 +1559,7 @@ def test_cap5_warm():
     print("\n[CAP-5: WARM_DIR, kepercayaan, idle, list-jobs warm]")
     ok &= check("WARM_DIR = <tmp>/psm-warm-<euid> (per pengguna), bersebelahan dgn "
                 "JOB_REGISTRY & LOCK_DIR (bersama)",
-                mod.WARM_DIR == Path(tempfile.gettempdir()) / f"psm-warm-{os.geteuid()}"
+                mod.WARM_DIR == Path(_TEST_TMP) / f"psm-warm-{os.geteuid()}"
                 and mod.JOB_REGISTRY.name == "psm-jobs" and mod.LOCK_DIR.name == "psm-locks"
                 and mod.WARM_DIR.parent == mod.JOB_REGISTRY.parent == mod.LOCK_DIR.parent)
     ok &= check("idle = fase tunggu (juga idle#2); fase lain tetap bukan",
@@ -1796,9 +1819,9 @@ def test_registry_hygiene():
             seeds = {
                 "m-e2e-1200-de01": me | {"pid": dead_proc.pid, "script": "ps-e2e-run.py"},
                 "m-e2e-1200-de02": me | {"pid": mod.OWNER_PID, "script": "bukan-skrip-ini.py"},
-                "m-e2e-1200-de03": me | {"pid": mod.OWNER_PID, "script": Path(sys.argv[0]).name,
+                "m-e2e-1200-de03": me | {"pid": mod.OWNER_PID, "script": mod._script_token(),
                                          "boot": "boot-lama"} if mod.OWNER_BOOT else None,
-                "m-e2e-1200-a11e": me | {"pid": mod.OWNER_PID, "script": Path(sys.argv[0]).name},
+                "m-e2e-1200-a11e": me | {"pid": mod.OWNER_PID, "script": mod._script_token()},
                 "m-e2e-1200-f0e1": me | {"pid": 1, "script": "x.py", "host": "host-lain"},
             }
             seeds = {j: e for j, e in seeds.items() if e is not None}
