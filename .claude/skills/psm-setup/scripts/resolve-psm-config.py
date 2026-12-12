@@ -60,6 +60,13 @@ PSM_DEFAULTS = {
     # Menit idle sebelum keeper container warm (CAP-5, fix-loop interaktif) membongkar dirinya.
     # Bilangan bulat >= 1; dipetakan ps-run-layer ke --warm-ttl keeper (selaras DEFAULT_E2E_WARM_TTL).
     "psm_e2e_warm_ttl": "60",
+    # Module PENDAMPING Lapis 4 (prasyarat runtime module yang diuji, mis. bankwire bagi module
+    # konfirmasi pembayaran): folder module dipisah koma, relatif terhadap root project atau
+    # absolut (root checkout ber-`modules/<nama>` diterima). ps-e2e-run me-mount & meng-install
+    # tiap folder SEBELUM module yang diuji; spec `requires_modules`/`absent_modules` disaring
+    # terhadap yang benar-benar ter-install, dan sidik pendamping ikut kesegaran bukti E2E.
+    # Kosong = tanpa pendamping (perilaku lama).
+    "psm_e2e_extra_modules": "",
     # Kelas perubahan (psm-validate assets/change-classes.json: css-js, tpl) yang boleh
     # melewati rerun Lapis 2/5 di mode harian. Kosong = mode bayangan saja (plan mencatat apa
     # yang AKAN dipakai ulang, run tetap penuh). Nyalakan per kelas setelah shadow_summary
@@ -155,6 +162,22 @@ def expand_project_root(resolved: dict, project_root: Path) -> dict:
             for k, v in resolved.items()}
 
 
+def absolutize_path_list(value, project_root: Path) -> str:
+    """Daftar path dipisah koma -> path absolut (relatif = terhadap root project), dipisah koma.
+
+    Pemakai nilainya (ps-e2e-run, ps-plan-layers, ps-aggregate) jalan dengan cwd apa pun, dan
+    path relatif yang lolos ke bind mount compose di-resolve Docker terhadap folder file compose
+    (mount kosong, module pendamping tak pernah ter-install). Daftar YAML juga diterima."""
+    items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    out = []
+    for item in items:
+        item = str(item).strip()
+        if item:
+            path = Path(item).expanduser()
+            out.append(str(path if path.is_absolute() else (project_root / path)))
+    return ",".join(out)
+
+
 def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = True) -> dict:
     """Baca config.yaml (+ overlay user), terapkan default, kembalikan objek resolved.
 
@@ -190,6 +213,8 @@ def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = 
             resolved[key] = CORE_DEFAULTS[key]
 
     resolved = expand_project_root(resolved, project_root)
+    resolved["psm_e2e_extra_modules"] = absolutize_path_list(
+        resolved["psm_e2e_extra_modules"], project_root)
 
     if graceful:
         resolved["config_missing"] = config_missing

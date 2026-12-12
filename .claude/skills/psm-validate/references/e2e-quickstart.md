@@ -106,7 +106,7 @@ akhiri dengan run dingin (tanpa `--warm`, yang juga menghentikan keeper sesi itu
 
 ### Format spec skenario (`<module>/tests/e2e/*.json`)
 
-Satu file = satu skenario `{ "name", "description", "requires", "given", "note", "steps":[...] }`
+Satu file = satu skenario `{ "name", "description", "requires", "given", "note", "requires_modules", "absent_modules", "steps":[...] }`
 (selain `steps` semuanya opsional; `note` — atau `notes` — = komentar bebas; kunci tingkat atas
 lain = spec dilewati dgn catatan). Aksi yang didukung:
 
@@ -174,6 +174,30 @@ absen) yang menyiapkan state yang dibutuhkan spec ini. Contoh bankwire `checkout
 - **Tak sah** (spec dilewati dgn catatan): bukan list string, menyebut spec yang tak ada atau
   dirinya sendiri, siklus (semua anggotanya), atau prasyaratnya dilewati. `psm-universal-smoke` di
   `requires` sah dan no-op (smoke selalu jalan pertama).
+
+**Module pendamping (`requires_modules` / `absent_modules`).** Module yang bergantung pada
+module lain saat runtime (mis. konfirmasi pembayaran yang membaca data `bankwire`) butuh module
+itu ADA di container. Daftarkan foldernya di `psm_e2e_extra_modules` (config, dipisah koma,
+relatif terhadap root project; root checkout ber-`modules/<nama>` juga diterima) — atau sekali
+jalan lewat `--extra-module-path <folder>`. Tiap folder di-mount read-only dan di-install
+**sebelum** module yang diuji (juga di keeper warm, sebelum baseline), lalu diverifikasi ke
+`ps_module`: console yang bilang sukses padahal module tak terdaftar dihitung gagal.
+
+Satu container hanya bisa mewakili satu dunia, jadi spec menyatakan dunianya:
+
+```json
+{"name": "bo-transactions-list", "requires_modules": ["bankwire"], "steps": [...]}
+{"name": "bo-transactions-bankwire-gate", "absent_modules": ["bankwire"], "steps": [...]}
+```
+
+- `requires_modules`: semua harus benar-benar terpasang, kalau tidak skenario **dilewati**;
+  `absent_modules`: satu pun terpasang = dilewati. Spec yang `requires`-nya menunjuk skenario yang
+  dilewati ikut dilewati. Yang dilewati tercatat di `skipped_scenarios` (versi & rekaman histori)
+  beserta alasannya — tak diuji ≠ lolos, dan tidak masuk `scenario_notes`.
+- Dunia kedua (tanpa pendamping, untuk spec `absent_modules`) dijalankan terpisah:
+  `--no-extra-modules` ke `--reports-dir` lain. Bukti utama mengikuti config.
+- Pendamping ikut kesegaran bukti: source-nya berubah = bukti E2E basi (lihat run-phases.md).
+  Install pendamping yang gagal tak menggagalkan versi; skenario yang membutuhkannya dilewati.
 
 **Kondisi awal `given`.** Kadang yang diuji bukan toko bersih, tapi toko SETELAH sesuatu terjadi:
 upgrade dari build lama, override yang tertinggal, baris config yang membayangi. `given` menanam

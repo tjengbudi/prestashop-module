@@ -201,6 +201,24 @@ def test_e2e_config_override():
     check("e2e override: browsers=chromium menang", data["psm_e2e_browsers"] == "chromium", res.stdout)
 
 
+def test_e2e_extra_modules_absolute():
+    """psm_e2e_extra_modules: relatif -> absolut thd root project; absolut & {project-root} utuh;
+    kosong tetap kosong (ps-e2e-run/plan jalan dgn cwd apa pun; relatif = mount compose kosong)."""
+    cfg = ("document_output_language: English\n"
+           "psm:\n"
+           "  name: PrestaShop Module Builder\n"
+           "  psm_e2e_extra_modules: '../bankwire/modules/bankwire, /abs/x ,{project-root}/vendor/y'\n")
+    proj = make_project(cfg)
+    res = run(proj)
+    data = json.loads(res.stdout)
+    want = ",".join([str(proj / "../bankwire/modules/bankwire"), "/abs/x", f"{proj}/vendor/y"])
+    check("extra modules: relatif jadi absolut thd root project, spasi dibuang",
+          data["psm_e2e_extra_modules"] == want, res.stdout)
+    proj = make_project(BARE_CONFIG)
+    data = json.loads(run(proj).stdout)
+    check("extra modules: default kosong", data["psm_e2e_extra_modules"] == "", str(data))
+
+
 def multistore_config(raw_value: str) -> str:
     """config.yaml dengan psm_multistore_default bernilai literal YAML `raw_value`."""
     return ("document_output_language: English\n"
@@ -281,6 +299,7 @@ def main():
     for test in (
         test_full_config_all_keys,
         test_missing_psm_keys_get_defaults,
+        test_e2e_extra_modules_absolute,
         test_user_overlay_wins,
         test_document_language_separate,
         test_document_language_default,

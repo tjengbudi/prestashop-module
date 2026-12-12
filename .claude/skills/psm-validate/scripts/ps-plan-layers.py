@@ -202,6 +202,39 @@ def source_fingerprint(module_dir, reports_dir=None, scope="e2e"):
     return _fingerprint_of(_manifest_entries(module_dir, reports_dir, scope))
 
 
+def e2e_fingerprint(module_dir, reports_dir=None, extra_modules=None):
+    """Fingerprint bukti Lapis 4: source module (scope e2e) + sidik tiap module PENDAMPING.
+
+    Pendamping (`psm_e2e_extra_modules`) tinggal di repo lain, jadi walk module yang diuji tak
+    pernah melihatnya, padahal perilaku yang dibuktikan spec `requires_modules` dihasilkan
+    olehnya: bankwire berubah = bukti E2E basi. `extra_modules` = keluaran
+    fl.parse_extra_modules ([{name, path}]). Tanpa pendamping = source_fingerprint apa adanya,
+    jadi bukti project lain tak ikut basi oleh fitur ini."""
+    base = source_fingerprint(module_dir, reports_dir)
+    if not extra_modules:
+        return base
+    parts = [["module", "", base]] + [
+        ["extra", e["name"], source_fingerprint(e["path"], scope="layers")]
+        for e in sorted(extra_modules, key=lambda e: e["name"])]
+    return _fingerprint_of(parts)
+
+
+def config_extra_modules(config_path):
+    """Module pendamping dari JSON --config (psm_e2e_extra_modules) -> [{name, path}].
+    Folder tak ada / config tak terbaca = PlanInputError (exit 2)."""
+    if not config_path:
+        return []
+    try:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise PlanInputError(f"gagal baca --config {config_path}: {e}") from None
+    raw = cfg.get("psm_e2e_extra_modules") if isinstance(cfg, dict) else None
+    extras, err = fl.parse_extra_modules(raw)
+    if err:
+        raise PlanInputError(f"psm_e2e_extra_modules: {err}")
+    return extras
+
+
 def _fingerprint_of(entries):
     payload = json.dumps(sorted(entries), separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
@@ -1743,7 +1776,8 @@ def main(argv=None):
         return 2
 
     try:
-        fingerprint = source_fingerprint(module_dir, args.reports_dir)
+        fingerprint = e2e_fingerprint(module_dir, args.reports_dir,
+                                      config_extra_modules(args.config))
         layers_fp, layers_manifest = file_manifest(module_dir, args.reports_dir, scope="layers")
         change_classes = load_change_classes()
         enabled_classes = configured_incremental_classes(args.config, change_classes)
