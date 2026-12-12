@@ -74,7 +74,7 @@ PSM_DEFAULTS = {
     # bahasa/dialek yang TIDAK diminta, dipisah koma. Kosong = tak ada penjaga. Isinya milik
     # pengguna (skill tak memuat daftar kata bahasa apa pun). Tak ditanyakan saat install; tulis
     # di config.user.yaml (root, di samping communication_language) — overlay itu menang dan
-    # bertahan saat setup diulang, sedangkan key section psm di luar module.yaml dibuang merge.
+    # bertahan saat setup diulang (key section psm kini juga bertahan: dideklarasikan di module.yaml).
     "psm_language_guard_words": "",
     "psm_modules_dir": "{project-root}/modules",
     "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",

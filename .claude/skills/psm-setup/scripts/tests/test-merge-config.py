@@ -179,11 +179,35 @@ def test_reject_unresolved_paths():
     check("path teresolusi/None -> tak exit", ok)
 
 
+def test_real_schema_keeps_every_resolver_key():
+    # Regresi: key setelan yang dikenali resolver (mis. psm_incremental_classes) disetel tangan di
+    # section psm, lalu psm-setup diulang untuk mengganti versi target -> nilainya dulu DIBUANG
+    # anti-zombie karena tak dideklarasikan di module.yaml. Skema asli harus memuat semuanya.
+    import yaml
+    skill = Path(__file__).resolve().parent.parent.parent
+    real = yaml.safe_load((skill / "assets" / "module.yaml").read_text(encoding="utf-8"))
+    rspec = importlib.util.spec_from_file_location("resolve_psm_config",
+                                                   skill / "scripts" / "resolve-psm-config.py")
+    resolver = importlib.util.module_from_spec(rspec)
+    rspec.loader.exec_module(resolver)
+    missing = [k for k in resolver.PSM_DEFAULTS if not isinstance(real.get(k), dict)]
+    check(f"module.yaml mendeklarasikan semua key resolver (kurang: {missing})", not missing)
+    hand = {k: f"nilai-{k}" for k in resolver.PSM_DEFAULTS}
+    cfg = mod.merge_config({"psm": dict(hand)}, real, {"module": {"psm_target_versions": "9.1"}})
+    lost = [k for k in hand if k != "psm_target_versions" and cfg["psm"].get(k) != hand[k]]
+    check(f"setup ulang mempertahankan setelan tangan (hilang: {lost})", not lost)
+    check("setup ulang tetap menerapkan jawaban baru", cfg["psm"]["psm_target_versions"] == "9.1")
+    asked = set(mod.resolve_defaults({}, {}, real, {}, {})["module"])
+    tuning = {k for k, v in real.items() if isinstance(v, dict) and "prompt" not in v}
+    check("setelan lanjutan tak ditanyakan saat setup", not (asked & tuning))
+
+
 def main():
     for t in (test_apply_result_templates, test_merge_anti_zombie_and_core, test_merge_requires_code,
               test_extract_user_settings, test_apply_legacy_defaults, test_extract_module_metadata,
               test_existing_values_preserved, test_classify_install_type, test_resolve_defaults,
-              test_directories, test_reject_unresolved_paths):
+              test_directories, test_reject_unresolved_paths,
+              test_real_schema_keeps_every_resolver_key):
         print(f"{t.__name__}:")
         t()
     print("\n" + (f"{len(_fail)} GAGAL" if _fail else "SEMUA TEST LOLOS"))
