@@ -93,6 +93,37 @@ PHPSTAN_JSON = ('{"totals":{"errors":0,"file_errors":3},'
 PHPSTAN_JSON_NOCOVER = '{"totals":{"errors":0,"file_errors":0},"files":{},"errors":[]}'
 
 
+def test_script_token():
+    """Token proses diri harus nama yang EKSAK ada di cmdline, juga di bawah `python -m`.
+
+    `python -m pytest` menaruh `__main__.py` di argv[0], nama yang tak pernah tertulis di
+    cmdline — entry_state() lalu membaca proses run itu sendiri sebagai pid-reused.
+    """
+    import types
+    ok = True
+    saved_argv, saved_main = sys.argv[:], sys.modules.get("__main__")
+    saved_cmd = mod._proc_cmdline
+    try:
+        sys.argv[0] = "/x/ps-run-layer.py"
+        ok &= check("script token: run biasa = basename argv[0]", mod._script_token() == "ps-run-layer.py")
+        fake_main = types.ModuleType("__main__")
+        fake_main.__spec__ = types.SimpleNamespace(name="pytest.__main__")
+        sys.modules["__main__"] = fake_main
+        sys.argv[0] = "/venv/lib/pytest/__main__.py"
+        mod._proc_cmdline = lambda pid: "/usr/bin/python3 -m pytest -q tests"
+        ok &= check("script token: `python -m pytest` = 'pytest' (ada di cmdline), bukan __main__.py",
+                    mod._script_token() == "pytest")
+        mod._proc_cmdline = lambda pid: None
+        ok &= check("script token: cmdline tak terbaca -> fallback basename, tanpa exception",
+                    mod._script_token() == "__main__.py")
+    finally:
+        sys.argv[:] = saved_argv
+        if saved_main is not None:
+            sys.modules["__main__"] = saved_main
+        mod._proc_cmdline = saved_cmd
+    return ok
+
+
 def main():
     ok = True
 
@@ -809,6 +840,7 @@ def main():
     ok &= test_cap5_warm()
     ok &= test_registry_hygiene()
     ok &= test_compose_dir_and_sigterm()
+    ok &= test_script_token()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1

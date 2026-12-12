@@ -50,7 +50,7 @@ Skill-nya mengikuti Agent Skills open standard, jadi bukan cuma Claude Code: **o
 ## Memperbarui skill
 
 ```bash
-git clone --depth 1 https://github.com/tjengbudi/prestashop-module /tmp/psm-installer
+git clone https://github.com/tjengbudi/prestashop-module /tmp/psm-installer
 python3 /tmp/psm-installer/install-psm.py --project /path/ke/project --dry-run   # lihat dulu
 python3 /tmp/psm-installer/install-psm.py --project /path/ke/project
 rm -rf /tmp/psm-installer
@@ -61,7 +61,9 @@ Sesudah update, jalankan ulang aturan agen supaya `AGENTS.md`, `CLAUDE.md`, dan 
 
 - File project yang berbeda dari install terakhir **dicadangkan dulu** ke `_bmad-output/psm-skill-backup/<waktu>/` (plus `local-changes.patch`), baru ditimpa.
 - `.memlog.md` di folder skill (catatan agen di project) tak pernah ditimpa.
-- File sisa versi lama hanya dilaporkan; `--prune` mencadangkan lalu menghapusnya.
+- File project yang isinya persis versi lama di riwayat repo dikenali sebagai versi lama, bukan editan: diperbarui tanpa cadangan dan tak masuk patch — jadi clone **penuh** (riwayat inilah yang dipakai; clone dangkal tetap jalan tapi tiap file berbeda dianggap mungkin-editan).
+- File sisa yang terbukti milik psm (sama dengan manifest atau versi di riwayat repo, termasuk `.analysis/` dari install lama) dihapus; sisa lain hanya dilaporkan, `--prune` mencadangkan lalu menghapusnya.
+- Artefak pengembangan skill (`.analysis/`) tidak dipasang.
 - Agen tak boleh diam-diam mengedit `.claude/skills/psm-*`: editan disimpan dulu sebagai patch di `_bmad-output/psm-skill-patches/` untuk dibawa ke repo ini.
 
 Detail: [panduan instal, langkah 3](docs/psm/install.md#3-tambahkan-module-psm).

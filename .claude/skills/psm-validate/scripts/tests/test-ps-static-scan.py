@@ -736,8 +736,93 @@ class CleanSvc {
                     "LIMIT di subquery, komentar -> tak ada temuan",
                     trap_hits(clean_src, "cleanmod", "9.1") == {})
 
+    # `.zipignore`: path yang tak dikirim ke merchant tak boleh memvonis. Ketiganya
+    # adalah function `def test_*` yang juga digerbang pytest (di bawah) — dijalankan
+    # dari sini supaya `python3 test-ps-static-scan.py` tak kalah cakupan dari
+    # `pytest <file>`, dan sebaliknya.
+    with tempfile.TemporaryDirectory() as td9:
+        for fn in (test_zipignore_folder_pattern_filters_its_subtree,
+                   test_zipignore_scans_all_without_zipignore,
+                   test_zipignore_filters_index_php_check_in_dev_dirs):
+            probe = Path(td9) / fn.__name__
+            probe.mkdir()
+            try:
+                fn(tmp_path=probe)
+                ok &= check(f"zipignore: {fn.__name__}", True)
+            except AssertionError as e:
+                ok &= check(f"zipignore: {fn.__name__} ({str(e)[:90]})", False)
+
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
+
+
+# --- `.zipignore`: apa yang tak dikirim ke merchant tak ikut memvonis ------------
+# Function `def test_*` supaya digerbang pytest, dan dipanggil main() di atas supaya
+# runner skrip langsung tak kalah cakupan.
+AUTOLOAD_SRC = "<?php\nclass %s { public function a() { return new PrestaShopAutoload(); } }\n"
+
+
+def _occ_files(report, rid, ver="9.1"):
+    """Himpunan file yang dilaporkan aturan `rid` pada versi `ver`."""
+    return sorted({o["file"] for f in report["versions"][ver]["findings"]
+                   if f["id"] == rid for o in f["occurrences"]})
+
+
+def _dev_probe(tmp, name):
+    """Module dengan symbol terhapus-P9 yang SAMA di tools/ dan di src/ — bedanya
+    hanya mana yang dikirim ke merchant. `tools/` (bukan `tests/`): `tests/` sudah
+    disaring is_artifact untuk semua module, jadi hanya folder dev yang dinyatakan module
+    sendiri lewat `.zipignore` yang membuktikan filter ini bekerja."""
+    d = make_module(tmp, name, GOOD_MAIN)
+    (d / "tools" / "phpstan" / "stubs").mkdir(parents=True)
+    (d / "tools" / "phpstan" / "stubs" / "x.php").write_text(AUTOLOAD_SRC % "XStub", encoding="utf-8")
+    (d / "src" / "Service").mkdir(parents=True)
+    (d / "src" / "Service" / "Y.php").write_text(AUTOLOAD_SRC % "YService", encoding="utf-8")
+    return d
+
+
+def test_zipignore_folder_pattern_filters_its_subtree(tmp_path):
+    """`tools/` di .zipignore: symbol di bawah tools/ bisu, symbol SAMA di src/ tetap kena."""
+    d = _dev_probe(tmp_path, "zipmod")
+    (d / ".zipignore").write_text("# tak dijual\ntools/\n", encoding="utf-8")
+    res, _ = run_scan(d, "9.1")
+    assert _occ_files(res, "cls-prestashopautoload") == ["src/Service/Y.php"], _occ_files(res, "cls-prestashopautoload")
+    assert res["ruleset"]["dev_paths_filtered"] == ["tools/"], res["ruleset"]
+
+
+def test_zipignore_scans_all_without_zipignore(tmp_path):
+    """Module tanpa .zipignore: tak ada yang disaring, provenance mencatat daftar kosong."""
+    d = _dev_probe(tmp_path, "nozipmod")
+    res, _ = run_scan(d, "9.1")
+    assert _occ_files(res, "cls-prestashopautoload") == ["src/Service/Y.php",
+                                                         "tools/phpstan/stubs/x.php"], _occ_files(res, "cls-prestashopautoload")
+    assert res["ruleset"]["dev_paths_filtered"] == [], res["ruleset"]
+
+
+def test_zipignore_filters_index_php_check_in_dev_dirs(tmp_path):
+    """index.php tak lagi dituntut di folder yang disaring; src/ tetap dituntut."""
+    d = make_module(tmp_path, "noidxdev", GOOD_MAIN)
+    (d / "tests" / "phpstan").mkdir(parents=True)
+    (d / "tests" / "phpstan" / "stub.php").write_text("<?php\n", encoding="utf-8")
+    (d / "src" / "Service").mkdir(parents=True)
+    (d / "src" / "Service" / "S.php").write_text("<?php\n", encoding="utf-8")
+    before = _occ_files(run_scan(d, "9.1")[0], "struct-index-php")
+    assert "tests" in before and "tests/phpstan" in before, before
+    assert "src" in before and "src/Service" in before, before
+    (d / ".zipignore").write_text("tests/\n", encoding="utf-8")
+    after = _occ_files(run_scan(d, "9.1")[0], "struct-index-php")
+    assert not [x for x in after if x == "tests" or x.startswith("tests/")], after
+    assert "src" in after and "src/Service" in after, after
+
+
+def test_full_check_suite_under_pytest():
+    """Rangkaian check main() di atas ikut digerbang pytest.
+
+    Filenya bernama `test-*.py` (dipick up python_files) tapi isinya satu main()
+    ber-`check()` — tanpa pembungkus ini `pytest <file>` melaporkan 'no tests ran'
+    (exit 5) dan tak satu pun check di main() pernah dijalankan.
+    """
+    return main() == 0
 
 
 if __name__ == "__main__":

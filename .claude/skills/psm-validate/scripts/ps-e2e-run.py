@@ -129,6 +129,10 @@ lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewat
 catatan (terbaca sebelum boot). `code` langkah `php` = potongan PHP tanpa `<?php`,
 di-exec MENTAH di container PS — placeholder tak disubstitusi di sana, `require`
 config.inc.php (atau init.php) ditulis oleh spec sendiri bila butuh kerangka PrestaShop.
+Spec boleh membawa `given`: kondisi yang ditanam di container PS sebelum langkah browser,
+bentuk identik Lapis 5 (string = SQL dgn `{prefix}`, {"sh": "..."} = perintah shell). Entri
+gagal = skenario TIDAK KONKLUSIF, langkah browser-nya tak dijalankan (apply_given). Kunci
+tingkat atas di luar SPEC_KEYS = spec dilewati dgn catatan.
 Placeholder yang disubstitusi di `path`/`url`/`text`/`value`: {mod} {fo} {bo} {browser}.
 `selector` TIDAK disubstitusi — placeholder di sana ditolak.
 Area default `fo`. {browser} = engine aktif — pakai untuk nama data unik per-browser
@@ -598,6 +602,8 @@ def deleted_specs(module_dir):
     return sorted(gone)
 
 
+# Kunci tingkat atas spec E2E yang sah. Kunci lain = spec dilewati dgn catatan (discover_scenarios).
+SPEC_KEYS = ("name", "description", "steps", "requires", "given")
 SMOKE_NAME = "psm-universal-smoke"  # nama smoke built-in: dicadangkan, selalu jalan pertama
 
 
@@ -763,6 +769,16 @@ def discover_scenarios(module_dir):
             per_file.append((f.name, f"{f.name}: gagal parse ({str(e)[:80]}) — dilewati"))
             dropped_names.add(f.stem)
             continue
+        extra = (sorted(str(k) for k in data if k not in SPEC_KEYS)
+                 if isinstance(data, dict) else [])
+        if extra:
+            # Kunci tingkat atas yang tak dikenal DILEWATI, bukan diabaikan: `givne` (atau
+            # runner lama yang tak kenal `given`) berarti kondisinya tak pernah ditanam, dan
+            # langkah browser-nya akan menilai keadaan yang bukan yang dimaksud penulisnya.
+            per_file.append((f.name, f"{f.name}: kunci tak dikenal ({', '.join(extra)}) — "
+                             f"dilewati; sah: {', '.join(SPEC_KEYS)}"))
+            dropped_names.add(_effective_name(f, data))
+            continue
         steps = data.get("steps") if isinstance(data, dict) else None
         if not isinstance(steps, list) or not steps:
             per_file.append((f.name, f"{f.name}: tak ada 'steps' list — dilewati "
@@ -786,6 +802,12 @@ def discover_scenarios(module_dir):
             per_file.append((f.name, f"{f.name}: {' | '.join(bad_steps)} — dilewati"))
             dropped_names.add(_effective_name(f, data))
             continue
+        # `given`: bentuknya milik Lapis 5 (`given_problem`), satu aturan untuk dua lapis.
+        given_bad = _scenario_run().given_problem(data["given"]) if "given" in data else None
+        if given_bad:
+            per_file.append((f.name, f"{f.name}: {given_bad} — dilewati"))
+            dropped_names.add(_effective_name(f, data))
+            continue
         # Spec tanpa satu pun aksi expect_* tak menegakkan apa pun — ia tetap DIJALANKAN
         # (sebuah `goto` yang kena HTTP 500 tetap temuan yang memblok), tapi tak dihitung
         # sebagai cakupan uji perilaku. Catatannya lahir di sini, pemilik tunggal aturan
@@ -797,7 +819,7 @@ def discover_scenarios(module_dir):
                                 f"apa pun, jadi tak dihitung sebagai cakupan uji perilaku (tetap "
                                 f"dijalankan); assertion yang sah: {', '.join(ASSERT_ACTIONS)}")
         cands.append({"name": _effective_name(f, data), "source": f.name, "steps": steps,
-                      "_data": data})
+                      "_data": data, "_given": data.get("given") or []})
 
     # (1) nama efektif ganda / nama smoke yang dicadangkan.
     by_name = {}
@@ -904,7 +926,7 @@ def discover_scenarios(module_dir):
             continue
         c = live[n]
         found.append({"name": c["name"], "source": c["source"], "steps": c["steps"],
-                      "requires": c["requires"]})
+                      "requires": c["requires"], "given": list(c["_given"])})
     return found, notes
 
 
@@ -1009,7 +1031,66 @@ def run_shot_dir(base):
         return None
     if _RUN_DIR_STAMP.match(Path(base).name):
         return str(Path(base))
+    # Stempel BARU = satu-satunya titik yang tahu sebuah run dimulai: retensi dijalankan di sini,
+    # bukan di jalur idempoten (anak orkestrator), supaya satu run memangkas sekali.
+    prune_shot_runs(base)
     return str(Path(base) / f"run-{datetime.now():%Y%m%d-%H%M%S}")
+
+
+# Retensi folder screenshot per-run (`<base>/run-<stempel>`). Tanpa ini setiap run menambah
+# folder baru selamanya — satu project menumpuk 98 run / 1,7 GB PNG yang tak dibaca siapa pun:
+# verifikasi visual hanya memvonis dari run SEKARANG (lihat run_shot_dir). Disimpan N run
+# terbaru; folder yang masih disentuh dalam SHOT_RUN_MIN_AGE_S tak pernah dihapus, apa pun
+# urutannya — run lain yang sedang jalan paralel (atau baru saja selesai dan sedang diperiksa)
+# memakai folder itu. `PSM_E2E_SHOT_RUNS_KEEP=0` = simpan semua.
+SHOT_RUNS_KEEP = 10
+SHOT_RUN_MIN_AGE_S = 24 * 3600
+
+
+def _newest_mtime(d):
+    newest = d.stat().st_mtime
+    for p in d.rglob("*"):
+        try:
+            newest = max(newest, p.stat().st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def prune_shot_runs(base, keep=None, min_age_s=SHOT_RUN_MIN_AGE_S, now=None):
+    """Hapus folder `run-<stempel>` lama di `base`, sisakan `keep` terbaru. Return yang dihapus.
+
+    Hanya anak LANGSUNG `base` yang namanya cocok _RUN_DIR_STAMP yang disentuh — file lain di
+    `base` milik orang lain. Urutan = nama (stempel waktu), bukan mtime. Best-effort: kegagalan
+    baca/hapus tak pernah menggagalkan run E2E.
+    """
+    if keep is None:
+        try:
+            keep = int(os.environ.get("PSM_E2E_SHOT_RUNS_KEEP", SHOT_RUNS_KEEP))
+        except ValueError:
+            keep = SHOT_RUNS_KEEP
+    if keep <= 0:
+        return []
+    now = time.time() if now is None else now
+    try:
+        runs = sorted((d for d in Path(base).iterdir()
+                       if d.is_dir() and _RUN_DIR_STAMP.match(d.name)), key=lambda d: d.name)
+    except OSError:
+        return []
+    removed = []
+    # `keep - 1`: run yang AKAN dibuat sesudah ini ikut terhitung dalam N.
+    for d in runs[:max(0, len(runs) - (keep - 1))]:
+        try:
+            if now - _newest_mtime(d) < min_age_s:
+                continue
+            shutil.rmtree(d)
+            removed.append(d.name)
+        except OSError:
+            continue
+    if removed:
+        print(f"e2e-shots: {len(removed)} folder run lama dihapus (simpan {keep} terbaru; "
+              f"PSM_E2E_SHOT_RUNS_KEEP=0 = simpan semua)", file=sys.stderr)
+    return removed
 
 
 def _snap(page, ctx, label):
@@ -1638,7 +1719,11 @@ def _drive_page(browser, engine, scenarios, ctx):
         local["console_base"] = start
         local["_shots"] = []
         with (hook(k, sc) if hook is not None else contextlib.nullcontext()):
-            results = run_steps(page, sc["steps"], local)
+            results = []
+            if sc.get("given"):
+                results = apply_given(local.get("shop_exec"), sc["given"])
+            if all(r["ok"] for r in results):
+                results += run_steps(page, sc["steps"], local)
         out.append({
             "name": sc["name"], "source": sc["source"], "results": results,
             "console_errors": console_sink[start:], "screenshots": local["_shots"],
@@ -2289,21 +2374,25 @@ fi
 echo PSM_RESET_OPCACHE_OK
 '''
 
-# DB_PRELUDE dimiliki ps-scenario-run.py (Lapis 5); dimuat MALAS by-path seperti _plan_layers,
-# hanya DB_PRELUDE yang dibaca (fl milik ps-e2e-run tetap yang menjalankan _exec/phase).
+# ps-scenario-run.py (Lapis 5) memiliki DB_PRELUDE dan aturan bentuk `given`; dimuat MALAS by-path
+# seperti _plan_layers (fl milik ps-e2e-run tetap yang menjalankan _exec/phase).
 _SCENARIO_RUN = {}
 
 
-def _db_prelude():
-    if "prelude" not in _SCENARIO_RUN:
+def _scenario_run():
+    if "module" not in _SCENARIO_RUN:
         path = Path(__file__).resolve().parent / "ps-scenario-run.py"
         spec = importlib.util.spec_from_file_location("ps_scenario_run", path)
         if not (spec and spec.loader):
             raise ImportError(f"tak bisa memuat sibling {path}")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        _SCENARIO_RUN["prelude"] = module.DB_PRELUDE
-    return _SCENARIO_RUN["prelude"]
+        _SCENARIO_RUN["module"] = module
+    return _SCENARIO_RUN["module"]
+
+
+def _db_prelude():
+    return _scenario_run().DB_PRELUDE
 
 
 def _step_error(sub_phase, reason):
@@ -2325,6 +2414,58 @@ def _exec_in_shop(exec_spec, code, timeout):
     except subprocess.TimeoutExpired:
         return False, f"timeout {timeout}s menjalankan php di container"
     return cp.returncode == 0, ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+
+
+# Satu entri SQL `given`: `{prefix}` diganti prefix tabel instalasi ($DBX dari DB_PRELUDE) di
+# DALAM container, lalu disuapkan ke klien mysql lewat stdin. SQL naik lewat env (`-e PSM_SQL`),
+# jadi kutip di pernyataannya tak pernah melewati quoting shell. Prefix kosong padahal spec
+# memakai `{prefix}` = kondisi tak bisa dibentuk — dikatakan di sini, bukan lewat error SQL.
+GIVEN_SQL_SH = r'''
+case "$PSM_SQL" in *'{prefix}'*)
+  if [ -z "$DBX" ]; then echo "prefix tabel DB tak terbaca dari container" >&2; exit 3; fi;;
+esac
+printf '%s\n' "$PSM_SQL" | sed "s/{prefix}/$DBX/g" | $MYSQL 2>&1
+'''
+
+
+def apply_given(exec_spec, given, timeout=None):
+    """Tanam kondisi `given` satu skenario di container PS. Return list hasil (_res).
+
+    Bentuk identik Lapis 5 (`given_problem`): string = SQL, {"sh": ...} = perintah shell,
+    keduanya lewat `fl._exec` dengan descriptor `exec_spec` yang sama dengan langkah `php`
+    (JSON-safe, jadi worker paralel menanam di container yang sama). Dijalankan per run
+    skenario, SEBELUM langkah browser-nya — sesudah reset DB antar-engine, jadi tiap engine
+    menilai kondisi yang sama.
+
+    Entri PERTAMA yang gagal menghentikan sisanya dan menghasilkan SATU hasil gagal TAK
+    KONKLUSIF: kondisi rusaknya tak terbentuk, jadi memvonis module di atasnya akan
+    melaporkan keadaan yang bukan yang dimaksud — itu kegagalan alat penanam, bukan temuan.
+    Berbeda dgn langkah `php` (gagal = konklusif): `given` adalah kondisi awal skenario,
+    bukan langkah yang diuji. Tanpa eksekutor (mode manual) juga tak konklusif. Sukses =
+    satu hasil ok yang mencatat jumlah langkah, sebagai jejak bahwa kondisinya ditanam.
+    """
+    if not exec_spec:
+        return [_res("given", False, False,
+                     "mesin tanpa eksekutor container — `given` tak ditanam, langkah browser "
+                     "tak dijalankan", "container")]
+    limit = int(timeout or exec_spec.get("timeout", 120))
+    for i, entry in enumerate(given):
+        if isinstance(entry, dict):
+            label, env, script = f"sh: {entry['sh'][:60]}", {}, entry["sh"]
+        else:
+            label, env = f"sql: {entry[:60]}", {"PSM_SQL": entry}
+            script = _db_prelude() + "\n" + GIVEN_SQL_SH
+        try:
+            cp = fl._exec(exec_spec, env, script, limit)
+            ok = cp.returncode == 0
+            detail = " ".join(((cp.stdout or "") + " " + (cp.stderr or "")).split())[-200:]
+        except subprocess.TimeoutExpired:
+            ok, detail = False, f"timeout {limit}s"
+        if not ok:
+            return [_res("given", False, False,
+                         f"kondisi tak terbentuk — langkah {i} ({label}) gagal"
+                         + (f": {detail}" if detail else ""), "container")]
+    return [_res("given", True, True, f"kondisi ditanam ({len(given)} langkah)", "container")]
 
 
 def _shop_exec_spec(session, timeout):
