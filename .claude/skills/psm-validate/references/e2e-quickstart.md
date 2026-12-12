@@ -111,23 +111,27 @@ Satu file = satu skenario `{ "name", "description", "requires", "given", "steps"
 
 | action | field | arti |
 |---|---|---|
-| `goto` | `area` (`fo`\|`bo`), `path` atau `url` | navigasi; area `bo` konklusif hanya bila login admin sukses |
+| `goto` | `area` (`fo`\|`bo`), `path` atau `url`, `retries` 0..5 opsional | navigasi; area `bo` konklusif hanya bila login admin sukses; `retries` mengulang HANYA balasan 5xx |
 | `expect_no_fatal` | — | halaman tanpa PHP fatal / white-screen / HTTP ≥ 500 |
 | `expect_visible` | `selector`, `timeout_ms` opsional | elemen tampak; skrip menunggu `load` settle lalu mem-poll sampai batas (engine yang lambat menyelesaikan navigasi tak lagi gagal palsu) |
 | `expect_text` | `text` | teks TERLIHAT di halaman — locator teks ter-render, bukan substring HTML (teks yang cuma ada di `<script>`/atribut tak dihitung); skrip menunggu `load` settle dulu |
 | `expect_no_text` | `text`, `timeout_ms` opsional | kebalikan `expect_text`: teks TIDAK terlihat, diamati sepanjang batas (default 15 dtk) — teks yang menyusul lewat AJAX tetap tertangkap; perpendek dengan `timeout_ms` bila halaman sudah stabil |
 | `expect_attached` | `selector`, `timeout_ms` opsional | elemen ADA di DOM, tak harus terlihat — untuk `<input type="hidden">`, radio/checkbox `:checked` di balik switch HelperForm, penanda login (`a[href*="mylogout"]`); di-poll sampai batas |
 | `expect_value` | `selector`, `value` (`""` = harus kosong), `timeout_ms` opsional | properti `.value` input/select/textarea sama dengan `value` (sesudah strip) — satu-satunya cara menegakkan hasil autofill JS atau nilai tersimpan di form BO; `[value="…"]` di selector hanya membaca atribut awal; di-poll sampai batas |
+| `expect_html` / `expect_no_html` | `text` | markup MENTAH ada / tak ada di body respons (bukan DOM) — untuk `<link>`/`<script>` aset yang tak punya box layout; konklusif tanpa login BO |
 | `expect_absent` | `selector`, `timeout_ms` opsional | kebalikan `expect_visible`: elemen tak terlihat, diamati sepanjang batas (`display:none` dihitung absen) |
 | `wait_for_text` | `text`, `timeout_ms` opsional | tunggu teks terlihat (default 15 dtk); dihitung assertion |
-| `click` | `selector` | klik |
+| `click` | `selector`, `no_retry` opsional | klik; timeout transien diulang (maks. `INTERACTION_MAX_ATTEMPTS`, tercatat `(coba=N)`) — `no_retry: true` untuk submit yang tak boleh terkirim dua kali |
 | `click_optional` | `selector` | klik bila elemen ada, lewati tanpa gagal bila tidak (interstitial yang muncul hanya di sebagian versi, mis. "Invalid security token" BO 1.7/8) |
 | `dispatch_click` | `selector` | event `click` di-dispatch langsung ke elemen tanpa hit-testing — untuk kontrol yang dekorasinya menelan pointer (switch Yes/No HelperForm) |
-| `fill` | `selector`, `value` | isi field |
-| `select` | `selector`, `value` | pilih opsi `<select>` |
+| `click_force` | `selector`, `no_retry` opsional | klik dengan `force=True` (lewati cek actionability) — untuk kontrol yang tertutup overlay/dekorasi |
+| `hover` | `selector`, `timeout_ms`/`no_retry` opsional | arahkan pointer (menu/tooltip yang muncul saat hover) |
+| `press` | `value` (nama tombol, mis. `Escape`), `selector`/`timeout_ms`/`no_retry` opsional | tekan tombol keyboard — ke elemen bila `selector` diisi, ke halaman bila tidak |
+| `fill` | `selector`, `value`, `no_retry` opsional | isi field |
+| `select` | `selector`, `value`, `by` (`label`\|`value`\|`index`, default `label`), `no_retry` opsional | pilih opsi `<select>` |
 | `php` | `code` | pasang premis di container PS (PHP mentah tanpa `<?php`; exit ≠ 0 = gagal); bukan assertion |
 | `expect_no_console_error` | `ignore` opsional (regex) | tak ada error JS/console (konklusif → memblok bila ditegakkan) |
-| `reset_console_baseline` | — | mulai hitung error console dari langkah ini |
+| `reset_console_baseline` (alias `console_error_mark`) | — | mulai hitung error console dari langkah ini |
 | `screenshot` | — | ambil screenshot manual (butuh `--screenshot-dir`) |
 
 Daftar kanonik = `SUPPORTED_ACTIONS` + `STEP_KEYS` di `scripts/ps-e2e-run.py`; aksi di luar itu
