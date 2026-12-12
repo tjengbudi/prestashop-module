@@ -162,6 +162,7 @@ Sekali di awal project, dan kapan pun untuk memeriksa atau memperbaiki pemasanga
 Setup juga menulis **aturan agen** ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh) lewat `write-agent-rules.py`:
 - **bahasa** — bahasa percakapan & dokumen dari config, supaya tak bergeser ke bahasa/dialek lain setelah context dipadatkan (compaction);
 - **file skill** — `.claude/skills/psm-*` milik repo psm; sebelum mengubahnya agen menyimpan patch di `_bmad-output/psm-skill-patches/`, mencatatnya di memlog, dan memberi tahu kamu.
+- **pilihan skill** — bila skill BMad generik tumpang tindih dengan skill psm, untuk kerja module agen memakai yang psm, kecuali kamu menyebut skill lainnya: ide module → `psm-ideate` (bukan `bmad-brainstorming`/`bmad-forge-idea`), review spec/rencana → `psm-review-loop` (bukan `bmad-review-adversarial-general`/`bmad-review-edge-case-hunter` terpisah, lensanya sudah di dalam), uji browser/E2E → `psm-validate` (bukan `bmad-qa-generate-e2e-tests`).
 
 Jalankan ulang skrip itu setelah update skill. Session agen yang sedang jalan tak membaca ulang aturannya — mulai session baru.
 
