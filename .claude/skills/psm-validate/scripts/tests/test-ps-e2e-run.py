@@ -3687,6 +3687,9 @@ def _cek_given():
                                   "steps": step},
             "e-typo.json": {"name": "e-typo", "givne": good_given, "steps": step},
             "f-notlist.json": {"name": "f-notlist", "given": {"sh": "ls"}, "steps": step},
+            "g-note.json": {"name": "g-note", "note": "kenapa assertion X dibuang", "steps": step},
+            "h-notes.json": {"name": "h-notes", "notes": "ejaan jamak", "steps": step},
+            "i-bothnotes.json": {"name": "i-both", "note": "a", "notes": "b", "steps": step},
         }
         for name, body in specs.items():
             (e2e / name).write_text(json.dumps(body), encoding="utf-8")
@@ -3707,6 +3710,12 @@ def _cek_given():
                                                     and "given" in n for n in notes))
         ok &= check("given: `given` bukan list dilewati",
                     "f-notlist.json" not in by and "f-notlist.json" in joined)
+        ok &= check("note: komentar tingkat atas `note` diterima (seperti Lapis 5)",
+                    "g-note.json" in by and "g-note.json" not in joined)
+        ok &= check("note: ejaan jamak `notes` diterima (dinormalisasi ke `note`)",
+                    "h-notes.json" in by and "h-notes.json" not in joined)
+        ok &= check("note: `note` + `notes` sekaligus dilewati dgn catatan (pilih satu)",
+                    "i-bothnotes.json" not in by and "i-bothnotes.json" in joined)
 
     class _CP:
         def __init__(self, rc, out="", err=""):

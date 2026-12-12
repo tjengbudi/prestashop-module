@@ -106,8 +106,9 @@ akhiri dengan run dingin (tanpa `--warm`, yang juga menghentikan keeper sesi itu
 
 ### Format spec skenario (`<module>/tests/e2e/*.json`)
 
-Satu file = satu skenario `{ "name", "description", "requires", "given", "steps":[...] }` (selain
-`steps` semuanya opsional; kunci tingkat atas lain = spec dilewati dgn catatan). Aksi yang didukung:
+Satu file = satu skenario `{ "name", "description", "requires", "given", "note", "steps":[...] }`
+(selain `steps` semuanya opsional; `note` — atau `notes` — = komentar bebas; kunci tingkat atas
+lain = spec dilewati dgn catatan). Aksi yang didukung:
 
 | action | field | arti |
 |---|---|---|
