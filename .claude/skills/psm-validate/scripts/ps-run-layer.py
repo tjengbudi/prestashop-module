@@ -57,6 +57,13 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     exit 2 menyebut key-nya, apa pun `psm_e2e_enabled`). `--per-version`
     atau `--jobs` (juga dgn --merge-only) = exit 2. Browser dipilih lewat `--cells`/config,
     BUKAN `--browsers` sesudah `--` (anak menerima `--engines` dari skrip ini).
+  - MODE BROWSER (`psm_e2e_browser_mode` di `--config`; kosong/absen = `isolated`; selain
+    `isolated`/`shared` = exit 2): `isolated` = SATU container per sel — tiap (versi, browser)
+    anak satu-engine sendiri (biaya 1, tanpa `--sequential-browsers`), sel-sel serentak di bawah
+    cap slot; tak ada snapshot/lock/barrier/rerun-seq, rekaman `browser_mode: isolated`, log
+    kemajuan per sel `<module>-e2e-<ver>-<browser>.progress.log`. `shared` (opt-in) = satu
+    container per versi, browser berbagi toko (CAP-7, aturan admisi biaya n / sekuensial di
+    bawah), log per versi. Fail-fast, not-run dan no-slots berlaku per anak di kedua mode.
   - SLOT (CAP-3/CAP-7): admisi per slot SEDAEMON — N = `--slots` (override manual), else
     `psm_e2e_slots` dari `--config` (divalidasi walau --slots diberikan; kosong = default),
     else 6; bukan bilangan bulat >= 1 = exit 2. Terpakai = jumlah label `psm.slots` semua
@@ -228,6 +235,16 @@ CLEANUP_REPEAT = 300  # cleanup-orphans diulang paling sering tiap ini selagi ve
 # Keeper warm (CAP-5, cell-contract.md > Config keys > psm_e2e_warm_ttl): menit idle sebelum
 # keeper membongkar dirinya. Default dikunci ke PSM_DEFAULTS resolver lewat test drift.
 DEFAULT_E2E_WARM_TTL = 60
+# Mode browser Lapis 4 (cell-contract.md > Runner > Browser mode, disetujui Budi 2026-12-13):
+# `isolated` (default) = SATU container per sel (versi, browser) — tiap sel anak satu-engine
+# sendiri, berbiaya 1 slot, sel-sel jalan serentak di bawah cap slot; tanpa snapshot/lock/
+# barrier/rerun-seq. `shared` (opt-in) = mode CAP-7 lama: satu container per versi, browser
+# paralel (atau berurutan) di dalamnya + konfirmasi sekuensial. Default dikunci ke PSM_DEFAULTS
+# resolver lewat test drift.
+BROWSER_MODE_KEY = "psm_e2e_browser_mode"
+E2E_BROWSER_MODES = ("isolated", "shared")
+DEFAULT_E2E_BROWSER_MODE = "isolated"
+ISOLATED_MODE = "isolated"  # nilai `browser_mode` rekaman sel yang di-drive di container sendiri
 KEEPER_WAIT_TICK = 1.0   # detik antar-cek fase keeper-wait (<= 1 s; test mengecilkannya)
 WARM_STOP_SETTLE = 2.0   # detik menunggu Event stop run sebelum rc STOPPED iterasi = Iteration lost
 # Keeper stop di jalur stop/crash run ini sendiri: dibatasi jauh di bawah fl.JOB_STOP_GRACE
@@ -498,6 +515,13 @@ def progress_file(reports_dir, module_path, layer, ver):
     Akhiran `.progress.log` tak pernah dibaca agregat/plan sebagai file lapis.
     """
     return str(Path(reports_dir) / f"{Path(module_path).resolve().name}-{layer}-{ver}.progress.log")
+
+
+def e2e_progress_file(reports_dir, module_path, ver, engine=None):
+    """Log kemajuan unit Lapis 4: per versi (`<module>-e2e-<ver>.progress.log`, mode `shared`)
+    atau per SEL (`<module>-e2e-<ver>-<engine>.progress.log`, mode `isolated` — dua container
+    satu versi tak berbagi log; tak bentrok dgn histori `.jsonl` maupun nama per-versi)."""
+    return progress_file(reports_dir, module_path, "e2e", f"{ver}-{engine}" if engine else ver)
 
 
 def plan_children(script, module_path, versions, out_dir, extra, progress=None, job_id=None):
@@ -878,7 +902,8 @@ def read_e2e_config(path, fl):
     (normalizer bersama ps-flashlight-run; tak sah = error menyebut key-nya, apa pun
     `psm_e2e_enabled` — run ini tak membacanya), `psm_e2e_warm_ttl` (seperti psm_e2e_slots:
     kosong/absen = DEFAULT_E2E_WARM_TTL; bukan bilangan bulat >= 1 = error, warm atau tidak —
-    tak ada keeper yang dimulai). Error -> InputError."""
+    tak ada keeper yang dimulai), `psm_e2e_browser_mode` (`isolated`|`shared`, strip + huruf
+    kecil; kosong/absen = DEFAULT_E2E_BROWSER_MODE; lain itu = error). Error -> InputError."""
     try:
         cfg = fl.read_config_json(path) if path else {}
         versions = fl.normalize_versions(cfg.get("psm_target_versions"))
@@ -919,9 +944,18 @@ def read_e2e_config(path, fl):
         except ValueError:
             raise InputError(f"--config: psm_e2e_warm_ttl={cfg.get('psm_e2e_warm_ttl')!r} harus "
                              "bilangan bulat >= 1 (menit)") from None
+    mode = cfg.get(BROWSER_MODE_KEY)
+    if mode is not None and not isinstance(mode, str):
+        raise InputError(f"--config: {BROWSER_MODE_KEY}={mode!r} harus "
+                         f"{'|'.join(E2E_BROWSER_MODES)}")
+    mode = (mode or "").strip().lower() or DEFAULT_E2E_BROWSER_MODE  # kosong = default
+    if mode not in E2E_BROWSER_MODES:
+        raise InputError(f"--config: {BROWSER_MODE_KEY}={cfg.get(BROWSER_MODE_KEY)!r} harus "
+                         f"{'|'.join(E2E_BROWSER_MODES)} (kosong = {DEFAULT_E2E_BROWSER_MODE})")
     return {"versions": versions, "browsers": browsers, "tag_map": tag_map,
             "startup_timeout": timeout, "slots": slots, "canary": canary,
-            "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL}
+            "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL,
+            "browser_mode": mode}
 
 
 def parse_slots(raw):
@@ -1067,10 +1101,13 @@ def is_input_error(payload):
 
 
 def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=None, wait=None,
-                      phases=None, keeper_boot=None, missing="crash"):
+                      phases=None, keeper_boot=None, missing="crash", isolated=False):
     """Rekaman untuk satu anak yang selesai (bukan exit 2/skipped). Return [record].
     `missing` = reason sel diadmisi yang tak ditinggali hasil anak: `crash`, atau `stopped`
-    untuk anak yang dihentikan SIGTERM (Evidence record > Storage)."""
+    untuk anak yang dihentikan SIGTERM (Evidence record > Storage). `isolated` (mode browser
+    `isolated`: anak ini men-drive SATU engine di container-nya sendiri) -> `browser_mode` tiap
+    rekaman yang membawa hasil versi anak = `isolated` (anak sendiri mencap `sequential` untuk
+    satu engine; sel tanpa hasil versi tetap null)."""
     kw = {"admitted": admitted, "ctx": ctx, "run_id": run_id, "wait": wait, "phases": phases,
           "keeper_boot": keeper_boot}
     if not child_shape_ok(payload, ver):
@@ -1093,6 +1130,9 @@ def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=N
             why = ("browser-unavailable" if isinstance(available, list) and e not in available
                    else missing)
             out.append(build_record(pl, ver, e, vres=vres, cell=None, reason=why, **kw))
+    if isolated:
+        for rec in out:
+            rec["browser_mode"] = ISOLATED_MODE
     return out
 
 
@@ -1195,7 +1235,7 @@ def _e2e_input(args, extra, fl, log):
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
             "fingerprint": fingerprint, "slots": slots, "startup_timeout": startup_timeout,
             "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
-            "warm_requested": requested}
+            "warm_requested": requested, "browser_mode": cfg["browser_mode"]}
 
 
 def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
@@ -1447,34 +1487,58 @@ class _SlotRun:
     slot bebas, else biaya 1 sekuensial — lihat `_admit_cost`). Jam `no-slots` satu
     akumulator sepanjang run: maju hanya saat ada versi menunggu dan tak ada anak sendiri yang
     jalan; habis -> tiap sel yang masih antre `no-slots`.
+
+    UNIT antrean (satu anak, satu klaim, satu log kemajuan): mode `shared` = satu unit per versi
+    (kunci = string versi, engine versi itu di satu container). Mode `isolated` (default) = satu
+    unit per SEL: kunci `<ver>:<engine>` bila versi itu men-drive > 1 engine di run ini, else
+    string versi (run satu sel — termasuk `--warm` — tetap berkunci versi); tiap unit anak
+    satu-engine (biaya 1, tanpa `--sequential-browsers`), log `<module>-e2e-<ver>-<engine>
+    .progress.log`. `ver_of[unit]` = versi aslinya (label log, rekaman, `--versions` anak).
     """
 
     def __init__(self, args, inp, extra, script, job_id, module_name, log, fl, pl):
         self.args, self.log, self.fl, self.pl = args, log, fl, pl
         self.module_name = module_name
-        self.versions = [v for v, _e in inp["cells"]]
-        self.engines_of = dict(inp["cells"])
-        self.order = {v: i for i, v in enumerate(self.versions)}
+        self.isolated = inp.get("browser_mode", "shared") == ISOLATED_MODE
+        self.units, self.ver_of, self.engines_of = [], {}, {}
+        for ver, engines in inp["cells"]:
+            if self.isolated and len(engines) > 1:
+                pieces = [(f"{ver}:{e}", [e]) for e in engines]
+            else:
+                pieces = [(ver, list(engines))]
+            for unit, es in pieces:
+                self.units.append(unit)
+                self.ver_of[unit] = ver
+                self.engines_of[unit] = es
+        self.order = {u: i for i, u in enumerate(self.units)}
         self.slots = inp["slots"]
         self.limit = max(0, inp["startup_timeout"])
         self.ctx = {"session": args.session, "fingerprint": inp["fingerprint"],
                     "job_id": job_id, "run_id": fl.RUN_ID, "tags": inp["tags"],
                     "tier": inp["tier"]}
-        self.claim_of = {v: uuid.uuid4().hex[:12] for v in self.versions}
-        self.logs = {v: progress_file(args.reports_dir, args.module, "e2e", v)
-                     for v in self.versions}
+        self.claim_of = {u: uuid.uuid4().hex[:12] for u in self.units}
+        self.logs = {u: e2e_progress_file(args.reports_dir, args.module, self.ver_of[u],
+                                          self.engines_of[u][0] if self.isolated else None)
+                     for u in self.units}
         self.tmp = tempfile.mkdtemp(prefix="psm-layer-")
         # argv dasar; `--slot-cost <biaya>` (+ `--sequential-browsers`) ditambahkan SAAT admisi.
         self.base_cmds, self.cmds, self.outs = {}, {}, {}
-        for ver, cmd, out in plan_children(script, args.module, self.versions, self.tmp, extra,
-                                           progress=(args.reports_dir, "e2e"), job_id=job_id):
-            self.base_cmds[ver] = [*cmd, "--engines", ",".join(self.engines_of[ver]),
-                                   "--run-id", self.claim_of[ver], "--progress-append"]
+        for unit in self.units:
+            ver = self.ver_of[unit]
+            # Bentuk argv = plan_children (satu versi); -o & --progress-file per UNIT, supaya dua
+            # anak satu versi (mode isolated) tak berbagi berkas output maupun log.
+            out = str(Path(self.tmp) / f"{unit.replace(':', '-')}.json")
+            cmd = ["uv", "run", str(script), str(args.module), "--versions", ver, "-o", out,
+                   *extra, "--progress-file", self.logs[unit], "--job-id", job_id]
+            self.base_cmds[unit] = [*cmd, "--engines", ",".join(self.engines_of[unit]),
+                                    "--run-id", self.claim_of[unit], "--progress-append"]
             if inp.get("scenarios"):
                 # SATU token `--scenarios=<seed>`: nama berawalan `-` tetap utuh sampai ke anak.
-                self.base_cmds[ver].append(f"--scenarios={inp['scenarios']}")
-            self.outs[ver] = out
-        self.forced_seq = self._unconfirmed_versions(inp["browsers"])
+                self.base_cmds[unit].append(f"--scenarios={inp['scenarios']}")
+            self.outs[unit] = out
+        # Mode isolated: tiap unit men-drive satu engine — tak ada admisi sekuensial yang bisa
+        # dipaksa, jadi histori tak dibaca untuk itu.
+        self.forced_seq = set() if self.isolated else self._unconfirmed_versions(inp["browsers"])
         self.waits, self.wait_res = {}, {}
         self.queue = []
         self.running = {}            # future -> versi
@@ -1503,9 +1567,10 @@ class _SlotRun:
         self.warm_ttl = inp.get("warm_ttl") or DEFAULT_E2E_WARM_TTL
         self.requested = inp.get("warm_requested")
         self.wait_name = {}                          # versi -> nama fase tunggu yang terbuka
-        self.more = {v: {} for v in self.versions}   # fase sel lain: keeper-wait, wait-slots#2
+        self.more = {u: {} for u in self.units}      # fase sel lain: keeper-wait, wait-slots#2
         self.rec_run_id, self.rec_keeper_boot = {}, {}
-        self.warm_ver = self.versions[0] if self.warm else None
+        # `--warm` = tepat satu sel, jadi kuncinya selalu string versi (unit == versi).
+        self.warm_ver = self.units[0] if self.warm else None
         self.warm_kind = None                        # keeper | attach | cold
         self.warm_id = self.warm_info = self.warm_proc = None
         self.warm_spawned = False                    # run ini yang menelurkan keeper
@@ -1529,7 +1594,7 @@ class _SlotRun:
         juga memaksa sekuensial — mode yang temuannya tak butuh konfirmasi, jadi tebakan yang
         salah hanya memperlambat, tak pernah menyembunyikan temuan — dengan satu baris log."""
         forced = set()
-        for ver in self.versions:
+        for ver in self.units:
             for b in cfg_browsers:
                 path = self.pl.history_path(self.args.reports_dir, self.module_name, ver, b)
                 try:
@@ -1591,7 +1656,8 @@ class _SlotRun:
         return self.wait_res[ver]
 
     def _done_line(self, ver, detail, truncate=False):
-        self.fl.progress_to(self.logs[ver], ver, "DONE", "", detail, truncate=truncate)
+        self.fl.progress_to(self.logs[ver], self.ver_of.get(ver, ver), "DONE", "", detail,
+                            truncate=truncate)
         self.done_written.add(ver)
 
     # --- registry & lock ----------------------------------------------------------------
@@ -1616,7 +1682,7 @@ class _SlotRun:
             os.close(fd)  # menutup fd melepas flock
 
     def _write_claims(self):
-        claims = [dict(self.own_claims[v]) for v in self.versions if v in self.own_claims]
+        claims = [dict(self.own_claims[u]) for u in self.units if u in self.own_claims]
         if not self.fl.job_update(slot_claims=claims) and not self.registry_warned:
             self.registry_warned = True
             self.log("peringatan: klaim slot gagal ditulis ke registry job — run lain baru "
@@ -1720,7 +1786,8 @@ class _SlotRun:
             decided = utc_now()
             ok = True
             for e in self.engines_of[ver]:
-                rec = build_record(self.pl, ver, e, vres=None, cell=None, reason=reason,
+                rec = build_record(self.pl, self.ver_of[ver], e, vres=None, cell=None,
+                                   reason=reason,
                                    admitted=decided, ctx=self.ctx, state=state, errors=errors,
                                    wait=self.wait_res.get(ver), phases=self.more.get(ver))
                 ok = self._append(rec) and ok
@@ -1773,11 +1840,12 @@ class _SlotRun:
             return None
 
     def _child_records(self, ver, payload, missing="crash"):
-        return records_for_child(self.pl, ver, self.engines_of[ver], payload,
+        return records_for_child(self.pl, self.ver_of[ver], self.engines_of[ver], payload,
                                  self.admitted[ver], self.ctx, self.log,
                                  run_id=self.rec_run_id.get(ver, self.claim_of[ver]),
                                  wait=self.wait_res.get(ver), phases=self.more.get(ver),
-                                 keeper_boot=self.rec_keeper_boot.get(ver), missing=missing)
+                                 keeper_boot=self.rec_keeper_boot.get(ver), missing=missing,
+                                 isolated=self.isolated)
 
     def _on_reaped(self, ver, rc):
         self.settled.add(ver)
@@ -1798,7 +1866,7 @@ class _SlotRun:
             self.log(f"error: versi {ver}: anak menolak input (exit 2) — baca stderr-nya; tak ada "
                      "anak baru dimulai")
             self.exit2 = self.keep = True
-            self._fire(f"input-error after {ver}")
+            self._fire(f"input-error after {self.ver_of[ver]}")
             return
         if rc == 2:
             # Tanpa sentinel: exit 2 milik `uv run` sendiri (resolve/cache/izin) — infra, bukan
@@ -1820,7 +1888,7 @@ class _SlotRun:
             if self._append(rec, force=True) and rec["state"] == "fail" and failed is None:
                 failed = rec["browser"]  # engine gagal pertama, urutan psm_e2e_browsers
         if failed is not None:
-            self._fire(f"fail-fast after {ver}:{failed}")
+            self._fire(f"fail-fast after {self.ver_of[ver]}:{failed}")
 
     def _reap(self, fut):
         ver = self.running.pop(fut)
@@ -1838,7 +1906,7 @@ class _SlotRun:
         nya masih jalan tetap di `running`, jadi finish() tak menulis DONE selagi anaknya masih
         menulis log."""
         fut_of = {v: f for f, v in self.running.items()}
-        for ver in self.versions:
+        for ver in self.units:
             if ver in self.settled or ver in self.queue or ver not in self.admitted:
                 continue
             fut = fut_of.get(ver)
@@ -1860,7 +1928,7 @@ class _SlotRun:
                 self.log(f"dihentikan: versi {ver} belum selesai — sel "
                          f"{', '.join(self.engines_of[ver])} = stopped")
                 for e in self.engines_of[ver]:
-                    self._append(build_record(self.pl, ver, e, vres=None, cell=None,
+                    self._append(build_record(self.pl, self.ver_of[ver], e, vres=None, cell=None,
                                               reason="stopped", admitted=self.admitted[ver],
                                               ctx=self.ctx, run_id=run_id,
                                               wait=self.wait_res.get(ver),
@@ -1970,14 +2038,14 @@ class _SlotRun:
         # Tiap log versi antre dikosongkan lalu LANGSUNG membuka wait-slots, jadi log antre tak
         # pernah sunyi; pembersihan jalan di dalam fase itu (di luar jam no-slots).
         self.note = "cleanup-orphans running"
-        for ver in self.versions:
+        for ver in self.units:
             self.fl.progress_reset(self.logs[ver])
             self.queue.append(ver)
-            self.waits[ver] = self.fl.wait_phase(self.logs[ver], ver, "wait-slots",
+            self.waits[ver] = self.fl.wait_phase(self.logs[ver], self.ver_of[ver], "wait-slots",
                                                  self._wait_detail).start()
         self._cleanup()
         self.wait_since = time.time()
-        self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.versions)))
+        self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.units)))
         # Teardown (CAP-5): keeper owner ini untuk module ini — run tanpa --warm: semua versi;
         # run --warm: versi lain — dihentikan DI DALAM wait-slots pertama, sebelum hitungan
         # pertama; lalu lookup run --warm yang menetapkan kind sel.
@@ -2648,7 +2716,7 @@ class _SlotRun:
         if self.kw_phase is not None:
             self.kw_phase.end("stopped" if mode == "stopped" else "cancelled")  # idempoten
         in_flight = set(self.running.values())
-        for ver in self.versions:
+        for ver in self.units:
             if ver in self.done_written or ver in in_flight:
                 continue
             self._close_wait(ver, "stopped" if mode == "stopped" else "cancelled")
@@ -2728,9 +2796,12 @@ def run_e2e(args, extra, log):
     fl.job_register(job_id, module=module_name, layer="e2e",
                     versions=",".join(v for v, _e in inp["cells"]))
     run = _SlotRun(args, inp, extra, script, job_id, module_name, log, fl, pl)
-    log(f"log kemajuan: {progress_file(args.reports_dir, args.module, 'e2e', '<versi>')}")
+    log(f"log kemajuan: {e2e_progress_file(args.reports_dir, args.module, '<versi>', '<browser>' if run.isolated else None)}")
+    log(f"mode browser: {inp['browser_mode']} — "
+        + ("satu container per sel (versi, browser), sel serentak di bawah cap slot"
+           if run.isolated else "satu container per versi, browser berbagi toko (CAP-7)"))
     if args.verbose:
-        log(f"lapis e2e: {len(run.versions)} versi, {run.slots} slot sedaemon, batas tunggu "
+        log(f"lapis e2e: {len(run.units)} unit, {run.slots} slot sedaemon, batas tunggu "
             f"{run.limit}s")
     children_reset()
     stopping = False

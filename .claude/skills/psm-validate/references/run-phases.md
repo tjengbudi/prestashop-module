@@ -90,8 +90,10 @@ bukan bukti, jadi kelas diuji dulu sebelum boleh melewati rerun:
 ## Pantau run Docker (anti-macet)
 
 Skrip lapis Docker (flashlight/e2e/scenario) menulis satu baris per kejadian ke log kemajuan.
-`ps-run-layer.py` menurunkan path-nya per versi — `<psm_reports_dir>/<module>-<lapis>-<versi>.progress.log`
-(dicetak ke stderr di awal run); skrip yang dipanggil langsung butuh `--progress-file <path>`.
+`ps-run-layer.py` menurunkan path-nya per versi — `<psm_reports_dir>/<module>-<lapis>-<versi>.progress.log`;
+Lapis 4 mode browser `isolated` (default, Mode browser di bawah) per **sel** —
+`<psm_reports_dir>/<module>-e2e-<versi>-<browser>.progress.log` (dicetak ke stderr di awal run,
+bersama baris `mode browser: …`); skrip yang dipanggil langsung butuh `--progress-file <path>`.
 File dikosongkan tiap run baru.
 
 ```
@@ -122,7 +124,13 @@ running` / `stopping keepers` (menghentikan keeper sesi ini, Container warm) / `
 pending`. Tak pernah `SLOW`: lamanya = lamanya fase yang ditunggu,
 yang punya batasnya sendiri. Versi yang di-fail-fast: log = satu baris `DONE rc=not-run …`.
 
-**Browser paralel** (Lapis 4, versi diadmisi biaya n — Slot sedaemon di bawah): sesudah
+**Mode browser** (Lapis 4, `psm_e2e_browser_mode` di `<cfg>`): `isolated` (default) = satu
+container per sel (versi, browser) — tiap sel anak satu-engine sendiri berbiaya 1 slot, sel-sel
+jalan serentak di bawah cap, log per sel, tanpa `snapshot-db`/`lock-wait`/`barrier-wait`/
+`rerun-seq` (toko tak dibagi, jadi tak ada temuan `parallel_only`); rekaman `browser_mode:
+isolated`. `shared` (opt-in, untuk membandingkan) = mode lama di bawah: satu container per versi.
+
+**Browser paralel** (Lapis 4 mode `shared`, versi diadmisi biaya n — Slot sedaemon di bawah): sesudah
 `warmup-bo` proses versi mengambil `snapshot-db`, lalu tiap engine di-drive worker sendiri yang
 menulis ke log versi yang sama — baris worker ber-`pid` lain (job & run sama), nama fasenya
 menyebut engine (`browser:<engine>`, `lock-wait:<engine>`, `barrier-wait:<engine>`), dan worker
@@ -239,8 +247,10 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   cakupan-run terbaru (`e2e_cells_arg` null → tanpa run); jangan pernah memilih sel atau tier
   dengan judgment. Tiap run dingin, kecuali langkah `focus` interaktif yang plan-nya memberi
   `e2e_warm: true` — satu-satunya kasus yang menambah `--warm` (Container warm, di bawah; headless
-  tak pernah); skenario penuh kecuali `e2e_scenarios: failed-only`; satu boot per versi — browser paralel bila versi diadmisi biaya n,
-  berurutan dengan reset ke snapshot di antara engine bila biaya 1 (Slot sedaemon, di bawah).
+  tak pernah); skenario penuh kecuali `e2e_scenarios: failed-only`; mode `isolated` (default):
+  satu container per sel, sel serentak di bawah cap slot; mode `shared`: satu boot per versi —
+  browser paralel bila versi diadmisi biaya n, berurutan dengan reset ke snapshot di antara engine
+  bila biaya 1 (Slot sedaemon, di bawah).
   `e2e_scenarios: failed-only` menambah `--scenarios-from-failed` (flag ps-run-layer, jadi selalu
   sebelum `--`; interaktif saja — headless tak pernah memberinya): ps-run-layer membaca failed set
   rekaman `scenario_set: full` konklusif (pass/fail) terbaru sel itu — rekaman full
@@ -311,7 +321,7 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   berkata `docker count failed` — memperbaiki Docker; **tak pernah** dengan install
   (`--allow-image-pull`, `playwright install`).
 - **`parallel-unconfirmed`**, **`sequential-reset`**, **`crash`** worker (rekaman `inconclusive`;
-  plan: `inconclusive`): alasan infra (Sebab infra per versi, di atas), tak pernah lulus.
+  plan: `inconclusive`; hanya mode `shared` — mode `isolated` tak pernah menghasilkannya): alasan infra (Sebab infra per versi, di atas), tak pernah lulus.
   `parallel-unconfirmed` = run browser paralel punya temuan yang wajib dikonfirmasi sekuensial,
   tapi `snapshot-db`, health container, atau reset (`reset-db`/`reset-files`/`reset-opcache`/
   `wait-http` — termasuk 5xx sesudah reset padahal boot pertama < 500, entri `wait-http: HTTP 5xx
@@ -337,8 +347,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   lebih lama mendapat prioritas: tiap run hidup yang menunggu lebih dulu dicadangkan 1 slot
   (token `reserve:<job>=1` di `ALIVE wait-slots`). `--cleanup-orphans` otomatis diulang paling
   sering tiap 5 menit selama masih ada versi antre. Container Lapis 2/5 tak dihitung (mereka tetap
-  `--jobs`). Biaya: versi yang men-drive n browser diadmisi biaya n (browser paralel dalam satu
-  boot) bila n slot bebas, else biaya 1 dengan `--sequential-browsers` (berurutan, reset di
+  `--jobs`). Biaya mode `isolated`: 1 per sel (satu container tiap sel). Biaya mode `shared`:
+  versi yang men-drive n browser diadmisi biaya n (browser paralel dalam satu boot) bila n slot bebas, else biaya 1 dengan `--sequential-browsers` (berurutan, reset di
   antara engine); `ps-e2e-run.py` langsung berlabel n bila paralel, else 1. Versi yang salah
   satu sel terkonfigurasinya punya rekaman terbaru `parallel-unconfirmed`, atau rekaman terbaru
   ber-`browser_mode: parallel` dgn reason `crash` (worker) / `launch-error` (juga histori tak
@@ -352,8 +362,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   satu-satunya baca histori yang sah (`screenshots`, `boot` dan `scenario_set` baris terbaru).
   Sel `partial` tak pernah ditinjau; panggilan `--scenarios-from-failed` yang tercap `full`
   (fallback, atau seleksi = set penuh) adalah run dingin penuh biasa dan ditinjau. Run dir berstempel ada di baris stderr
-  `screenshots:`; di bawahnya `<ver>/`, mode paralel `<ver>/<engine>/` atau, sesudah pass
-  konfirmasi, `<ver>/<engine>-seq/`. Cacat
+  `screenshots:`; di bawahnya `<ver>/` (mode `isolated`: `<ver>/<engine>-<skenario>-*.png`),
+  mode `shared` paralel `<ver>/<engine>/` atau, sesudah pass konfirmasi, `<ver>/<engine>-seq/`. Cacat
   yang kamu yakini memblok → read-merge ke `<psm_reports_dir>/<module>-visual-pending.json`
   (bentuk `findings` seperti file adversarial; tiap entri bertanda `session` `<t>` dan
   `source_fingerprint` baris output run-nya). Tak pernah mengubah state sel atau memicu

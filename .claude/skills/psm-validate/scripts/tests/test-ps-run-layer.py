@@ -1073,9 +1073,14 @@ class E2EChild:
 
 def _cfg(tmp, versions="1.7.8,8.1,9.1", browsers="chromium,firefox", name="psm-config.json",
          **more):
+    """Config test Lapis 4. Test lama (CAP-3/5/7) memegang mode `shared` — satu container per
+    versi — supaya tetap jadi regresi mode opt-in itu; mode default `isolated` diuji
+    `test_e2e_isolated_*` (key absen, atau `psm_e2e_browser_mode=None` di sini = absen)."""
     p = Path(tmp) / name
-    data = {"psm_target_versions": versions, "psm_e2e_browsers": browsers}
+    data = {"psm_target_versions": versions, "psm_e2e_browsers": browsers,
+            "psm_e2e_browser_mode": "shared"}
     data.update(more)
+    data = {k: v for k, v in data.items() if v is not None}
     p.write_text(json.dumps(data), encoding="utf-8")
     return str(p)
 
@@ -2579,6 +2584,175 @@ def test_e2e_cap7_admission():
     return ok
 
 
+def _iso_cfg(tmp, **more):
+    """Config mode default `isolated` (key absen)."""
+    return _cfg(tmp, psm_e2e_browser_mode=None, **more)
+
+
+def _unit_of(cmd):
+    """`<ver>:<engines>` satu anak (versi + --engines)."""
+    return f"{_ver_of(cmd)}:{cmd[cmd.index('--engines') + 1]}"
+
+
+def _cell_log(rep, ver, browser):
+    p = Path(rep) / f"mymod-e2e-{ver}-{browser}.progress.log"
+    return p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+
+
+def test_e2e_isolated_default():
+    """Mode browser default `isolated` (cell-contract.md > Runner > Browser mode): satu anak
+    satu-engine per sel (biaya 1, tanpa --sequential-browsers), -o & log kemajuan per sel,
+    rekaman `browser_mode: isolated`, histori parallel-unconfirmed tak memaksa apa pun."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _iso_cfg(tmp)
+        _seed_hist(rep, "8.1", "firefox", "parallel-unconfirmed")
+        fake = E2EChild()
+        rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells", SIX, more=["--slots", "6"]),
+                                 fake, usage=_usage(0))
+        units = sorted(_unit_of(c) for c in fake.cmds)
+        ok &= check("isolated: enam anak, satu per sel, masing-masing satu engine",
+                    rc == 0 and units == sorted(f"{v}:{b}" for v in ("9.1", "8.1", "1.7.8")
+                                                for b in ("chromium", "firefox")))
+        ok &= check("isolated: tiap anak --slot-cost 1, tanpa --sequential-browsers",
+                    all(c[c.index("--slot-cost") + 1] == "1" and "--sequential-browsers" not in c
+                        for c in fake.cmds))
+        outs = [_out_of(c) for c in fake.cmds]
+        logs = [c[c.index("--progress-file") + 1] for c in fake.cmds]
+        runs = [c[c.index("--run-id") + 1] for c in fake.cmds]
+        ok &= check("isolated: -o, --progress-file dan klaim --run-id unik per sel",
+                    len(set(outs)) == 6 and len(set(logs)) == 6 and len(set(runs)) == 6)
+        ok &= check("isolated: log kemajuan per sel <module>-e2e-<ver>-<browser>.progress.log",
+                    sorted(Path(x).name for x in logs)
+                    == sorted(f"mymod-e2e-{v}-{b}.progress.log" for v in ("9.1", "8.1", "1.7.8")
+                              for b in ("chromium", "firefox"))
+                    and all(_tok(ln)[0] for ln in _cell_log(rep, "8.1", "firefox")))
+        recs = [_hist(rep, v, b)[-1] for v in ("9.1", "8.1", "1.7.8")
+                for b in ("chromium", "firefox")]
+        ok &= check("isolated: rekaman browser_mode `isolated`, pass, kunci rekaman persis",
+                    all(r["browser_mode"] == "isolated" and r["state"] == "pass"
+                        and set(r) == RECORD_FIELDS for r in recs))
+        ok &= check("isolated: histori parallel-unconfirmed tak dibaca untuk memaksa sekuensial",
+                    "parallel-unconfirmed" not in err and "--sequential-browsers" not in err)
+        ok &= check("isolated: mode dicetak di stderr; baris output memuat keenam sel",
+                    "mode browser: isolated" in err
+                    and sorted(_line(out)["appended"]) == sorted(
+                        f"{v}:{b}" for v in ("9.1", "8.1", "1.7.8")
+                        for b in ("chromium", "firefox")))
+    # Slot terbatas: --slots 2 -> paling banyak dua container sel serentak
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _iso_cfg(tmp)
+        live, peak = [0], [0]
+        lock = __import__("threading").Lock()
+        fake = E2EChild()
+
+        def spawn(cmd):
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            try:
+                time.sleep(0.1)
+                return fake(cmd)
+            finally:
+                with lock:
+                    live[0] -= 1
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium+firefox,8.1:chromium",
+                                        more=["--slots", "2"]), spawn, usage=_usage(0))
+        ok &= check("isolated --slots 2: tiga sel jalan, paling banyak dua serentak, sel ketiga "
+                    "menunggu wait-slots", rc == 0 and len(fake.cmds) == 3 and peak[0] == 2
+                    and _hist(rep, "8.1", "chromium")[0]["phase_durations"]["wait-slots"]
+                    ["seconds"] > 0)
+    # Satu sel per versi (mis. --cells 9.1:chromium): kunci unit tetap versi, log tetap per sel
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _iso_cfg(tmp)
+        fake = E2EChild()
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium"), fake)
+        ok &= check("isolated satu sel: satu anak, log mymod-e2e-9.1-chromium.progress.log",
+                    rc == 0 and len(fake.cmds) == 1
+                    and Path(fake.arg("--progress-file")[0]).name
+                    == "mymod-e2e-9.1-chromium.progress.log"
+                    and _hist(rep, "9.1", "chromium")[0]["browser_mode"] == "isolated")
+    return ok
+
+
+def test_e2e_isolated_failfast():
+    """Fail-fast di mode isolated: sel gagal pertama (urutan selesai) -> sel antre `not-run`
+    `fail-fast after <ver>:<browser>`, sel in-flight (browser lain versi yang sama) selesai;
+    log sel yang tak dimulai = satu baris DONE rc=not-run; exit 3."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _iso_cfg(tmp)
+        def behave(v, e):
+            if (v, e) == ("9.1", ["chromium"]):
+                return _child_payload(v, e, kind="fail"), 3
+            time.sleep(0.4)  # 9.1:firefox masih in-flight saat 9.1:chromium di-reap
+            return _child_payload(v, e), 0
+        fake = E2EChild(behave)
+        rc, _err, out = _run_full(_e2e(rep, m, cfg, "--cells",
+                                       "9.1:chromium+firefox,8.1:chromium+firefox",
+                                       more=["--slots", "2"]), fake, usage=_usage(0))
+        ok &= check("isolated fail-fast: exit 3, hanya kedua sel 9.1 di-spawn",
+                    rc == 3 and sorted(_unit_of(c) for c in fake.cmds)
+                    == ["9.1:chromium", "9.1:firefox"])
+        ok &= check("isolated fail-fast: 9.1:firefox (in-flight) selesai & di-append pass",
+                    [r["state"] for r in _hist(rep, "9.1", "firefox")] == ["pass"])
+        nr = [_hist(rep, "8.1", b)[0] for b in ("chromium", "firefox")]
+        ok &= check("isolated fail-fast: 8.1 x2 not-run `fail-fast after 9.1:chromium`",
+                    all((r["state"], r["reason"]) == ("not-run", "fail-fast after 9.1:chromium")
+                        for r in nr) and all(r["browser_mode"] is None for r in nr))
+        ok &= check("isolated fail-fast: log sel 8.1 = satu baris DONE rc=not-run",
+                    all([_tok(ln) for ln in _cell_log(rep, "8.1", b)]
+                        == [("DONE", "rc=not-run fail-fast after 9.1:chromium")]
+                        for b in ("chromium", "firefox")))
+        ok &= check("isolated fail-fast: appended memuat keempat sel",
+                    sorted(_line(out)["appended"]) == ["8.1:chromium", "8.1:firefox",
+                                                       "9.1:chromium", "9.1:firefox"])
+    # no-slots: cap penuh sampai batas -> tiap sel antre no-slots, log per sel DONE rc=no-slots
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _iso_cfg(tmp)
+        fake = E2EChild()
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium+firefox",
+                                        more=["--slots", "1"],
+                                        extra=["--startup-timeout", "0"]), fake,
+                                   usage=_usage(1, [{"job": "x", "host": "h", "cost": 1,
+                                                     "run": "r"}]))
+        ok &= check("isolated no-slots: tak ada anak, kedua sel inconclusive no-slots, exit 1",
+                    rc == 1 and fake.cmds == []
+                    and all(_hist(rep, "9.1", b)[0]["reason"] == "no-slots"
+                            for b in ("chromium", "firefox"))
+                    and all(_tok(_cell_log(rep, "9.1", b)[-1]) == ("DONE", "rc=no-slots")
+                            for b in ("chromium", "firefox")))
+    return ok
+
+
+def test_e2e_browser_mode_config():
+    """`psm_e2e_browser_mode`: absen/kosong = isolated; `shared` = satu anak per versi (CAP-7);
+    strip + huruf kecil; nilai lain / bukan string = exit 2 menyebut key-nya, tanpa spawn."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        for val, want in (("", 6), (" Isolated ", 6), ("SHARED", 3)):
+            cfg = _cfg(tmp, name=f"c-{len(val)}-{want}.json", psm_e2e_browser_mode=val)
+            fake = E2EChild()
+            rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", SIX, more=["--slots", "6"]),
+                                       fake, usage=_usage(0))
+            ok &= check(f"psm_e2e_browser_mode {val!r}: {want} anak", rc == 0
+                        and len(fake.cmds) == want)
+        for val in ("parallel", "per-cell", 1, ["isolated"]):
+            cfg = _cfg(tmp, name="bad.json", psm_e2e_browser_mode=val)
+            fake = E2EChild()
+            rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells", SIX), fake)
+            ok &= check(f"psm_e2e_browser_mode {val!r}: exit 2 menyebut key, tanpa spawn/output",
+                        rc == 2 and "psm_e2e_browser_mode" in err and fake.cmds == []
+                        and out.strip() == "")
+    return ok
+
+
 def test_e2e_cap7_unconfirmed_history():
     """I/O 'Unconfirmed history': rekaman TERBARU satu sel terkonfigurasi ber-reason
     `parallel-unconfirmed` -> biaya 1 `--sequential-browsers`, berapa pun slot bebas."""
@@ -3262,6 +3436,33 @@ def test_e2e_warm_start():
                     rc == 1 and keeper.cmds == [] and [x["reason"] for x in recs] == ["no-slots"])
     return ok
 
+
+
+def test_e2e_isolated_warm():
+    """Mode isolated + `--warm` (satu sel): keeper per versi tetap satu, iterasi satu engine;
+    keeper-wait & DONE di log PER SEL; rekaman `boot: warm`, `browser_mode: isolated`, tak
+    pernah gate-grade."""
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        cfg = _cfg(tmp, versions="8.1,9.1", psm_e2e_browser_mode=None)
+        keeper = FakeKeeper(_act_session(m), delay=0.15)
+        fake = _warm_child()
+        rc, _err, _out = _run_full(_warm_argv(rep, m, cfg), fake, keeper=keeper, stop=StopRec(),
+                                   liveness=_live)
+        r = (_hist(rep, "9.1", "chromium") or [{}])[0]
+        toks = [_tok(ln)[0] for ln in _cell_log(rep, "9.1", "chromium")]
+        ok &= check("isolated warm: satu keeper, satu iterasi, tanpa anak dingin",
+                    rc == 0 and len(keeper.cmds) == 1 and len(_iter_cmds(fake)) == 1
+                    and _cold_cmds(fake) == [])
+        ok &= check("isolated warm: rekaman boot warm, browser_mode isolated, bukan gate-grade",
+                    r.get("boot") == "warm" and r.get("browser_mode") == "isolated"
+                    and not PL.is_gate_grade(r, PL.source_fingerprint(m, rep), r.get("image_tag")))
+        ok &= check("isolated warm: log per sel memuat keeper-wait & DONE; log per versi tak ada",
+                    "DONE" in toks and any("keeper-wait" in ln
+                                           for ln in _cell_log(rep, "9.1", "chromium"))
+                    and not (Path(rep) / "mymod-e2e-9.1.progress.log").exists())
+    return ok
 
 def _reuse_seed(m, wid="mymod-e2e-warm-1200-aaaa", **over):
     def seed(warm_dir):
@@ -5186,6 +5387,9 @@ def main():
                      ("test_e2e_tier_bad_input", test_e2e_tier_bad_input),
                      ("test_e2e_tier_stamped", test_e2e_tier_stamped),
                      ("test_e2e_tier_passthrough", test_e2e_tier_passthrough),
+                     ("test_e2e_isolated_default", test_e2e_isolated_default),
+                     ("test_e2e_isolated_failfast", test_e2e_isolated_failfast),
+                     ("test_e2e_browser_mode_config", test_e2e_browser_mode_config),
                      ("test_e2e_cap7_admission", test_e2e_cap7_admission),
                      ("test_e2e_cap7_unconfirmed_history", test_e2e_cap7_unconfirmed_history),
                      ("test_e2e_cap7_child_set_states", test_e2e_cap7_child_set_states),
@@ -5195,6 +5399,7 @@ def main():
                       test_e2e_cap4_scenarios_from_failed),
                      ("test_e2e_cap4_bad_input", test_e2e_cap4_bad_input),
                      ("test_e2e_warm_start", test_e2e_warm_start),
+                     ("test_e2e_isolated_warm", test_e2e_isolated_warm),
                      ("test_e2e_warm_reuse", test_e2e_warm_reuse),
                      ("test_e2e_warm_lease_touch", test_e2e_warm_lease_touch),
                      ("test_e2e_warm_keeper_start", test_e2e_warm_keeper_start),

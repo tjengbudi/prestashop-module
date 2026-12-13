@@ -777,6 +777,12 @@ def main():
             Path(__file__).resolve().parent.parent / "ps-run-layer.py", "DEFAULT_E2E_WARM_TTL")
         ok &= check("drift: DEFAULT_E2E_WARM_TTL ps-run-layer == psm_e2e_warm_ttl",
                     "psm_e2e_warm_ttl" in D and str(warm_ttl_default) == str(D["psm_e2e_warm_ttl"]))
+        # Mode browser Lapis 4 (cell-contract.md > Runner > Browser mode): default ps-run-layer
+        # dipakai saat psm_e2e_browser_mode kosong/absen — wajib sama dgn resolver.
+        mode_default = _literal_const(
+            Path(__file__).resolve().parent.parent / "ps-run-layer.py", "DEFAULT_E2E_BROWSER_MODE")
+        ok &= check("drift: DEFAULT_E2E_BROWSER_MODE ps-run-layer == psm_e2e_browser_mode",
+                    "psm_e2e_browser_mode" in D and mode_default == D["psm_e2e_browser_mode"])
         # customization-2: psm_reports_dir dulu required=True tanpa default kanonik skrip,
         # jadi janji SKILL "resolver absen -> default skrip" tak bisa ditepati. Default skrip
         # bentuk TANPA token; resolver ber-token {project-root}/... -> bandingkan sesudah strip.
