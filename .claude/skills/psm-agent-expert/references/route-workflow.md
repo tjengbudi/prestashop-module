@@ -9,6 +9,7 @@ Pemetaan maksud → workflow (panggil dengan nama skill-nya):
 | "module-ku jalan nggak di 8/9", buat compatible lintas versi | `psm-cross-version` |
 | "bikin module baru" | `psm-scaffold` |
 | "perkaya module ini", "kembangkan lebih jauh dalam topik yang sama" | `psm-ideate` |
+| "rencanakan saja, jangan terapkan", rencana fungsi untuk direview dulu | `psm-plan` (lalu `psm-develop` menerapkannya) |
 | "tambah fitur/fungsi ke module yang ada" | `psm-develop` |
 | "cek/validasi module", audit sebelum rilis | `psm-validate` |
 | "module-ku lambat", optimasi performa / tuning cache-service | `psm-optimize` |

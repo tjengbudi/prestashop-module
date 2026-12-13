@@ -1103,8 +1103,7 @@ def main():
             module_dir = Path(args.module).resolve()
             fingerprint = pl.e2e_fingerprint(module_dir, args.reports_dir,
                                              pl.config_extra_modules(args.config))
-            layers_fp = (pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
-                         if args.release else None)
+            layers_fp = pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
             current_notes = pl._e2e_scenario_notes(module_dir)
             shadow_events = pl.read_shadow_log(args.reports_dir, module_dir.name)
             enabled_classes = (pl.configured_incremental_classes(args.config,
@@ -1115,6 +1114,7 @@ def main():
                                        release_session=args.session if args.release else None)
         else:
             shadow_events, enabled_classes = [], set()
+            fingerprint = layers_fp = None
             cells = evaluate_e2e_cells(None, None, target_versions, cfg_browsers, None,
                                        tag_map, None)
     except pl.PlanInputError as e:
@@ -1217,6 +1217,11 @@ def main():
         "e2e_browsers_run": e2e["e2e_browsers_run"],
         "e2e_phase_durations": e2e["e2e_phase_durations"],
     }
+    if args.reports_dir:
+        # Sidik isi module yang divonis: pemanggil (mis. baseline psm-optimize) memakai ulang
+        # vonis terbaru hanya bila isinya masih sama — tanpa memvalidasi ulang dari nol.
+        result["source_fingerprint"] = fingerprint
+        result["layers_fingerprint"] = layers_fp
     if args.release:
         if any(release_notes.values()):
             result["ready"] = False

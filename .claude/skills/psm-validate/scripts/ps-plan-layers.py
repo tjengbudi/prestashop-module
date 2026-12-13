@@ -40,7 +40,17 @@ jadi `blocked-by-scope`. Kedua mode memancarkan `e2e_step`, `e2e_tier`, `e2e_foc
 `phase1_reuse`; mode `--per-version` juga `per_version[V].phase1_reuse`/`clean` (Lapis 1/2/5
 V dinilai lewat fungsi lapis ps-aggregate, dimuat malas). Orkestrator menjalankan PERSIS
 `e2e_cells_arg` dgn `--tier <e2e_tier>`, tak pernah memilih tier dgn judgment. Canary
-`psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2).
+`psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2). Tier 0 menguji
+GRUP canary = semua browser terkonfigurasi versi canary (`cold-canary` = sel grup itu yang belum
+berbukti lulus, satu container per sel, serentak); `gate` (tier 1) baru turun bila seluruh grup
+canary berbukti lulus (atau not-gradeable) dan tak ada sel gagal, jadi tier 1 = versi lain saja.
+
+Orkestrator (additif, mode `--per-version`): `adversarial` = reuse Lapis 3 kanonik (+ cek
+`reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `spawn`; dan
+`next_commands` = baris perintah persis langkah berikutnya (plan ulang dgn `--host`, Lapis 1
+satu pass, Lapis 2/5 versi tuan rumah & versi lain + `ps-watch.py`, langkah E2E, gabung lensa,
+wrap-up). `--headless` membuang flag interaktif-saja dari perintah itu. Satu panggilan plan
+cakupan-run per iterasi cukup (run-phases.md > Plan cakupan-run dan `next_commands`).
 
 Sesi: `--new-session` mencetak token acak [a-z0-9]{16} (flag lain apa pun = exit 2);
 selain itu `--session <token>` wajib (absen/salah bentuk = exit 2); dipakai langkah
@@ -1130,7 +1140,9 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
 
     Langkah, yang pertama cocok menang (cell-contract.md > Plan): 1 `done`, 2
     `blocked-not-gradeable`, 3 `blocked-infra`, 4 `gate`, 5 `cold-version`, 6 `cold-canary`,
-    7 `focus`. Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
+    7 `focus`. Grup canary = sel versi canary (semua browser): `gate` butuh seluruh grup lulus;
+    `cold-canary` men-drive sel grup yang belum lulus, juga pada run canary PERTAMA (canary
+    tanpa kegagalan tercatat). Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
     run: `e2e_next_cells` hanya sel di dalam scope_versions x scope_browsers; bila langkah
     ber-tier tersaring kosong -> `blocked-by-scope` (tier langkah yang diblok).
 
@@ -1156,6 +1168,11 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
         ok47[c] = passing[c] or not_gradeable[c]
         failing[c] = is_failing(recs)
     focus = _focus_cell(cells, hist, canary)
+    # Grup canary = SEMUA browser terkonfigurasi versi canary (tier 0 men-drive-nya serentak, satu
+    # container per sel); tier 1 = versi lain saja. `psm_e2e_canary` tetap memilih versi tuan
+    # rumah dan sel fokus default (browser-nya = pemutus seri).
+    cver = split_cell(canary)[0]
+    group = [c for c in cells if split_cell(c)[0] == cver]
 
     def newest_fresh_conclusive(c):
         return _newest(hist[c][0], lambda r: is_fresh(r, fingerprint, tags[c])
@@ -1179,16 +1196,19 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
                 infra[c] = cause
         if infra:
             step, causes, required = "blocked-infra", infra, list(infra)
-        elif ok47[canary] and not any(failing.values()):
+        elif all(ok47[c] for c in group) and not any(failing.values()):
             step, required = "gate", [c for c in cells if not ok47[c]]
         elif focus != canary and is_pass(newest_fresh_conclusive(focus)):
             fver = split_cell(focus)[0]
             step, required = "cold-version", [c for c in cells if split_cell(c)[0] == fver]
-        elif (not any(failing[c] for c in cells if c != canary) and not ok47[canary]
-              and (is_pass(newest_fresh_conclusive(canary))
+        elif (not any(failing[c] for c in cells if c != canary)
+              and not all(ok47[c] for c in group)
+              and (ok47[canary]
+                   or not has_recorded_failure(hist[canary][0])
+                   or is_pass(newest_fresh_conclusive(canary))
                    or (newest_fresh_conclusive(canary) is None
                        and is_pass(newest_cold_full(hist[canary][0]))))):
-            step, required = "cold-canary", [canary]
+            step, required = "cold-canary", [c for c in group if not ok47[c]]
         else:
             step, required = "focus", [focus]
 
@@ -1645,6 +1665,206 @@ def _parse_scope_versions(raw):
     return out
 
 
+# --- Lapis 3 di output per-versi & next_commands (additif) -------------------------------
+# Satu panggilan plan cakupan-run (--per-version) per iterasi menjawab semua yang dulu butuh
+# dua panggilan (plan loop V + plan kanonik untuk reuse adversarial) dan prosa perakit
+# perintah: `adversarial` (reuse kanonik Lapis 3 + cek multistore + kembalian lensa yang
+# menunggu digabung) dan `next_commands` (baris perintah persis langkah berikutnya). Fungsi di
+# bawah murni tambahan: derivasi lapis/tier di atas tak disentuh.
+LENSES = ("sec", "cart", "xver", "perf")
+MULTISTORE_VALUES = ("ya", "tidak", "none")
+DOCKER_RUN_LAYERS = ("flashlight", "scenario")
+COMBINED_RUN_LAYER = "flashlight,scenario"   # = ps-run-layer COMBINED_LAYER
+
+
+def lens_path(reports_dir, module_name, lens, layers_fp, session):
+    """Path kembalian SATU lensa Lapis 3:
+    `<reports>/<module>-lens-<lensa>-<session>-<layers_fp[:16]>.json`.
+
+    Fingerprint di nama = isi cakupan "layers" saat lensa di-spawn; sesi = token run itu. Lensa
+    yang di-spawn atas isi lain atau di sesi lain tak pernah terbaca sebagai kembalian sekarang
+    (ps-wrap-up membuangnya — mode rilis hanya menerima review sesi ini), dan perbaikan spec
+    E2E/dokumentasi tak mengubah nama — kembalian tetap sah lintas loop-balik spec-only
+    (adversarial-lens.md > Gabung)."""
+    if lens not in LENSES:
+        raise ValueError(f"lensa tak dikenal: {lens!r}")
+    return Path(reports_dir) / f"{module_name}-lens-{lens}-{session}-{layers_fp[:16]}.json"
+
+
+def lens_files(reports_dir, module_name, layers_fp, session):
+    return {lens: str(lens_path(reports_dir, module_name, lens, layers_fp, session))
+            for lens in LENSES}
+
+
+def pending_lenses(reports_dir, module_name, layers_fp, session):
+    """Lensa yang kembaliannya sudah ditulis (sesi & isi sekarang) tapi belum digabung."""
+    return [lens for lens in LENSES
+            if lens_path(reports_dir, module_name, lens, layers_fp, session).is_file()]
+
+
+def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, layers_fp, session,
+                       *, release_session=None, multistore=None):
+    """Reuse Lapis 3 kanonik (= `layers.adversarial` mode kanonik) + cek multistore.
+
+    `multistore` (ya|tidak|none, keputusan efektif) diberi -> reuse juga menuntut
+    `reviewed.multistore` file adversarial sama (key absen = file pra-fitur, tak pernah sama);
+    None -> tak dicek (`multistore_checked: false`, orkestrator membandingkan sendiri).
+    `spawn` = keempat lensa perlu di-spawn: tak reuse dan belum ada kembalian lensa atas isi
+    sekarang (lensa yang masih jalan = state orkestrator, tak terlihat di sini)."""
+    path = Path(reports_dir) / f"{module_name}-adversarial.json"
+    entry = plan_layer(path, requested, src_mtime, rel, provenance=None, current=layers_fp,
+                       release_session=release_session)
+    entry = dict(entry, multistore_checked=multistore is not None)
+    if multistore is not None and entry["reuse"]:
+        try:
+            reviewed = json.loads(path.read_text(encoding="utf-8")).get("reviewed")
+        except (OSError, json.JSONDecodeError, AttributeError):
+            reviewed = None
+        got = reviewed.get("multistore") if isinstance(reviewed, dict) else None
+        if got != multistore:
+            entry.update(reuse=False, reason=f"keputusan multistore review ({got or 'absen'}) "
+                                             f"!= keputusan efektif ({multistore})")
+    pending = pending_lenses(reports_dir, module_name, layers_fp, session)
+    entry.update(pending_lenses=pending,
+                 lens_files=lens_files(reports_dir, module_name, layers_fp, session),
+                 spawn=not entry["reuse"] and not pending)
+    return entry
+
+
+def _cmd(script, *args):
+    import shlex
+    return shlex.join(["uv", "run", str(Path(__file__).resolve().parent / script),
+                       *[str(a) for a in args]])
+
+
+def _passthrough_tags(explicit):
+    out = []
+    if explicit.get("tag_map"):
+        out += ["--tag-map", explicit["tag_map"]]
+    if explicit.get("extra_tag_map"):
+        out += ["--extra-tag-map", explicit["extra_tag_map"]]
+    return out
+
+
+def _rule_flags(explicit):
+    out = []
+    if explicit.get("rules"):
+        out += ["--rules", explicit["rules"]]
+    if explicit.get("extra_rules"):
+        out += ["--extra-rules", explicit["extra_rules"]]
+    return out
+
+
+def _watch_cmd(reports_dir, module_path, pairs):
+    """ps-watch atas log PERSIS run-run ini ((lapis, versi)), nama dari pemiliknya."""
+    if not pairs:
+        return None
+    rl = load_sibling(Path(__file__).resolve().parent / "ps-run-layer.py", "ps_run_layer")
+    return _cmd("ps-watch.py", *[rl.progress_file(reports_dir, module_path, layer, ver)
+                                 for layer, ver in pairs])
+
+
+def host_version(requested, cfg_versions, focus_cell, host=None):
+    """Versi tuan rumah: `--host` bila diberi, else versi e2e_focus_cell; di luar cakupan ->
+    versi tercakup pertama urut numerik (cell-contract.md > Plan > Phase 1)."""
+    if host:
+        return host
+    fver = split_cell(focus_cell)[0] if focus_cell else None
+    if fver in requested:
+        return fver
+    ordered = [v for v in cfg_versions if v in requested]
+    return ordered[0] if ordered else requested[0]
+
+
+def build_next_commands(ctx, per_version, tier, adversarial):
+    """Baris perintah persis langkah berikutnya (run-phases.md > Fase 1/2). Murni atas `ctx`.
+
+    ctx: module_path, reports_dir, session, config, release, headless, multistore, explicit
+    (flag eksplisit: tag_map, extra_tag_map, rules, extra_rules, browsers), requested,
+    cfg_versions, host. Lapis 1 = satu pass `--per-version` atas SEMUA versi terkonfigurasi
+    (per-versi + kanonik). Lapis 2/5 basi: perintah versi tuan rumah (`host_layers`) dan
+    perintah versi lain (`other_layers`): versi yang Lapis 2 DAN 5-nya basi dapat satu run gabungan
+    `flashlight,scenario` (satu container), sisanya satu perintah per lapis; masing-masing dengan `watch`.
+    `e2e` = langkah tier plan ini (null bila `e2e_cells_arg` null); flag interaktif-saja
+    (`--scenarios-from-failed`, `--warm`, `--screenshot-dir`) hilang dengan `--headless`.
+    """
+    m, r, t, c = ctx["module_path"], ctx["reports_dir"], ctx["session"], ctx["config"]
+    ex, host = ctx["explicit"], ctx["host"]
+    common = ["--session", t] + (["--config", c] if c else [])
+    tags = _passthrough_tags(ex)
+    plan_args = [m, "--reports-dir", r, "--versions", ",".join(ctx["requested"])]
+    if ex.get("browsers"):
+        plan_args += ["--browsers", ex["browsers"]]
+    plan_args += ["--per-version", *common, "--host", host]
+    if ctx["multistore"]:
+        plan_args += ["--multistore", ctx["multistore"]]
+    if ctx["release"]:
+        plan_args.append("--release")
+    if ctx["headless"]:
+        plan_args.append("--headless")
+    plan_args += tags + (["--extra-rules", ex["extra_rules"]] if ex.get("extra_rules") else [])
+    out = {"host": host, "plan": _cmd("ps-plan-layers.py", *plan_args)}
+
+    stale_static = [v for v, e in per_version.items() if "static" in e["rerun"]]
+    out["static"] = (_cmd("ps-static-scan.py", m, "--versions", ",".join(ctx["cfg_versions"]),
+                          "--reports-dir", r, "--per-version", *common, *_rule_flags(ex))
+                     if stale_static else None)
+
+    def layer_cmds(versions):
+        # Versi yang Lapis 2 DAN 5-nya basi -> satu run gabungan `flashlight,scenario` (satu
+        # container per versi; log kemajuannya = log `flashlight`). Sisanya satu perintah per lapis.
+        both = [v for v in versions if all(x in per_version[v]["rerun"] for x in DOCKER_RUN_LAYERS)]
+        groups = [(COMBINED_RUN_LAYER, both)] + [
+            (layer, [v for v in versions if layer in per_version[v]["rerun"] and v not in both])
+            for layer in DOCKER_RUN_LAYERS]
+        cmds, pairs = [], []
+        for layer, vers in groups:
+            if not vers:
+                continue
+            cmds.append({"layer": layer, "versions": vers,
+                         "cmd": _cmd("ps-run-layer.py", "--layer", layer, "--module", m,
+                                     "--versions", ",".join(vers), "--reports-dir", r,
+                                     "--per-version", *common, *(["--", *tags] if tags else []))})
+            log_layer = "flashlight" if layer == COMBINED_RUN_LAYER else layer
+            pairs += [(log_layer, v) for v in vers]
+        return cmds, _watch_cmd(r, m, pairs)
+
+    out["host_layers"], out["host_watch"] = layer_cmds([host] if host in per_version else [])
+    out["other_layers"], out["other_watch"] = layer_cmds([v for v in per_version if v != host])
+
+    cells = tier.get("e2e_cells_arg")
+    if cells:
+        args = ["--layer", "e2e", "--module", m, "--reports-dir", r, "--cells", cells,
+                "--tier", tier["e2e_tier"], *common]
+        interactive = not ctx["headless"]
+        if interactive and tier.get("e2e_scenarios") == "failed-only":
+            args.append("--scenarios-from-failed")
+        if interactive and tier.get("e2e_step") == "focus" and tier.get("e2e_warm"):
+            args.append("--warm")
+        passthrough = tags + (["--screenshot-dir", str(Path(r) / "e2e-shots")]
+                              if interactive else [])
+        if passthrough:
+            args += ["--", *passthrough]
+        vers = list(dict.fromkeys(split_cell(x)[0] for x in tier["e2e_next_cells"]))
+        out["e2e"] = {"cmd": _cmd("ps-run-layer.py", *args),
+                      "watch": _watch_cmd(r, m, [("e2e", v) for v in vers])}
+    else:
+        out["e2e"] = None
+
+    out["spec_lint"] = _cmd("ps-spec-lint.py", m)
+    if ctx["multistore"]:
+        wrap = [m, "--reports-dir", r, *common, "--multistore", ctx["multistore"],
+                "--versions", ",".join(ctx["requested"])]
+        wrap += (["--release"] if ctx["release"] else []) + (
+            ["--headless"] if ctx["headless"] else []) + tags + _rule_flags(ex)
+        out["lenses_merge"] = _cmd("ps-wrap-up.py", *wrap, "--lenses-only")
+        out["wrap_up"] = _cmd("ps-wrap-up.py", *wrap)
+    else:
+        out["lenses_merge"] = out["wrap_up"] = None
+    out["lens_files"] = adversarial["lens_files"]
+    return out
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     ap = argparse.ArgumentParser(
@@ -1692,8 +1912,23 @@ def main(argv=None):
                          "kecuali diproduksi di --session ini atas isi module sekarang — Lapis "
                          "1/2/5 lewat cap `evidence`, Lapis 3 lewat `reviewed.session`, sel E2E "
                          "hanya dari record sesi ini. Teruskan juga ke ps-aggregate.py.")
+    ap.add_argument("--multistore", choices=MULTISTORE_VALUES,
+                    help="Keputusan multistore efektif (SKILL.md > On Activation #3). Diberi -> "
+                         "reuse Lapis 3 (`adversarial`, `layers.adversarial`) juga menuntut "
+                         "`reviewed.multistore` sama, dan next_commands memuat ps-wrap-up.")
+    ap.add_argument("--host", help="Mode --per-version: versi tuan rumah Fase 1 (dipertahankan "
+                                   "sepanjang loop tuan rumah; default versi e2e_focus_cell, di "
+                                   "luar cakupan -> versi tercakup pertama). Hanya next_commands.")
+    ap.add_argument("--headless", action="store_true",
+                    help="Hanya next_commands: tanpa flag interaktif-saja (--warm, "
+                         "--scenarios-from-failed, --screenshot-dir), wrap-up --headless.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
     args = ap.parse_args(argv)
+    # Flag yang DIKETIK (sebelum --config mengisi default): next_commands meneruskan hanya ini,
+    # seperti orkestrator — nilai dari config sampai ke tiap skrip lewat --config-nya sendiri.
+    explicit = {"tag_map": args.tag_map, "extra_tag_map": args.extra_tag_map,
+                "extra_rules": args.extra_rules, "browsers": args.browsers,
+                "rules": args.rules if args.rules != str(ss.DEFAULT_RULES) else None}
 
     # --new-session eksklusif: satu-satunya token argv. Flag lain apa pun (bahkan yang bernilai
     # sama dgn default) = pemanggil salah paham kontraknya -> exit 2, bukan diabaikan diam-diam.
@@ -1838,6 +2073,20 @@ def main(argv=None):
         except PlanInputError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
+        if args.host is not None and args.host not in requested:
+            print(f"error: --host {args.host} bukan versi cakupan run ({', '.join(requested)})",
+                  file=sys.stderr)
+            return 2
+        adversarial = adversarial_status(args.reports_dir, module_dir.name, requested, src_mtime,
+                                         rel, layers_fp, args.session,
+                                         release_session=release_session,
+                                         multistore=args.multistore)
+        ctx = {"module_path": args.module_path, "reports_dir": args.reports_dir,
+               "session": args.session, "config": args.config, "release": bool(args.release),
+               "headless": bool(args.headless), "multistore": args.multistore,
+               "explicit": explicit, "requested": requested, "cfg_versions": cfg_versions,
+               "host": host_version(requested, cfg_versions, tier.get("e2e_focus_cell"),
+                                    args.host)}
         result = {"module": module_dir.name, "versions": requested,
                   "newest_source": rel, "source_fingerprint": fingerprint,
                   "layers_fingerprint": layers_fp, "release": bool(args.release),
@@ -1845,7 +2094,8 @@ def main(argv=None):
                   "mode": "per-version", "per_version": pv,
                   **per_version_rollup(pv, e2e_cells),
                   "phase1_reuse": all(e["phase1_reuse"] for e in pv.values()),
-                  **tier}
+                  **tier, "adversarial": adversarial,
+                  "next_commands": build_next_commands(ctx, pv, tier, adversarial)}
     else:
         plans = {}
         for layer in LAYERS:
@@ -1857,6 +2107,15 @@ def main(argv=None):
                                       provenance=prov_for(layer, requested, ruleset, tag_map),
                                       current=layers_fp, release_session=release_session)
             plans[layer] = apply_shadow(plans[layer], path, layer, requested, shadow_ctx)
+        if args.multistore is not None:
+            # Cek multistore yang sama dgn output per-versi (`adversarial`), satu pemilik.
+            adv = adversarial_status(args.reports_dir, module_dir.name, requested, src_mtime,
+                                     rel, layers_fp, args.session,
+                                     release_session=release_session,
+                                     multistore=args.multistore)
+            if not adv["reuse"] and plans["adversarial"]["reuse"]:
+                plans["adversarial"] = dict(plans["adversarial"], reuse=False,
+                                            reason=adv["reason"])
         rerun = [l for l in LAYERS if l != "e2e" and not plans[l]["reuse"]]
         if any(not c["reuse"] for row in e2e_cells.values() for c in row.values()):
             rerun = sorted(rerun + ["e2e"], key=LAYERS.index)

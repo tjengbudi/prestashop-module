@@ -17,8 +17,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 # skrip membangun DB+flashlight berpasangan otomatis)
 docker info && docker compose version
 
-# Browser Playwright — sekali; terpasang ke ~/.cache/ms-playwright (dipakai lintas-env uv)
-uv run --with playwright playwright install chromium firefox
+# Browser Playwright — sekali per host; terpasang ke ~/.cache/ms-playwright
+uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox
 
 # (opsional, hemat waktu first-run) pra-tarik image
 docker pull mariadb:lts
@@ -27,9 +27,11 @@ for t in 1.7.8.11 8.1.6-nginx 9.1.4-nginx; do
 done
 ```
 
-Catatan versi browser: `ps-e2e-run.py` memprovisi paket `playwright` via header PEP723
-(versi terbaru). Jalankan `playwright install` dengan playwright yang sama (`uv run --with
-playwright ...` di atas sudah begitu) agar build browser cocok dengan yang di-drive skrip.
+Catatan versi browser: `ps-e2e-run.py` mengunci `playwright` di header PEP723
+(`PLAYWRIGHT_VERSION`), dan `--install-browsers` memasang build browser lewat env skrip itu
+sendiri — jadi build-nya pasti cocok. Tanpa kunci, env uv yang dibangun ulang menarik playwright
+terbaru yang menuntut build lain, dan semua sel jatuh `browser-unavailable` dalam hitungan detik.
+Menaikkan versi = ubah header + konstanta bersamaan, lalu `--install-browsers` sekali per host.
 
 ## 2. Verifikasi toolchain sebelum menyentuh module
 
@@ -46,7 +48,7 @@ uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium,firefox
 Baca `e2e-probe.json`:
 
 - `browsers_available: ["chromium","firefox"]` → browser siap. Firefox absen → `browser_notes`
-  menyuruh `playwright install firefox`; versi jalan dgn chromium saja (coverage tak lengkap, jujur dicatat).
+  menyebut perintah `--install-browsers firefox`; versi jalan dgn chromium saja (coverage tak lengkap, jujur dicatat).
 - top-level `status: "skipped"` + reason Docker → Docker belum aktif.
 - per-versi `skipped_image` → image belum ada lokal; tambah `--allow-image-pull` **sekali**
   (interaktif) untuk menariknya, atau pra-tarik seperti langkah 1.
@@ -69,9 +71,10 @@ cat > <module>/tests/e2e/configure.json <<'JSON'
 JSON
 
 # (b) drive → RED: assertion gagal → temuan → versi FAIL
-#     Dua engine di run langsung = mode paralel (satu worker per engine dalam satu boot,
-#     temuan dikonfirmasi ulang sekuensial) dan memakan 2 slot sedaemon (label psm.slots=2);
-#     --sequential-browsers = berurutan, 1 slot.
+#     Run LANGSUNG dua engine = satu boot berbagi toko (mode `shared`: satu worker per engine,
+#     temuan dikonfirmasi ulang sekuensial; label psm.slots=2; --sequential-browsers =
+#     berurutan, 1 slot). Bukti lewat ps-run-layer default mode `isolated`: satu container
+#     per (versi, browser), serentak (psm_e2e_browser_mode).
 uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium,firefox \
   --allow-image-pull -o e2e.json
 
@@ -348,8 +351,9 @@ agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
 - **Login BO flaky di cold-container 1.7.8/8.1.** POST+redirect kadang tak selesai saat
   container dingin — skrip sudah warm-up BO sebelum men-drive dan me-retry login sekali;
   bila tetap gagal, langkah BO jatuh ke inconclusive (jujur) → ulangi run, container hangat stabil.
-- **DB bersama antar-browser.** Browser-browser berbagi satu container/DB per versi. Mode
-  paralel maju lockstep per skenario (step k+1 baru mulai setelah semua engine selesai step k)
+- **DB bersama antar-browser** (hanya mode `shared` dan run langsung `ps-e2e-run.py` >= 2
+  engine; default ps-run-layer `isolated` memberi tiap browser container/DB sendiri).
+  Browser-browser berbagi satu container/DB per versi. Mode paralel maju lockstep per skenario (step k+1 baru mulai setelah semua engine selesai step k)
   dan pass konfirmasi/fallback sekuensial mulai dari reset ke snapshot, jadi perubahan satu
   skenario tak bocor ke step sebelumnya engine lain — tapi **di dalam satu step** engine-engine
   menjalankan skenario yang sama atas DB yang sama (skenario FO-only bahkan serentak), jadi

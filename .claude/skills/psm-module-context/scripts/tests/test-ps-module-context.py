@@ -280,8 +280,93 @@ def main():
                     and "## Konvensi module <!-- psm:konvensi -->\nprosa lama" in tl
                     and "Diperbarui " in tl)  # config proj kini Indonesia (tes 21)
 
+    ok &= multistore_cases()
     print("semua lolos" if ok else "ADA YANG GAGAL")
     return 0 if ok else 1
+
+
+def ctx_doc(keputusan, other=""):
+    """Artefak berpenanda dengan isi seksi keputusan tertentu (dan seksi lain opsional)."""
+    return ("# Konteks module ms\n\nDiseed 2026-01-01 dari x.\n\n"
+            "## Konvensi module <!-- psm:konvensi -->\n" + other + "\n"
+            "## Keputusan <!-- psm:keputusan -->\n" + keputusan + "\n"
+            "## Fakta terkonsiliasi <!-- psm:fakta -->\n\n## Jurnal <!-- psm:jurnal -->\n")
+
+
+def multistore_cases():
+    """Subcommand multistore: aturan baca *Keputusan* (psm-develop/references/multistore.md)."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "projects" / "ms.md"
+        path.parent.mkdir(parents=True)
+
+        def ms(keputusan=None, other="", today="2026-06-15", raw=None):
+            if raw is not None:
+                path.write_text(raw, encoding="utf-8")
+            elif keputusan is not None:
+                path.write_text(ctx_doc(keputusan, other), encoding="utf-8")
+            r = run("multistore", "--path", str(path), "--today", today)
+            return r.returncode, (json.loads(r.stdout) if r.stdout.strip() else {})
+
+        code, o = ms()
+        ok &= check("multistore: file tak ada -> none, exists false, rc=0",
+                    code == 0 and o["value"] == "none" and o["exists"] is False
+                    and o["line"] is None and o["malformed"] == [])
+        code, o = ms(raw="# Konteks module ms\n\n## Konvensi module <!-- psm:konvensi -->\n"
+                         "- 2026-01-01 — multistore=ya: di luar seksi\n")
+        ok &= check("multistore: seksi keputusan tak ada -> none (baris di seksi lain tak dihitung)",
+                    code == 0 and o["value"] == "none" and o["exists"] is True)
+        a = "- 2026-02-01 — multistore=ya: toko kedua dibuka"
+        b = "- 2026-03-01 — multistore=tidak: toko kedua ditutup"
+        code, o = ms(b + "\n" + a + "\n")
+        ok &= check("multistore: tanggal terbaru menang walau bukan baris terakhir",
+                    o["value"] == "tidak" and o["line"] == b and o["date"] == "2026-03-01")
+        c = "- 2026-03-01 — multistore=ya: dibuka lagi hari yang sama"
+        code, o = ms(b + "\n" + c + "\n")
+        ok &= check("multistore: tanggal sama -> baris terakhir", o["value"] == "ya" and o["line"] == c)
+        f = "- 2026-07-01 — multistore=ya: rencana bulan depan"
+        code, o = ms(a + "\n" + f + "\n")
+        ok &= check("multistore: tanggal setelah hari ini diabaikan, dilaporkan di future",
+                    o["value"] == "ya" and o["line"] == a and o["future"] == [f])
+        code, o = ms(f + "\n")
+        ok &= check("multistore: hanya baris masa depan -> none", o["value"] == "none" and o["future"] == [f])
+        code, o = ms(a + "\n", today="2026-02-01")
+        ok &= check("multistore: tanggal = hari ini dihitung", o["value"] == "ya")
+        near = ["- 2026-04-01 - multistore=tidak: tanda hubung biasa",
+                "- 2026-04-01 — multistore=Ya: huruf besar",
+                "- 2026-04-01 — multistore=yes: bahasa Inggris",
+                "- 2026-04-01 — multistore = tidak: spasi di sekitar =",
+                "- 2026-04-01 — multistore=tidak:",
+                "- 2026-13-40 — multistore=tidak: tanggal mustahil",
+                "* 2026-04-01 — multistore=tidak: bullet bintang",
+                "- 2026-04-01 — Multistore: tidak (pakai titik dua)"]
+        prose = "- 2026-04-01 — tabel log global, multistore tak relevan di sini: alasan"
+        code, o = ms("\n".join([a, *near, prose]) + "\n")
+        ok &= check("multistore: baris mirip tak dihitung, dilaporkan di malformed (prosa biasa tidak)",
+                    o["value"] == "ya" and o["line"] == a and o["malformed"] == near)
+        code, o = ms("\n".join(near) + "\n")
+        ok &= check("multistore: hanya baris rusak -> none + malformed", o["value"] == "none"
+                    and len(o["malformed"]) == len(near))
+        legacy = ("# Konteks module ms\n\n## Keputusan\n" + a + "\n\n## Jurnal\n- (note) x\n")
+        code, o = ms(raw=legacy)
+        ok &= check("multistore: artefak lama tanpa penanda dikenali dari judul bawaan", o["value"] == "ya")
+        r = run("multistore", "--path", str(path), "--today", "15-06-2026")
+        ok &= check("multistore: --today rusak -> rc=2", r.returncode == 2)
+        mem = Path(td)
+        r = run("multistore", "--memory-dir", str(mem), "--module", "ms", "--today", "2026-06-15")
+        ok &= check("multistore: alamat --memory-dir/--module sama dengan --path",
+                    r.returncode == 0 and json.loads(r.stdout)["module"] == "ms")
+        before = path.read_text(encoding="utf-8")
+        run("multistore", "--path", str(path))
+        ok &= check("multistore: read-only (file tak berubah)", path.read_text(encoding="utf-8") == before)
+        ok &= check("multistore: --help subcommand memuat aturan baca",
+                    "multistore=<ya|tidak>: <alasan>" in run("multistore", "--help").stdout)
+    return ok
+
+
+def test_suite():
+    """Gerbang pytest: main() mengembalikan 1 bila ada check() yang gagal."""
+    return main() == 0
 
 
 if __name__ == "__main__":

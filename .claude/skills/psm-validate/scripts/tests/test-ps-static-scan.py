@@ -598,11 +598,37 @@ def main():
         ok &= check("--per-version -> nama per-versi diturunkan (<module>-static-<versi>.json)",
                     r.returncode in (0, 1) and (rep / "derivmod-static-8.1.json").exists())
 
+        canon = rep / "derivmod-static.json"
+        canon.unlink()
         r = subprocess.run(["uv", "run", str(SCAN), str(m), "--versions", "8.1,9.1",
                             "--reports-dir", str(rep), "--per-version"],
                            capture_output=True, text=True)
-        ok &= check("--per-version dgn >1 versi -> exit 2 (cakupan file per-versi persis satu)",
-                    r.returncode == 2 and "TEPAT satu versi" in r.stderr)
+        pv = {v: json.loads((rep / f"derivmod-static-{v}.json").read_text()) for v in ("8.1", "9.1")}
+        ok &= check("--per-version dgn >1 versi -> satu file per versi, tiap file persis versinya",
+                    r.returncode in (0, 1)
+                    and all(set(p["versions"]) == {v} for v, p in pv.items())
+                    and all(p["versions"][v]["evidence"]["source_fingerprint"] for v, p in pv.items()))
+        ok &= check("--per-version cakupan sempit (tanpa 1.7.8) -> kanonik TAK ditulis",
+                    not canon.exists() and "kanonik tak ditulis" in r.stderr)
+        r = subprocess.run(["uv", "run", str(SCAN), str(m), "--versions", "1.7.8,8.1,9.1",
+                            "--reports-dir", str(rep), "--per-version", "--session",
+                            "abcdefghij012345"], capture_output=True, text=True)
+        whole = json.loads(canon.read_text()) if canon.exists() else {}
+        one = json.loads((rep / "derivmod-static-1.7.8.json").read_text())
+        ok &= check("--per-version semua target -> kanonik ikut ditulis dalam pass yang sama",
+                    set(whole.get("versions", {})) == {"1.7.8", "8.1", "9.1"}
+                    and whole["versions"]["9.1"]["evidence"]["session"] == "abcdefghij012345"
+                    and one["versions"]["1.7.8"] == whole["versions"]["1.7.8"]
+                    and one["pass"] == whole["versions"]["1.7.8"]["pass"])
+        cfg = t8 / "cfg.json"
+        cfg.write_text(json.dumps({"psm_target_versions": "8.1,9.1"}), encoding="utf-8")
+        canon.unlink()
+        r = subprocess.run(["uv", "run", str(SCAN), str(m), "--versions", "8.1,9.1",
+                            "--reports-dir", str(rep), "--per-version", "--config", str(cfg)],
+                           capture_output=True, text=True)
+        ok &= check("--per-version: target dari --config (8.1,9.1) tercakup -> kanonik ditulis",
+                    r.returncode in (0, 1) and canon.exists()
+                    and set(json.loads(canon.read_text())["versions"]) == {"8.1", "9.1"})
 
         r = subprocess.run(["uv", "run", str(SCAN), str(m), "--versions", "9.1",
                             "--per-version"], capture_output=True, text=True)

@@ -47,6 +47,16 @@ meninggalkan jejak untuk berikutnya — dan "deterministik" tinggal klaim. Snaps
 memakai mysqldump/mysql yang ada di image; cache dikuras dengan rm -rf folder cache milik
 container itu sendiri (php-fpm tidak dihentikan, cache dibangun ulang proses berikutnya).
 
+Run gabungan Lapis 2 + 5 (`ps-flashlight-run.py --with-scenarios`, lewat `ps-run-layer.py
+--layer flashlight,scenario`) memakai fungsi yang SAMA (prepare_version, drive_scenarios,
+result_shell) di container Lapis 2: snapshot diambil sesudah install dan SEBELUM phpstan, jadi
+isolasinya identik dgn run mandiri ini; bentuk output tak berubah.
+
+SHARD (`--shard k/n`, diset `ps-run-layer.py --scenario-shards`): container ini menjalankan hanya
+skenario ke-k dari tiap n (round-robin urutan nama file) — karena isolasi per skenario, satu
+versi boleh dibagi ke n container. `scenario_sources` tetap daftar lengkap; ps-run-layer
+menyatukan payload shard (merge_shards) jadi satu file bukti berbentuk run tanpa shard.
+
 Exit: 0 = jalan (atau degrade jujur: Docker/image absen), 1 = ada skenario gagal,
 2 = error input (skenario cacat bentuk, module bukan folder, versi tak dikenal).
 
@@ -484,21 +494,174 @@ def install_module(session, mod_name, timeout):
     return {k: info[k] for k in INSTALL_FIELDS}, None
 
 
+NO_SCENARIOS_ERROR = "module tak punya tests/scenarios/*.json — lapis tak menilai apa pun"
+
+
+def new_version_res(full_ver, tag):
+    """Hasil satu versi Lapis 5 sebelum apa pun jalan (bentuk evidence tetap)."""
+    return {"version": full_ver, "tag": tag, "image": f"{fl.IMAGE}:{tag}", "install": {"ok": False},
+            "scenarios": [], "errors": [], "inconclusive": [], "pass": True, "conclusive": False}
+
+
+def no_scenarios(res):
+    """Nol skenario BUKAN lolos: tak ada yang dibuktikan. Konklusivitas tetap False supaya
+    agregat tak menghitungnya sebagai lapis yang menegakkan sesuatu. Return res."""
+    res["errors"].append(NO_SCENARIOS_ERROR)
+    return res
+
+
+def prepare_version(res, session, module_dir, op_timeout):
+    """Sesudah install sukses: prefix tabel, versi config.xml, lalu `snapshot-db` (titik isolasi
+    tiap skenario). Return ctx {prefix, declared} atau None (galat sudah di `res["errors"]`).
+
+    Dipakai run Lapis 5 mandiri DAN run gabungan Lapis 2+5 (`ps-flashlight-run.py
+    --with-scenarios`), yang memanggilnya SEBELUM phpstan — snapshot = keadaan pasca-install
+    yang sama persis dgn run mandiri, apa pun yang phpstan tulis sesudahnya."""
+    prefix = read_db_prefix(session)
+    if not prefix:
+        res["errors"].append("prefix tabel tak terbaca dari parameters.php")
+        return None
+    res["db_prefix"] = prefix
+    declared = read_declared_version(module_dir)
+    res["module_version"] = declared
+
+    with fl.phase("snapshot-db", op_timeout):
+        snap_ok, snap_err = snapshot_db(session)
+    if not snap_ok:
+        # Tanpa snapshot tak ada isolasi, dan skenario urut-bergantung adalah persis
+        # yang lapis ini ada untuk dihindari. Lebih baik tak menilai daripada menilai
+        # keadaan yang tak diketahui.
+        res["errors"].append(snap_err + " — tanpa snapshot skenario tak terisolasi")
+        return None
+    return {"prefix": prefix, "declared": declared}
+
+
+def drive_scenarios(res, session, scenarios, mod_name, ctx, op_timeout):
+    """Jalankan tiap skenario terisolasi (restore snapshot + kuras cache di awal tiap skenario)."""
+    for scenario in scenarios:
+        with fl.phase("scenario", op_timeout, str(scenario.get("name", ""))):
+            out = run_scenario(session, scenario, mod_name, ctx["prefix"], op_timeout,
+                               ctx["declared"])
+        res["scenarios"].append(out)
+        if not out["conclusive"]:
+            res["inconclusive"].append({"scenario": out["name"], "note": out["note"]})
+        elif not out["ok"]:
+            res["pass"] = False
+
+    # Konklusif bila ADA skenario yang benar-benar dinilai.
+    res["conclusive"] = any(s["conclusive"] for s in res["scenarios"])
+    return res
+
+
+# --- Shard: satu versi dibagi ke beberapa container ----------------------------------------
+# Skenario saling terisolasi (restore snapshot + kuras cache di awal TIAP skenario), jadi urutan
+# dan container mana yang menjalankannya tak mengubah vonisnya — himpunan skenario satu versi
+# boleh dibagi ke N container yang masing-masing boot + install + snapshot sendiri. Diukur di
+# autoai (bankwire 9.1): 185 skenario berurutan x ~20 dtk = 60 menit dalam SATU container,
+# sementara boot + install + snapshot hanya ~45 dtk. `ps-run-layer.py` memilih N dan menyatukan
+# hasilnya (merge_shards) menjadi file bukti berbentuk SAMA PERSIS dgn run tanpa shard.
+SHARD_RE = re.compile(r"^(\d+)/(\d+)$")
+
+
+def parse_shard(raw):
+    """`k/n` -> (k, n) dgn 0 <= k < n, n >= 1. Lain itu -> ValueError (pesan berisi bentuknya)."""
+    m = SHARD_RE.fullmatch(str(raw or "").strip())
+    if not m:
+        raise ValueError(f"--shard {raw!r}: bentuk harus k/n (mis. 0/4)")
+    k, n = int(m.group(1)), int(m.group(2))
+    if n < 1 or k >= n:
+        raise ValueError(f"--shard {raw!r}: butuh 0 <= k < n dan n >= 1")
+    return k, n
+
+
+def select_shard(scenarios, k, n):
+    """Skenario milik shard k dari n: round-robin atas urutan nama file (discover_scenarios
+    sudah mengurutkannya). Round-robin — bukan potongan berurutan — supaya skenario berat yang
+    namanya berdekatan (satu keluarga `upgrade-*`) tersebar ke semua shard."""
+    return list(scenarios[k::n])
+
+
+def _scenario_order(sources):
+    index = {s: i for i, s in enumerate(sources or [])}
+    return lambda s: index.get((s or {}).get("source", ""), len(index))
+
+
+def merge_shards(payloads):
+    """Satukan payload shard (urut k) jadi SATU payload Lapis 5 berbentuk run tanpa shard.
+
+    Top-level (module, layer, scenario_sources, scenario_notes, status, reason) dari shard 0 —
+    tiap shard membaca folder skenario yang sama, jadi isinya sama. Per versi: `scenarios`
+    digabung lalu diurut ulang sesuai `scenario_sources` (urutan run tanpa shard);
+    `inconclusive` ikut urutan itu; `errors` digabung tanpa duplikat; `pass` = semua shard;
+    `conclusive` = ada shard yang konklusif; `install` = milik shard pertama yang install-nya
+    gagal (bila ada), selain itu shard 0; field lain dari shard pertama yang punya. Versi
+    diambil hanya bila SEMUA shard memuatnya — shard tanpa entri versi itu = bukti tak lengkap,
+    dan versi tersebut tak boleh tampil seolah semua skenarionya dinilai (pemanggil
+    menyebutnya missing)."""
+    if not payloads:
+        raise ValueError("merge_shards: tak ada payload")
+    base = payloads[0]
+    out = {k: v for k, v in base.items() if k != "versions"}
+    out["docker_available"] = any(p.get("docker_available") for p in payloads)
+    if any(p.get("status") == "ran" for p in payloads):
+        out["status"] = "ran"
+    order = _scenario_order(base.get("scenario_sources"))
+    versions = {}
+    for ver in base.get("versions") or {}:
+        if not all(ver in (p.get("versions") or {}) for p in payloads):
+            continue
+        parts = [p["versions"][ver] for p in payloads]
+        merged = {}
+        for part in parts:
+            for key, val in part.items():
+                merged.setdefault(key, val)
+        scenarios = sorted((s for part in parts for s in part.get("scenarios") or []), key=order)
+        merged["scenarios"] = scenarios
+        names = {s.get("name"): i for i, s in enumerate(scenarios)}
+        merged["inconclusive"] = sorted(
+            (x for part in parts for x in part.get("inconclusive") or []),
+            key=lambda x: names.get((x or {}).get("scenario"), len(names)))
+        errors = []
+        for part in parts:
+            for e in part.get("errors") or []:
+                if e not in errors:
+                    errors.append(e)
+        merged["errors"] = errors
+        merged["pass"] = all(part.get("pass") is True for part in parts)
+        merged["conclusive"] = any(part.get("conclusive") for part in parts)
+        failed = [part.get("install") for part in parts
+                  if not ((part.get("install") or {}).get("ok"))]
+        merged["install"] = failed[0] if failed else parts[0].get("install")
+        versions[ver] = merged
+    out["versions"] = versions
+    out["pass"] = (all(p.get("pass", True) is not False for p in payloads)
+                   and all(v["pass"] for v in versions.values()))
+    return out
+
+
+def result_shell(module_dir, scenarios, notes, docker_available):
+    """Payload top-level Lapis 5 (bentuk file lapis) sebelum versi mana pun diisi."""
+    result = {"module": Path(module_dir).name, "layer": "scenario",
+              "docker_available": docker_available, "status": "skipped",
+              "scenario_sources": [s.get("source", "") for s in scenarios],
+              "scenario_notes": notes, "pass": True, "versions": {}}
+    if not docker_available:
+        # Runner tanpa Docker bukan module yang gagal — degrade jujur, exit 0.
+        result["reason"] = "Docker tidak tersedia"
+    else:
+        result["status"] = "ran"
+    return result
+
+
 def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestrator, db_image,
                     ps_domain, startup_timeout, op_timeout, allow_pull):
     """Boot flashlight, install module, snapshot DB, jalankan tiap skenario terisolasi."""
-    import subprocess as _sp
-
     image_ref = f"{fl.IMAGE}:{tag}"
     fl.progress_version(full_ver)
-    res = {"version": full_ver, "tag": tag, "image": image_ref, "install": {"ok": False},
-           "scenarios": [], "errors": [], "inconclusive": [], "pass": True, "conclusive": False}
+    res = new_version_res(full_ver, tag)
 
     if not scenarios:
-        # Nol skenario BUKAN lolos: tak ada yang dibuktikan. Konklusivitas tetap False supaya
-        # agregat tak menghitungnya sebagai lapis yang menegakkan sesuatu.
-        res["errors"].append("module tak punya tests/scenarios/*.json — lapis tak menilai apa pun")
-        return res
+        return no_scenarios(res)
 
     mode = orchestrator
     if mode == "auto":
@@ -544,34 +707,10 @@ def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestra
             res["errors"].append(ierr or "install module gagal — skenario tak bisa dinilai")
             return res
 
-        prefix = read_db_prefix(session)
-        if not prefix:
-            res["errors"].append("prefix tabel tak terbaca dari parameters.php")
+        ctx = prepare_version(res, session, module_dir, op_timeout)
+        if ctx is None:
             return res
-        res["db_prefix"] = prefix
-        declared = read_declared_version(module_dir)
-        res["module_version"] = declared
-
-        with fl.phase("snapshot-db", op_timeout):
-            snap_ok, snap_err = snapshot_db(session)
-        if not snap_ok:
-            # Tanpa snapshot tak ada isolasi, dan skenario urut-bergantung adalah persis
-            # yang lapis ini ada untuk dihindari. Lebih baik tak menilai daripada menilai
-            # keadaan yang tak diketahui.
-            res["errors"].append(snap_err + " — tanpa snapshot skenario tak terisolasi")
-            return res
-
-        for scenario in scenarios:
-            with fl.phase("scenario", op_timeout, str(scenario.get("name", ""))):
-                out = run_scenario(session, scenario, mod_name, prefix, op_timeout, declared)
-            res["scenarios"].append(out)
-            if not out["conclusive"]:
-                res["inconclusive"].append({"scenario": out["name"], "note": out["note"]})
-            elif not out["ok"]:
-                res["pass"] = False
-
-        # Konklusif bila ADA skenario yang benar-benar dinilai.
-        res["conclusive"] = any(s["conclusive"] for s in res["scenarios"])
+        drive_scenarios(res, session, scenarios, mod_name, ctx, op_timeout)
     finally:
         fl._teardown(session)
 
@@ -601,8 +740,17 @@ def main():
     ap.add_argument("--allow-image-pull", action="store_true",
                     help="Izinkan tarik image (multi-GB). Tanpa ini, image absen = degrade jujur.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
-    fl.add_progress_args(ap)
+    ap.add_argument("--shard", metavar="K/N",
+                    help="Jalankan HANYA skenario shard K dari N (round-robin urutan nama file; "
+                         "diset ps-run-layer.py --scenario-shards). scenario_sources tetap daftar "
+                         "lengkap; ps-run-layer menyatukan payload shard jadi satu file bukti")
+    fl.add_progress_args(ap, append=True)
     args = ap.parse_args()
+    try:
+        shard = parse_shard(args.shard) if args.shard is not None else None
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
     if args.config:
         fl.apply_config_file(args, ap, args.config)
@@ -611,25 +759,21 @@ def main():
     if not module_dir.is_dir():
         print(f"error: bukan folder: {module_dir}", file=sys.stderr)
         return 2
-    fl.progress_init(args.progress_file, args.slow_after)
+    fl.progress_init(args.progress_file, args.slow_after, truncate=not args.progress_append)
     if not fl.job_start(args, module_dir.name, "scenario"):
         return 2
 
     scenarios, notes = discover_scenarios(module_dir)
 
-    result = {"module": module_dir.name, "layer": "scenario",
-              "docker_available": fl.docker_available(), "status": "skipped",
-              "scenario_sources": [s.get("source", "") for s in scenarios],
-              "scenario_notes": notes, "pass": True, "versions": {}}
+    result = result_shell(module_dir, scenarios, notes, fl.docker_available())
+    if shard is not None:
+        scenarios = select_shard(scenarios, *shard)
 
     if not result["docker_available"]:
-        # Runner tanpa Docker bukan module yang gagal — degrade jujur, exit 0.
-        result["reason"] = "Docker tidak tersedia"
         _emit(result, args.output)
         return 0
 
     tag_map = fl.parse_tag_map(args.tag_map, args.extra_tag_map)
-    result["status"] = "ran"
 
     for full_ver in [v.strip() for v in args.versions.split(",") if v.strip()]:
         tag = fl.resolve_tag(tag_map, full_ver)

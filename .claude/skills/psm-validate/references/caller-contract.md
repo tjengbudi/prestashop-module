@@ -1,0 +1,32 @@
+# Kontrak pemanggil psm-validate (gerbang Verifikasi)
+
+Berlaku untuk tiap skill yang memanggil psm-validate sebagai gerbang mutu (psm-develop,
+psm-cross-version, psm-optimize, psm-scaffold). Aturan khas skill — rencana mana, berapa cap,
+apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sama untuk semuanya.
+
+1. **Panggil, jangan tiru.** Panggil psm-validate atas module hasil terhadap ketiga versi target
+   (`<skills-dir>/psm-validate/SKILL.md`). Uji Docker di dalamnya berjalan sebagai **job ber-ID**
+   yang dipantau lewat log kemajuan; jangan menjalankan uji atau perintah `docker` sendiri di luar
+   psm-validate. Bila harus menghentikan, hanya `ps-flashlight-run.py --stop-job <id>` atas job
+   yang dimulai run ini — tak pernah pkill/`docker rm` berdasarkan nama
+   (`references/run-phases.md` > Job ID).
+2. **Vonis dibaca apa adanya.** Status lolos per versi adalah vonis JSON psm-validate — jangan
+   menilai sendiri. Siap **hanya bila `ready` true di 1.7.x, 8.x, dan 9.x** — `ready`, bukan
+   `pass`: `pass` sengaja tak diblok oleh lapis yang tak pernah jalan, jadi ia hijau juga di runner
+   tanpa Docker yang cuma menguji 2 dari 4 lapis.
+3. **`not reached` = tak terbukti.** Versi ber-`reason` `not reached: …` di `versions` vonis
+   (langkah E2E headless berhenti sebelum mencapainya) bukan lolos dan bukan temuan per versi —
+   jangan pernah ditulis balik ke rencana sebagai salah satunya.
+4. **Validate yang gagal = BUKAN lolos.** psm-validate sendiri gagal berjalan atau vonisnya tak
+   terbaca (skill absen, crash, non-JSON) → jangan tafsir "tak ada error" sebagai hijau. Tulis
+   kondisinya ke rencana dan serahkan (headless: `gagal`).
+5. **Rute per kelas kegagalan.** Sebelum menyentuh rencana, klasifikasikan tiap kegagalan baru
+   sebagai `infra`, `spec`, `kode`, atau `desain` dan ikuti jalurnya persis menurut
+   `references/failure-routing.md` (dengan `<plan>`/`<by>` skill pemanggil). Hanya `desain` yang
+   kembali ke jalur rancang-ulang skill pemanggil dan dihitung `verify_attempts`; jalur cepat
+   (`infra`, `spec`, `kode`) jalan tanpa review loop dan tanpa gerbang persetujuan selama perilaku
+   dan alur program dalam rencana yang disetujui tak berubah. Berlaku sama di headless.
+6. **Cap loop rancang-ulang.** Simpan `verify_attempts: N` di file rencana skill pemanggil agar cap
+   bertahan lintas sesi (batasnya disebut skill pemanggil). Batas tercapai: berhenti, tulis
+   diagnosis yang bertahan ke rencana, dan serahkan ke Budi (headless: `butuh intervensi`) — jangan
+   berputar tanpa henti.

@@ -18,7 +18,9 @@ dan `psm_e2e_browsers` dengan versi dan browser pemanggil sebagai string dipisah
 resolver bila pemanggil tak menyebutnya). Salinan itu = `<cfg>`: teruskan sebagai `--config` ke
 tiap plan, `ps-run-layer.py`, dan agregat, dan `--session <t>` ke tiap plan, run E2E dan run
 Lapis 1/2/5 — jadi `ready` dan `versions` mencakup persis sel pemanggil. Cakupan run = semua sel
-di salinan itu.
+di salinan itu. Tiap plan ber-`--headless` (juga `--multistore <keputusan efektif>`), jadi
+`next_commands` sudah tanpa flag interaktif-saja dan wrap-up-nya `--headless` (agregat
+`--session <t>`).
 
 **Mode rilis.** Input `release: true` dari pemanggil (gerbang sebelum module dikapalkan) →
 `--release` di tiap plan dan `--release --session <t>` di agregat (`references/run-phases.md` >
@@ -69,8 +71,8 @@ persis `--cells <e2e_cells_arg> --tier <e2e_tier>` plan cakupan-run.
 Fase 0 (`run-phases.md` > Fase 0) jalan seperti interaktif, tanpa patch. Gabungan lensa memuat
 temuan `severity: error` → **jangan jalankan lapis Docker** (Lapis 2, 4, 5): vonisnya pasti
 `ready: false`, dan pemanggil harus mematch source dulu, yang membasikan bukti Docker itu.
-Langsung wrap-up tanpa boot: Lapis 1 kanonik lalu agregat `--session <t>` (langkah wrap-up
-lain yang butuh file lapis Docker dilewati). Kembalian: `status: blocked`, plus
+Langsung wrap-up tanpa boot: `next_commands.wrap_up --no-docker-layers` (Lapis 1 kanonik lalu
+agregat `--session <t>`; langkah wrap-up yang butuh file lapis Docker dilewati). Kembalian: `status: blocked`, plus
 `stopped_at: "fase-0"`, `adversarial_errors` (jumlah temuan `error`), dan path file adversarial —
 pemanggil membaca temuannya dari sana dan merutekannya (`failure-routing.md`). Versi tanpa bukti
 E2E mendapat `reason` `not reached: stopped at fase-0`. Tanpa `error` → Fase 1 seperti biasa.
@@ -113,7 +115,8 @@ diberi laporan atau dimintai izin — jadi aturannya lebih sempit, bukan lebih l
 - **`SLOW` → tunggu.** Tiap fase dibatasi batas waktunya sendiri, lalu skrip degrade jujur
   (tak konklusif, bukan lolos). Menghentikan job yang cuma lambat karena daemon sedang ramai
   membuang bukti yang hampir jadi.
-- **Log diam ±3 menit tanpa `DONE`** (proses menggantung di luar fase berlog) → hentikan
+- **`STALL` dari `ps-watch.py` — log diam ±3 menit tanpa `DONE`** (proses menggantung di luar
+  fase berlog) → hentikan
   **hanya job yang dimulai run ini**: `uv run scripts/ps-flashlight-run.py --stop-job <id>`
   (`<id>` dari baris `JOB` / `job=`). Catat satu `assumption` ke memlog (job, versi, fase
   terakhir). Job lapis lain → kembalikan `blocked` + `reason` yang menyebut job & fasenya,

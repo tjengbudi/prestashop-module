@@ -27,6 +27,23 @@ ini memegang keempatnya by construction:
   - ISOLASI — file per-versi hidup di direktori temp dan ikut terhapus, jadi tak ada artefak
     setengah jadi yang menetap di folder laporan dengan nama yang mirip bukti sah.
 
+GABUNGAN `--layer flashlight,scenario`: Lapis 2 + 5 dalam SATU container per versi — tiap anak
+`ps-flashlight-run.py --versions V -o <L2> --with-scenarios <L5>` (install, snapshot DB Lapis 5,
+phpstan, penjaga residu, skenario), lalu gerbang bentuk/cap/bayangan/persist dijalankan PER LAPIS:
+tiap lapis menulis file buktinya sendiri (kanonik atau `--per-version`) dgn bentuk yang sama
+persis dgn `--layer flashlight` / `--layer scenario`. Module tanpa `tests/scenarios/*.json` =
+Lapis 2 saja (Lapis 5 dilewati bersih, tak ada file buktinya). `--merge-only` tetap per lapis.
+Exit: 2 bila salah satu lapis 2, else 1 bila salah satu 1, else 0.
+
+SHARD LAPIS 5 (`--scenario-shards auto|N`, lapis scenario & gabungan): skenario satu versi dibagi
+ke N container (default `auto` = min(psm_e2e_slots / jumlah versi, ceil(skenario / 40))). Shard
+0 = anak utama versi itu (`--scenario-shard 0/N` pada flashlight gabungan, `--shard 0/N` pada
+ps-scenario-run), shard 1..N-1 = anak `ps-scenario-run.py --shard k/N` dgn log
+`<module>-scenario-<ver>-s<k>.progress.log`, job sama. Baris `SHARDS` di log versi menyebut log
+shard (ps-watch mengikutinya). Hasil digabung (ps-scenario-run.merge_shards) SEBELUM gerbang
+lapis, jadi file bukti berbentuk sama dgn run tanpa shard; shard tanpa bukti = versi itu tak
+berbukti Lapis 5 (tak digabung separuh). Lebar eksekusi = --jobs x N.
+
 Skrip lapisnya sendiri TIDAK disentuh: tiap anak adalah `ps-<lapis>-run.py <module>
 --versions <satu>` persis di mode single-versi yang sudah teruji. Flag lapis diteruskan apa
 adanya sesudah `--`, jadi flag baru di skrip lapis tak perlu didaftarkan ulang di sini.
@@ -57,6 +74,13 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     exit 2 menyebut key-nya, apa pun `psm_e2e_enabled`). `--per-version`
     atau `--jobs` (juga dgn --merge-only) = exit 2. Browser dipilih lewat `--cells`/config,
     BUKAN `--browsers` sesudah `--` (anak menerima `--engines` dari skrip ini).
+  - MODE BROWSER (`psm_e2e_browser_mode` di `--config`; kosong/absen = `isolated`; selain
+    `isolated`/`shared` = exit 2): `isolated` = SATU container per sel — tiap (versi, browser)
+    anak satu-engine sendiri (biaya 1, tanpa `--sequential-browsers`), sel-sel serentak di bawah
+    cap slot; tak ada snapshot/lock/barrier/rerun-seq, rekaman `browser_mode: isolated`, log
+    kemajuan per sel `<module>-e2e-<ver>-<browser>.progress.log`. `shared` (opt-in) = satu
+    container per versi, browser berbagi toko (CAP-7, aturan admisi biaya n / sekuensial di
+    bawah), log per versi. Fail-fast, not-run dan no-slots berlaku per anak di kedua mode.
   - SLOT (CAP-3/CAP-7): admisi per slot SEDAEMON — N = `--slots` (override manual), else
     `psm_e2e_slots` dari `--config` (divalidasi walau --slots diberikan; kosong = default),
     else 6; bukan bilangan bulat >= 1 = exit 2. Terpakai = jumlah label `psm.slots` semua
@@ -183,6 +207,29 @@ _HERE = Path(__file__).resolve().parent
 # bukan optimasi, dan file-nya tak berbentuk {versi: {...}} yang bisa disatukan.
 PARALLEL_LAYERS = {"flashlight": "ps-flashlight-run.py", "e2e": "ps-e2e-run.py",
                    "scenario": "ps-scenario-run.py"}
+# Lapis 2 + Lapis 5 dalam SATU container per versi (anak ps-flashlight-run `--with-scenarios`):
+# keduanya boot & install module yang sama dan basi bersama (fingerprint "layers" yang sama),
+# jadi menggabungkannya menghemat satu boot + install per versi. Tiap lapis tetap menulis file
+# buktinya sendiri dgn bentuk tak berubah. Module tanpa tests/scenarios/*.json -> Lapis 2 saja.
+COMBINED_LAYER = "flashlight,scenario"
+COMBINED_LAYERS = ("flashlight", "scenario")
+COMBINED_JOB_LABEL = "fl-scenario"   # segmen lapis Job ID (<= 12 karakter, make_job_id)
+WITH_SCENARIOS_FLAG = "--with-scenarios"
+# Lapis 5 dibagi ke beberapa container per versi (ps-scenario-run.merge_shards). Skenario saling
+# terisolasi, jadi pembagian tak mengubah vonis — hanya waktu tunggu: bankwire 9.1 (185 skenario
+# x ~20 dtk) = 60 menit dalam satu container vs ~45 dtk boot + install + snapshot per container
+# tambahan. `auto` = min(anggaran slot / versi, ceil(skenario / SCENARIO_SHARD_MIN)).
+SCENARIO_SHARDS_FLAG = "--scenario-shards"
+SCENARIO_SHARD_FLAG = "--scenario-shard"   # = ps-flashlight-run SCENARIO_SHARD_FLAG (shard 0)
+SCENARIO_CHILD_SHARD_FLAG = "--shard"      # = ps-scenario-run --shard (shard 1..N-1)
+SCENARIO_SHARD_MIN = 40  # skenario minimum per shard: di bawahnya boot tambahan tak sepadan
+# Flag passthrough yang dikenal ps-scenario-run — run gabungan meneruskan passthrough
+# flashlight ke container shard Lapis 5 hanya lewat saringan ini (flag milik Lapis 2 saja akan
+# membuat argparse ps-scenario-run menolak anaknya).
+SCENARIO_PASSTHROUGH = ("--tag-map", "--extra-tag-map", "--orchestrator", "--db-image",
+                        "--ps-domain", "--startup-timeout", "--timeout", "--allow-image-pull",
+                        "--config", "--slow-after")
+SCENARIO_VALUELESS = ("--allow-image-pull",)
 SERIAL_LAYERS = {
     "static": "lapis static murah dan dijalankan sekali di orkestrator untuk semua versi",
     "adversarial": "lapis adversarial adalah satu reviewer atas seluruh cakupan, bukan per versi",
@@ -212,12 +259,15 @@ RESERVED_PASSTHROUGH = ("--versions", "-o", "--output", "--cleanup-orphans", "--
                         "--job-id", "--stop-job", "--list-jobs", "--config", "--browsers",
                         "--engines", "--run-id", "--slot-cost", "--progress-append",
                         "--sequential-browsers", "--engine-worker", "--tier", "--scenarios",
-                        "--keep-warm", "--use-warm", "--warm-owner", "--warm-ttl")
+                        "--keep-warm", "--use-warm", "--warm-owner", "--warm-ttl",
+                        WITH_SCENARIOS_FLAG, SCENARIO_SHARD_FLAG, SCENARIO_CHILD_SHARD_FLAG)
 # Panjang singkatan awalan MINIMUM per flag reserved (default 4, mis. `--co`). `--tier` baru
 # tertangkap mulai `--tie`: `--ti` adalah singkatan `--timeout` milik anak yang sah dan harus
 # tetap sampai ke anak. `--scenarios` baru mulai `--sce`, supaya `--scr…` tetap sampai ke
 # `--screenshot-dir` anak.
-RESERVED_MIN_PREFIX = {"--tier": len("--tie"), "--scenarios": len("--sce")}
+RESERVED_MIN_PREFIX = {"--tier": len("--tie"), "--scenarios": len("--sce"),
+                       SCENARIO_CHILD_SHARD_FLAG: len("--sha"),
+                       SCENARIO_SHARD_FLAG: len("--scenario-")}
 
 DEFAULT_JOBS = 3  # Lapis 2/5: tiap job mem-boot container PS + DB
 # Lapis 4: admisi per SLOT sedaemon (cell-contract.md > Config keys > psm_e2e_slots), bukan
@@ -228,6 +278,16 @@ CLEANUP_REPEAT = 300  # cleanup-orphans diulang paling sering tiap ini selagi ve
 # Keeper warm (CAP-5, cell-contract.md > Config keys > psm_e2e_warm_ttl): menit idle sebelum
 # keeper membongkar dirinya. Default dikunci ke PSM_DEFAULTS resolver lewat test drift.
 DEFAULT_E2E_WARM_TTL = 60
+# Mode browser Lapis 4 (cell-contract.md > Runner > Browser mode, disetujui Budi 2026-12-13):
+# `isolated` (default) = SATU container per sel (versi, browser) — tiap sel anak satu-engine
+# sendiri, berbiaya 1 slot, sel-sel jalan serentak di bawah cap slot; tanpa snapshot/lock/
+# barrier/rerun-seq. `shared` (opt-in) = mode CAP-7 lama: satu container per versi, browser
+# paralel (atau berurutan) di dalamnya + konfirmasi sekuensial. Default dikunci ke PSM_DEFAULTS
+# resolver lewat test drift.
+BROWSER_MODE_KEY = "psm_e2e_browser_mode"
+E2E_BROWSER_MODES = ("isolated", "shared")
+DEFAULT_E2E_BROWSER_MODE = "isolated"
+ISOLATED_MODE = "isolated"  # nilai `browser_mode` rekaman sel yang di-drive di container sendiri
 KEEPER_WAIT_TICK = 1.0   # detik antar-cek fase keeper-wait (<= 1 s; test mengecilkannya)
 WARM_STOP_SETTLE = 2.0   # detik menunggu Event stop run sebelum rc STOPPED iterasi = Iteration lost
 # Keeper stop di jalur stop/crash run ini sendiri: dibatasi jauh di bawah fl.JOB_STOP_GRACE
@@ -498,6 +558,13 @@ def progress_file(reports_dir, module_path, layer, ver):
     Akhiran `.progress.log` tak pernah dibaca agregat/plan sebagai file lapis.
     """
     return str(Path(reports_dir) / f"{Path(module_path).resolve().name}-{layer}-{ver}.progress.log")
+
+
+def e2e_progress_file(reports_dir, module_path, ver, engine=None):
+    """Log kemajuan unit Lapis 4: per versi (`<module>-e2e-<ver>.progress.log`, mode `shared`)
+    atau per SEL (`<module>-e2e-<ver>-<engine>.progress.log`, mode `isolated` — dua container
+    satu versi tak berbagi log; tak bentrok dgn histori `.jsonl` maupun nama per-versi)."""
+    return progress_file(reports_dir, module_path, "e2e", f"{ver}-{engine}" if engine else ver)
 
 
 def plan_children(script, module_path, versions, out_dir, extra, progress=None, job_id=None):
@@ -878,7 +945,8 @@ def read_e2e_config(path, fl):
     (normalizer bersama ps-flashlight-run; tak sah = error menyebut key-nya, apa pun
     `psm_e2e_enabled` — run ini tak membacanya), `psm_e2e_warm_ttl` (seperti psm_e2e_slots:
     kosong/absen = DEFAULT_E2E_WARM_TTL; bukan bilangan bulat >= 1 = error, warm atau tidak —
-    tak ada keeper yang dimulai). Error -> InputError."""
+    tak ada keeper yang dimulai), `psm_e2e_browser_mode` (`isolated`|`shared`, strip + huruf
+    kecil; kosong/absen = DEFAULT_E2E_BROWSER_MODE; lain itu = error). Error -> InputError."""
     try:
         cfg = fl.read_config_json(path) if path else {}
         versions = fl.normalize_versions(cfg.get("psm_target_versions"))
@@ -919,9 +987,18 @@ def read_e2e_config(path, fl):
         except ValueError:
             raise InputError(f"--config: psm_e2e_warm_ttl={cfg.get('psm_e2e_warm_ttl')!r} harus "
                              "bilangan bulat >= 1 (menit)") from None
+    mode = cfg.get(BROWSER_MODE_KEY)
+    if mode is not None and not isinstance(mode, str):
+        raise InputError(f"--config: {BROWSER_MODE_KEY}={mode!r} harus "
+                         f"{'|'.join(E2E_BROWSER_MODES)}")
+    mode = (mode or "").strip().lower() or DEFAULT_E2E_BROWSER_MODE  # kosong = default
+    if mode not in E2E_BROWSER_MODES:
+        raise InputError(f"--config: {BROWSER_MODE_KEY}={cfg.get(BROWSER_MODE_KEY)!r} harus "
+                         f"{'|'.join(E2E_BROWSER_MODES)} (kosong = {DEFAULT_E2E_BROWSER_MODE})")
     return {"versions": versions, "browsers": browsers, "tag_map": tag_map,
             "startup_timeout": timeout, "slots": slots, "canary": canary,
-            "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL}
+            "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL,
+            "browser_mode": mode}
 
 
 def parse_slots(raw):
@@ -1067,10 +1144,13 @@ def is_input_error(payload):
 
 
 def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=None, wait=None,
-                      phases=None, keeper_boot=None, missing="crash"):
+                      phases=None, keeper_boot=None, missing="crash", isolated=False):
     """Rekaman untuk satu anak yang selesai (bukan exit 2/skipped). Return [record].
     `missing` = reason sel diadmisi yang tak ditinggali hasil anak: `crash`, atau `stopped`
-    untuk anak yang dihentikan SIGTERM (Evidence record > Storage)."""
+    untuk anak yang dihentikan SIGTERM (Evidence record > Storage). `isolated` (mode browser
+    `isolated`: anak ini men-drive SATU engine di container-nya sendiri) -> `browser_mode` tiap
+    rekaman yang membawa hasil versi anak = `isolated` (anak sendiri mencap `sequential` untuk
+    satu engine; sel tanpa hasil versi tetap null)."""
     kw = {"admitted": admitted, "ctx": ctx, "run_id": run_id, "wait": wait, "phases": phases,
           "keeper_boot": keeper_boot}
     if not child_shape_ok(payload, ver):
@@ -1093,6 +1173,9 @@ def records_for_child(pl, ver, engines, payload, admitted, ctx, log, *, run_id=N
             why = ("browser-unavailable" if isinstance(available, list) and e not in available
                    else missing)
             out.append(build_record(pl, ver, e, vres=vres, cell=None, reason=why, **kw))
+    if isolated:
+        for rec in out:
+            rec["browser_mode"] = ISOLATED_MODE
     return out
 
 
@@ -1195,7 +1278,7 @@ def _e2e_input(args, extra, fl, log):
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
             "fingerprint": fingerprint, "slots": slots, "startup_timeout": startup_timeout,
             "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
-            "warm_requested": requested}
+            "warm_requested": requested, "browser_mode": cfg["browser_mode"]}
 
 
 def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
@@ -1447,34 +1530,58 @@ class _SlotRun:
     slot bebas, else biaya 1 sekuensial — lihat `_admit_cost`). Jam `no-slots` satu
     akumulator sepanjang run: maju hanya saat ada versi menunggu dan tak ada anak sendiri yang
     jalan; habis -> tiap sel yang masih antre `no-slots`.
+
+    UNIT antrean (satu anak, satu klaim, satu log kemajuan): mode `shared` = satu unit per versi
+    (kunci = string versi, engine versi itu di satu container). Mode `isolated` (default) = satu
+    unit per SEL: kunci `<ver>:<engine>` bila versi itu men-drive > 1 engine di run ini, else
+    string versi (run satu sel — termasuk `--warm` — tetap berkunci versi); tiap unit anak
+    satu-engine (biaya 1, tanpa `--sequential-browsers`), log `<module>-e2e-<ver>-<engine>
+    .progress.log`. `ver_of[unit]` = versi aslinya (label log, rekaman, `--versions` anak).
     """
 
     def __init__(self, args, inp, extra, script, job_id, module_name, log, fl, pl):
         self.args, self.log, self.fl, self.pl = args, log, fl, pl
         self.module_name = module_name
-        self.versions = [v for v, _e in inp["cells"]]
-        self.engines_of = dict(inp["cells"])
-        self.order = {v: i for i, v in enumerate(self.versions)}
+        self.isolated = inp.get("browser_mode", "shared") == ISOLATED_MODE
+        self.units, self.ver_of, self.engines_of = [], {}, {}
+        for ver, engines in inp["cells"]:
+            if self.isolated and len(engines) > 1:
+                pieces = [(f"{ver}:{e}", [e]) for e in engines]
+            else:
+                pieces = [(ver, list(engines))]
+            for unit, es in pieces:
+                self.units.append(unit)
+                self.ver_of[unit] = ver
+                self.engines_of[unit] = es
+        self.order = {u: i for i, u in enumerate(self.units)}
         self.slots = inp["slots"]
         self.limit = max(0, inp["startup_timeout"])
         self.ctx = {"session": args.session, "fingerprint": inp["fingerprint"],
                     "job_id": job_id, "run_id": fl.RUN_ID, "tags": inp["tags"],
                     "tier": inp["tier"]}
-        self.claim_of = {v: uuid.uuid4().hex[:12] for v in self.versions}
-        self.logs = {v: progress_file(args.reports_dir, args.module, "e2e", v)
-                     for v in self.versions}
+        self.claim_of = {u: uuid.uuid4().hex[:12] for u in self.units}
+        self.logs = {u: e2e_progress_file(args.reports_dir, args.module, self.ver_of[u],
+                                          self.engines_of[u][0] if self.isolated else None)
+                     for u in self.units}
         self.tmp = tempfile.mkdtemp(prefix="psm-layer-")
         # argv dasar; `--slot-cost <biaya>` (+ `--sequential-browsers`) ditambahkan SAAT admisi.
         self.base_cmds, self.cmds, self.outs = {}, {}, {}
-        for ver, cmd, out in plan_children(script, args.module, self.versions, self.tmp, extra,
-                                           progress=(args.reports_dir, "e2e"), job_id=job_id):
-            self.base_cmds[ver] = [*cmd, "--engines", ",".join(self.engines_of[ver]),
-                                   "--run-id", self.claim_of[ver], "--progress-append"]
+        for unit in self.units:
+            ver = self.ver_of[unit]
+            # Bentuk argv = plan_children (satu versi); -o & --progress-file per UNIT, supaya dua
+            # anak satu versi (mode isolated) tak berbagi berkas output maupun log.
+            out = str(Path(self.tmp) / f"{unit.replace(':', '-')}.json")
+            cmd = ["uv", "run", str(script), str(args.module), "--versions", ver, "-o", out,
+                   *extra, "--progress-file", self.logs[unit], "--job-id", job_id]
+            self.base_cmds[unit] = [*cmd, "--engines", ",".join(self.engines_of[unit]),
+                                    "--run-id", self.claim_of[unit], "--progress-append"]
             if inp.get("scenarios"):
                 # SATU token `--scenarios=<seed>`: nama berawalan `-` tetap utuh sampai ke anak.
-                self.base_cmds[ver].append(f"--scenarios={inp['scenarios']}")
-            self.outs[ver] = out
-        self.forced_seq = self._unconfirmed_versions(inp["browsers"])
+                self.base_cmds[unit].append(f"--scenarios={inp['scenarios']}")
+            self.outs[unit] = out
+        # Mode isolated: tiap unit men-drive satu engine — tak ada admisi sekuensial yang bisa
+        # dipaksa, jadi histori tak dibaca untuk itu.
+        self.forced_seq = set() if self.isolated else self._unconfirmed_versions(inp["browsers"])
         self.waits, self.wait_res = {}, {}
         self.queue = []
         self.running = {}            # future -> versi
@@ -1503,9 +1610,10 @@ class _SlotRun:
         self.warm_ttl = inp.get("warm_ttl") or DEFAULT_E2E_WARM_TTL
         self.requested = inp.get("warm_requested")
         self.wait_name = {}                          # versi -> nama fase tunggu yang terbuka
-        self.more = {v: {} for v in self.versions}   # fase sel lain: keeper-wait, wait-slots#2
+        self.more = {u: {} for u in self.units}      # fase sel lain: keeper-wait, wait-slots#2
         self.rec_run_id, self.rec_keeper_boot = {}, {}
-        self.warm_ver = self.versions[0] if self.warm else None
+        # `--warm` = tepat satu sel, jadi kuncinya selalu string versi (unit == versi).
+        self.warm_ver = self.units[0] if self.warm else None
         self.warm_kind = None                        # keeper | attach | cold
         self.warm_id = self.warm_info = self.warm_proc = None
         self.warm_spawned = False                    # run ini yang menelurkan keeper
@@ -1529,7 +1637,7 @@ class _SlotRun:
         juga memaksa sekuensial — mode yang temuannya tak butuh konfirmasi, jadi tebakan yang
         salah hanya memperlambat, tak pernah menyembunyikan temuan — dengan satu baris log."""
         forced = set()
-        for ver in self.versions:
+        for ver in self.units:
             for b in cfg_browsers:
                 path = self.pl.history_path(self.args.reports_dir, self.module_name, ver, b)
                 try:
@@ -1591,7 +1699,8 @@ class _SlotRun:
         return self.wait_res[ver]
 
     def _done_line(self, ver, detail, truncate=False):
-        self.fl.progress_to(self.logs[ver], ver, "DONE", "", detail, truncate=truncate)
+        self.fl.progress_to(self.logs[ver], self.ver_of.get(ver, ver), "DONE", "", detail,
+                            truncate=truncate)
         self.done_written.add(ver)
 
     # --- registry & lock ----------------------------------------------------------------
@@ -1616,7 +1725,7 @@ class _SlotRun:
             os.close(fd)  # menutup fd melepas flock
 
     def _write_claims(self):
-        claims = [dict(self.own_claims[v]) for v in self.versions if v in self.own_claims]
+        claims = [dict(self.own_claims[u]) for u in self.units if u in self.own_claims]
         if not self.fl.job_update(slot_claims=claims) and not self.registry_warned:
             self.registry_warned = True
             self.log("peringatan: klaim slot gagal ditulis ke registry job — run lain baru "
@@ -1720,7 +1829,8 @@ class _SlotRun:
             decided = utc_now()
             ok = True
             for e in self.engines_of[ver]:
-                rec = build_record(self.pl, ver, e, vres=None, cell=None, reason=reason,
+                rec = build_record(self.pl, self.ver_of[ver], e, vres=None, cell=None,
+                                   reason=reason,
                                    admitted=decided, ctx=self.ctx, state=state, errors=errors,
                                    wait=self.wait_res.get(ver), phases=self.more.get(ver))
                 ok = self._append(rec) and ok
@@ -1773,11 +1883,12 @@ class _SlotRun:
             return None
 
     def _child_records(self, ver, payload, missing="crash"):
-        return records_for_child(self.pl, ver, self.engines_of[ver], payload,
+        return records_for_child(self.pl, self.ver_of[ver], self.engines_of[ver], payload,
                                  self.admitted[ver], self.ctx, self.log,
                                  run_id=self.rec_run_id.get(ver, self.claim_of[ver]),
                                  wait=self.wait_res.get(ver), phases=self.more.get(ver),
-                                 keeper_boot=self.rec_keeper_boot.get(ver), missing=missing)
+                                 keeper_boot=self.rec_keeper_boot.get(ver), missing=missing,
+                                 isolated=self.isolated)
 
     def _on_reaped(self, ver, rc):
         self.settled.add(ver)
@@ -1798,7 +1909,7 @@ class _SlotRun:
             self.log(f"error: versi {ver}: anak menolak input (exit 2) — baca stderr-nya; tak ada "
                      "anak baru dimulai")
             self.exit2 = self.keep = True
-            self._fire(f"input-error after {ver}")
+            self._fire(f"input-error after {self.ver_of[ver]}")
             return
         if rc == 2:
             # Tanpa sentinel: exit 2 milik `uv run` sendiri (resolve/cache/izin) — infra, bukan
@@ -1820,7 +1931,7 @@ class _SlotRun:
             if self._append(rec, force=True) and rec["state"] == "fail" and failed is None:
                 failed = rec["browser"]  # engine gagal pertama, urutan psm_e2e_browsers
         if failed is not None:
-            self._fire(f"fail-fast after {ver}:{failed}")
+            self._fire(f"fail-fast after {self.ver_of[ver]}:{failed}")
 
     def _reap(self, fut):
         ver = self.running.pop(fut)
@@ -1838,7 +1949,7 @@ class _SlotRun:
         nya masih jalan tetap di `running`, jadi finish() tak menulis DONE selagi anaknya masih
         menulis log."""
         fut_of = {v: f for f, v in self.running.items()}
-        for ver in self.versions:
+        for ver in self.units:
             if ver in self.settled or ver in self.queue or ver not in self.admitted:
                 continue
             fut = fut_of.get(ver)
@@ -1860,7 +1971,7 @@ class _SlotRun:
                 self.log(f"dihentikan: versi {ver} belum selesai — sel "
                          f"{', '.join(self.engines_of[ver])} = stopped")
                 for e in self.engines_of[ver]:
-                    self._append(build_record(self.pl, ver, e, vres=None, cell=None,
+                    self._append(build_record(self.pl, self.ver_of[ver], e, vres=None, cell=None,
                                               reason="stopped", admitted=self.admitted[ver],
                                               ctx=self.ctx, run_id=run_id,
                                               wait=self.wait_res.get(ver),
@@ -1970,14 +2081,14 @@ class _SlotRun:
         # Tiap log versi antre dikosongkan lalu LANGSUNG membuka wait-slots, jadi log antre tak
         # pernah sunyi; pembersihan jalan di dalam fase itu (di luar jam no-slots).
         self.note = "cleanup-orphans running"
-        for ver in self.versions:
+        for ver in self.units:
             self.fl.progress_reset(self.logs[ver])
             self.queue.append(ver)
-            self.waits[ver] = self.fl.wait_phase(self.logs[ver], ver, "wait-slots",
+            self.waits[ver] = self.fl.wait_phase(self.logs[ver], self.ver_of[ver], "wait-slots",
                                                  self._wait_detail).start()
         self._cleanup()
         self.wait_since = time.time()
-        self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.versions)))
+        self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.units)))
         # Teardown (CAP-5): keeper owner ini untuk module ini — run tanpa --warm: semua versi;
         # run --warm: versi lain — dihentikan DI DALAM wait-slots pertama, sebelum hitungan
         # pertama; lalu lookup run --warm yang menetapkan kind sel.
@@ -2648,7 +2759,7 @@ class _SlotRun:
         if self.kw_phase is not None:
             self.kw_phase.end("stopped" if mode == "stopped" else "cancelled")  # idempoten
         in_flight = set(self.running.values())
-        for ver in self.versions:
+        for ver in self.units:
             if ver in self.done_written or ver in in_flight:
                 continue
             self._close_wait(ver, "stopped" if mode == "stopped" else "cancelled")
@@ -2728,9 +2839,12 @@ def run_e2e(args, extra, log):
     fl.job_register(job_id, module=module_name, layer="e2e",
                     versions=",".join(v for v, _e in inp["cells"]))
     run = _SlotRun(args, inp, extra, script, job_id, module_name, log, fl, pl)
-    log(f"log kemajuan: {progress_file(args.reports_dir, args.module, 'e2e', '<versi>')}")
+    log(f"log kemajuan: {e2e_progress_file(args.reports_dir, args.module, '<versi>', '<browser>' if run.isolated else None)}")
+    log(f"mode browser: {inp['browser_mode']} — "
+        + ("satu container per sel (versi, browser), sel serentak di bawah cap slot"
+           if run.isolated else "satu container per versi, browser berbagi toko (CAP-7)"))
     if args.verbose:
-        log(f"lapis e2e: {len(run.versions)} versi, {run.slots} slot sedaemon, batas tunggu "
+        log(f"lapis e2e: {len(run.units)} unit, {run.slots} slot sedaemon, batas tunggu "
             f"{run.limit}s")
     children_reset()
     stopping = False
@@ -2851,42 +2965,44 @@ def shadow_verdict(layer, payload, ver):
 
 
 def record_shadow_events(pl, args, mod_name, pairs, canonical_out, layers_fp, layers_manifest,
-                         classes, run_seconds, log):
+                         classes, run_seconds, log, layer=None):
     """Satu event per versi yang bayangannya would_reuse: hasil run penuh ini vs bukti lama.
 
     outcome: `match` (vonis sama — reuse akan aman), `miss` (beda — reuse akan
     menyembunyikannya), `inconclusive` (salah satu sisi tak konklusif; tak dihitung).
-    Ditulis ke `<module>-shadow.jsonl` (run-phases.md > Mode bayangan).
+    Ditulis ke `<module>-shadow.jsonl` (run-phases.md > Mode bayangan). `layer` = lapis bukti
+    (default `args.layer`; run gabungan flashlight,scenario memanggilnya per lapis).
     """
-    if args.layer not in pl.SHADOW_LAYERS:
+    layer = layer or args.layer
+    if layer not in pl.SHADOW_LAYERS:
         return
     for ver, payload in pairs:
         if not (payload.get("versions") or {}):
             continue
-        old_path = (per_version_file(args.reports_dir, args.module, args.layer, ver)
+        old_path = (per_version_file(args.reports_dir, args.module, layer, ver)
                     if args.per_version else canonical_out)
         try:
             old = json.loads(Path(old_path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        sh = pl.shadow_for_payload(old, [ver], args.layer, layers_fp, layers_manifest,
+        sh = pl.shadow_for_payload(old, [ver], layer, layers_fp, layers_manifest,
                                    args.reports_dir, mod_name, classes)
         if not (sh and sh["would_reuse"]):
             continue
-        before, after = shadow_verdict(args.layer, old, ver), shadow_verdict(args.layer,
+        before, after = shadow_verdict(layer, old, ver), shadow_verdict(layer,
                                                                              payload, ver)
         if not (before["conclusive"] and after["conclusive"]):
             outcome = "inconclusive"
         else:
             outcome = "match" if before == after else "miss"
         event = {"at": datetime.now(timezone.utc).isoformat(), "session": args.session,
-                 "layer": args.layer, "version": ver, "classes": sh["classes"],
+                 "layer": layer, "version": ver, "classes": sh["classes"],
                  "changed": sh["changed"], "changed_count": sh["changed_count"],
                  "from_fingerprint": sh["from_fingerprint"], "to_fingerprint": layers_fp,
                  "outcome": outcome, "before": before, "after": after,
                  "run_seconds": round(run_seconds, 1)}
         pl.append_record(pl.shadow_log_path(args.reports_dir, mod_name), event)
-        log(f"bayangan {args.layer} {ver}: {outcome} (kelas {', '.join(sh['classes'])})")
+        log(f"bayangan {layer} {ver}: {outcome} (kelas {', '.join(sh['classes'])})")
 
 
 def main(argv=None):
@@ -2898,7 +3014,9 @@ def main(argv=None):
                     "(Lapis 2/5) atau histori per sel (Lapis 4).",
         epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     ap.add_argument("--layer", required=True,
-                    help="Lapis yang dijalankan per versi: " + "|".join(PARALLEL_LAYERS))
+                    help="Lapis yang dijalankan per versi: " + "|".join(PARALLEL_LAYERS)
+                         + f", atau `{COMBINED_LAYER}` (Lapis 2 + 5 dalam satu container per "
+                         "versi; tiap lapis tetap menulis file buktinya sendiri)")
     ap.add_argument("--module", required=True, help="Path folder module PrestaShop")
     ap.add_argument("--versions", help="Versi target, dipisah koma (wajib kecuali lapis e2e; "
                                        "e2e: versi itu x semua browser terkonfigurasi)")
@@ -2930,6 +3048,11 @@ def main(argv=None):
                          "psm.slots semua container yang jalan + klaim run lain (default "
                          f"psm_e2e_slots dari --config, else {DEFAULT_E2E_SLOTS}); bilangan bulat "
                          ">= 1")
+    ap.add_argument(SCENARIO_SHARDS_FLAG, default=None,
+                    help="Lapis scenario / flashlight,scenario saja: container Lapis 5 per versi — "
+                         "`auto` (default: anggaran psm_e2e_slots dibagi versi run ini, >= "
+                         f"{SCENARIO_SHARD_MIN} skenario per container) atau bilangan bulat >= 1 "
+                         "(1 = tanpa pembagian). Bukti digabung jadi satu file per versi.")
     ap.add_argument("--reports-dir", required=True,
                     help="Folder laporan (psm_reports_dir). Nama file lapis DITURUNKAN dari "
                          "module & lapis — tak bisa diketik, supaya bukti tak bisa mendarat "
@@ -2963,8 +3086,18 @@ def main(argv=None):
         log(f"error: lapis '{args.layer}' tak dijalankan per versi — {SERIAL_LAYERS[args.layer]}")
         log("jalankan skrip lapisnya langsung dengan seluruh daftar versi")
         return 2
-    if args.layer not in PARALLEL_LAYERS:
-        log(f"error: lapis '{args.layer}' tak dikenal; pilih: {', '.join(PARALLEL_LAYERS)}")
+    if args.layer not in PARALLEL_LAYERS and args.layer != COMBINED_LAYER:
+        log(f"error: lapis '{args.layer}' tak dikenal; pilih: {', '.join(PARALLEL_LAYERS)} "
+            f"atau {COMBINED_LAYER}")
+        return 2
+    if args.scenario_shards is not None and (args.merge_only or args.layer not in
+                                             ("scenario", COMBINED_LAYER)):
+        log(f"error: {SCENARIO_SHARDS_FLAG} hanya untuk --layer scenario atau {COMBINED_LAYER} "
+            "(bukan --merge-only)")
+        return 2
+    if args.layer == COMBINED_LAYER and args.merge_only:
+        log(f"error: --merge-only tak berlaku untuk {COMBINED_LAYER} — satukan tiap lapis "
+            "sendiri (--layer flashlight --merge-only, lalu --layer scenario --merge-only)")
         return 2
     if args.layer != "e2e":
         for flag, val in (("--cells", args.cells),
@@ -3065,25 +3198,172 @@ def main(argv=None):
     if args.config:
         extra = [*extra, "--config", args.config]  # diteruskan apa adanya, tak divalidasi di sini
 
-    script = _HERE / PARALLEL_LAYERS[args.layer]
+    return run_layers(args, versions, extra, log)
+
+
+def parse_scenario_shards(raw):
+    """`--scenario-shards` -> "auto" atau int >= 1. Lain itu -> InputError."""
+    val = str(raw).strip().lower() if raw is not None else "auto"
+    if val == "auto":
+        return "auto"
+    try:
+        return parse_slots(val)
+    except ValueError:
+        raise InputError(f"{SCENARIO_SHARDS_FLAG} {raw!r}: auto atau bilangan bulat >= 1") from None
+
+
+def scenario_shards(n_scenarios, n_versions, slots, requested="auto"):
+    """Jumlah container Lapis 5 per versi. Murni.
+
+    `auto`: anggaran slot (psm_e2e_slots = container yang boleh jalan di host ini) dibagi rata
+    ke versi run ini, lalu dipangkas supaya tiap shard memikul >= SCENARIO_SHARD_MIN skenario —
+    boot + install tambahan (~45 dtk) hanya sepadan bila shard-nya cukup panjang. Angka eksplisit
+    dihormati, hanya dipangkas ke jumlah skenario (shard kosong tak menilai apa pun)."""
+    if n_scenarios < 2:
+        return 1
+    if requested != "auto":
+        return max(1, min(int(requested), n_scenarios))
+    budget = max(1, slots // max(1, n_versions))
+    by_size = -(-n_scenarios // SCENARIO_SHARD_MIN)
+    return max(1, min(budget, by_size))
+
+
+def config_slots(path, fl):
+    """psm_e2e_slots dari --config (anggaran container host). Absen/tak sah -> default: angka ini
+    hanya membagi Lapis 5, bukan gerbang — run Lapis 4 yang memvalidasinya dgn ketat."""
+    try:
+        raw = (fl.read_config_json(path) if path else {}).get("psm_e2e_slots")
+        return parse_slots(raw) if raw not in (None, "") else DEFAULT_E2E_SLOTS
+    except Exception:  # noqa: BLE001 — config rusak dilaporkan run yang membacanya ketat
+        return DEFAULT_E2E_SLOTS
+
+
+def scenario_passthrough(extra):
+    """Saring passthrough Lapis 2 untuk anak ps-scenario-run: hanya flag yang ia kenal
+    (SCENARIO_PASSTHROUGH), beserta nilainya (`--flag nilai` atau `--flag=nilai`)."""
+    out, i = [], 0
+    while i < len(extra):
+        tok = extra[i]
+        head = tok.split("=", 1)[0]
+        takes_value = ("=" not in tok and head not in SCENARIO_VALUELESS
+                       and i + 1 < len(extra) and not extra[i + 1].startswith("--"))
+        width = 2 if takes_value else 1
+        if head in SCENARIO_PASSTHROUGH:
+            out += extra[i:i + width]
+        i += width
+    return out
+
+
+def plan_scenario_shards(script, module_path, versions, out_dir, extra, shards, reports_dir,
+                         job_id):
+    """Anak shard 1..N-1 tiap versi: [(kunci, cmd, out)], kunci `<ver>#s<k>`, plus
+    {ver: [(kunci, out, log)]}. Murni. Shard 0 = anak utama versi itu (flashlight gabungan atau
+    ps-scenario-run), dgn log kemajuan versi yang biasa."""
+    plan, per_ver = [], {}
+    for ver in versions:
+        per_ver[ver] = []
+        for k in range(1, shards):
+            key = f"{ver}#s{k}"
+            out = str(Path(out_dir) / f"{ver}.s{k}.json")
+            log_k = progress_file(reports_dir, module_path, "scenario", f"{ver}-s{k}")
+            cmd = ["uv", "run", str(script), str(module_path), "--versions", ver, "-o", out,
+                   *extra, SCENARIO_CHILD_SHARD_FLAG, f"{k}/{shards}", "--progress-file", log_k,
+                   "--job-id", job_id]
+            plan.append((key, cmd, out))
+            per_ver[ver].append((key, out, log_k))
+    return plan, per_ver
+
+
+def merge_scenario_shards(scen, plan, per_ver, codes, log):
+    """Satukan bukti shard tiap versi ke file Lapis 5 shard 0 (path anak utama) sebelum
+    settle_layer membacanya. Return {ver: kode} untuk lapis scenario: 2 bila ada shard menolak
+    input; file shard 0 DIHAPUS bila ada shard tanpa bukti terbaca (versi lalu `missing` —
+    bukti separuh tak boleh tampil seolah semua skenario dinilai)."""
+    scodes = {}
+    for ver, _cmd, out0 in plan:
+        parts = [(ver, out0)] + [(key, out) for key, out, _log in per_ver.get(ver, [])]
+        kc = [codes.get(key) for key, _o in parts]
+        if 2 in kc:
+            scodes[ver] = 2
+            continue
+        payloads, lost = [], []
+        for key, path in parts:
+            try:
+                payload = json.loads(Path(path).read_text(encoding="utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("bukan objek")
+                payloads.append(payload)
+            except (OSError, ValueError):
+                lost.append(key)
+        if lost:
+            log(f"versi {ver}: shard Lapis 5 tanpa bukti terbaca ({', '.join(lost)}) — versi "
+                "ini tak berbukti Lapis 5 (bukti shard lain tak digabung separuh)")
+            with contextlib.suppress(OSError):
+                Path(out0).unlink()
+            scodes[ver] = codes.get(ver)
+            continue
+        have = [bool((p.get("versions") or {}).get(ver)) for p in payloads]
+        if any(have) and not all(have):
+            gone = [key for (key, _p), h in zip(parts, have) if not h]
+            log(f"versi {ver}: shard Lapis 5 tanpa entri versi ({', '.join(gone)}) — versi ini "
+                "tak berbukti Lapis 5")
+        merged = scen.merge_shards(payloads)
+        Path(out0).write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        scodes[ver] = 0 if merged.get("pass") else 1
+    return scodes
+
+
+def has_scenario_specs(module):
+    """True bila module mengapalkan `tests/scenarios/*.json` (apa pun isinya — spec cacat tetap
+    dilaporkan Lapis 5 lewat `scenario_notes`, seperti run mandiri)."""
+    d = Path(module) / "tests" / "scenarios"
+    return d.is_dir() and any(d.glob("*.json"))
+
+
+def run_layers(args, versions, extra, log):
+    """Lapis 2/5, atau gabungan `flashlight,scenario` (SATU container per versi: anak
+    ps-flashlight-run `--with-scenarios`), lalu gerbang + cap + bayangan + persist PER LAPIS —
+    tiap lapis menulis file buktinya sendiri dgn bentuk yang sama persis dgn run mandiri.
+    Return exit code (2 menang atas 1 atas 0)."""
+    combined = args.layer == COMBINED_LAYER
+    layers = list(COMBINED_LAYERS) if combined else [args.layer]
+    if combined and not has_scenario_specs(args.module):
+        # Lapis 5 menggerbang hanya bila module mengapalkan skenario: tanpanya ia dilewati
+        # bersih (tak ada file bukti Lapis 5 yang ditulis), persis seperti orkestrator yang
+        # tak menjalankan `--layer scenario` untuk module itu.
+        log("lapis scenario dilewati: module tak punya tests/scenarios/*.json — hanya Lapis 2 "
+            "(file bukti Lapis 5 tak ditulis)")
+        layers = ["flashlight"]
+    script = _HERE / PARALLEL_LAYERS[layers[0]]
     if not script.is_file():
         log(f"error: skrip lapis tak ada: {script}")
         return 2
 
     fl = flashlight()
-    job_id = args.job_id or fl.make_job_id(Path(args.module).resolve().name, args.layer)
+    shards = 1
+    if "scenario" in layers:
+        try:
+            requested = parse_scenario_shards(args.scenario_shards)
+        except InputError as e:
+            log(f"error: {e}")
+            return 2
+        scen = _sibling("ps-scenario-run.py", "ps_scenario_run")
+        n_scen = len(scen.discover_scenarios(Path(args.module).resolve())[0])
+        slots = config_slots(args.config, fl)
+        shards = scenario_shards(n_scen, len(versions), slots, requested)
+    label = COMBINED_JOB_LABEL if len(layers) > 1 else layers[0]
+    job_id = args.job_id or fl.make_job_id(Path(args.module).resolve().name, label)
     if not fl.valid_job_id(job_id):
         log(f"error: --job-id tak valid: {job_id!r} — huruf kecil/angka/'-', 3-63 karakter")
         return 2
     # Orkestrator ikut terdaftar di job: --stop-job menyinyal anak DAN pemanggil ini.
-    fl.job_register(job_id, module=Path(args.module).resolve().name, layer=args.layer,
+    fl.job_register(job_id, module=Path(args.module).resolve().name, layer=label,
                     versions=",".join(versions))
-
-    output = layer_file(args.reports_dir, args.module, args.layer)
 
     # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
     # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
     pl = plan_layers()
+    agg = aggregate()
     mod_name = Path(args.module).resolve().name
     try:
         layers_fp, layers_manifest = pl.file_manifest(args.module, args.reports_dir,
@@ -3103,108 +3383,161 @@ def main(argv=None):
     keep = False
     try:
         plan = plan_children(script, args.module, versions, tmp, extra,
-                             progress=(args.reports_dir, args.layer), job_id=job_id)
-        log(f"log kemajuan: {progress_file(args.reports_dir, args.module, args.layer, '<versi>')}")
+                             progress=(args.reports_dir, layers[0]), job_id=job_id)
+        plans = {layers[0]: plan}
+        if len(layers) > 1:
+            sdir = Path(tmp) / "scenario"
+            sdir.mkdir()
+            outs = {ver: str(sdir / f"{ver}.json") for ver, _c, _o in plan}
+            plan = [(ver, [*cmd, WITH_SCENARIOS_FLAG, outs[ver]], out) for ver, cmd, out in plan]
+            plans = {"flashlight": plan,
+                     "scenario": [(ver, cmd, outs[ver]) for ver, cmd, _o in plan]}
+            log("lapis flashlight+scenario: SATU container per versi — install, snapshot DB "
+                "Lapis 5, phpstan, lalu skenario; tiap lapis menulis file buktinya sendiri")
+        log(f"log kemajuan: {progress_file(args.reports_dir, args.module, layers[0], '<versi>')}")
+        shard_plan, per_ver = [], {}
+        if shards > 1:
+            flag0 = ([SCENARIO_SHARD_FLAG] if len(layers) > 1 else [SCENARIO_CHILD_SHARD_FLAG])
+            plan = [(ver, [*cmd, *flag0, f"0/{shards}", "--progress-append"], out)
+                    for ver, cmd, out in plan]
+            plans = {**plans, layers[0]: plan}
+            if len(layers) > 1:
+                plans["scenario"] = [(ver, cmd, plans["scenario"][i][2])
+                                     for i, (ver, cmd, _o) in enumerate(plan)]
+            sdir = Path(tmp) / "shards"
+            sdir.mkdir()
+            shard_plan, per_ver = plan_scenario_shards(
+                _HERE / PARALLEL_LAYERS["scenario"], args.module, versions, sdir,
+                scenario_passthrough(extra) if len(layers) > 1 else extra, shards,
+                args.reports_dir, job_id)
+            for ver in versions:
+                # Baris pembuka log versi: ps-watch ikut memantau log shard yang disebut di sini
+                # (anak utama memakai --progress-append, jadi baris ini bertahan).
+                fl.progress_to(progress_file(args.reports_dir, args.module, layers[0], ver), ver,
+                               "SHARDS", str(shards),
+                               ",".join(lg for _k, _o, lg in per_ver[ver]), truncate=True)
+            log(f"lapis scenario: {n_scen} skenario dibagi {shards} container per versi "
+                f"(anggaran slot {slots} / {len(versions)} versi, >= {SCENARIO_SHARD_MIN} "
+                f"skenario per shard); log shard: "
+                f"{progress_file(args.reports_dir, args.module, 'scenario', '<versi>-s<k>')}")
         if args.verbose:
-            log(f"lapis {args.layer}: {len(plan)} versi, {min(args.jobs, len(plan))} serentak")
-        codes = execute(plan, args.jobs, log=log if args.verbose else None)
-        pairs, missing, rejected = collect(plan, codes)
-
-        for ver, why in rejected:
-            log(f"error: versi {ver}: {why}")
-        if rejected:
-            keep = True
-            return 2
-
-        # Gerbang bentuk SEBELUM merge: anak yang di-kill saat menulis meninggalkan file
-        # terpotong, dan itu tak boleh menyelinap jadi file kanonik lalu meledak di agregat.
-        for ver, payload in pairs:
-            notes = agg.validate_layer_shape(payload, ())
-            if notes:
-                log(f"error: bukti versi {ver} tak lolos gerbang bentuk:")
-                for n in notes:
-                    log(f"  - {n}")
-                keep = True
-                return 2
-
-        for _v, payload in pairs:
-            pl.stamp_versions(payload, layers_fp, args.session)
-        # Mode bayangan: SEBELUM bukti lama ditimpa, bandingkan dgn bukti yang plan akan pakai
-        # ulang seandainya kelas perubahannya dinyalakan. Gagal tulis log tak fatal.
-        try:
-            record_shadow_events(pl, args, mod_name, pairs, output, layers_fp, layers_manifest,
-                                 change_classes, time.time() - started, log)
-        except pl.PlanInputError as e:
-            log(f"peringatan: log bayangan tak tertulis ({e})")
-        payloads = [p for _v, p in pairs]
-        try:
-            result = merge_toplevel(payloads, merge_versions_field(payloads))
-        except ValueError as e:
-            log(f"error: {e}")
-            keep = True
-            return 2
-
-        # mtime = SAAT RUN MULAI, bukan saat tulis. Gerbang kesegaran ps-plan-layers memakai
-        # mtime file lapis sebagai proksi "kapan bukti ini diproduksi"; run multi-versi bisa
-        # berjalan puluhan menit, jadi stempel waktu-tulis membuat source yang diedit DI
-        # TENGAH run terbaca lebih tua dari buktinya. Berlaku sama untuk file per-versi.
-        if args.per_version:
-            # Persist tiap bukti versi ke file per-versi (nama DITURUNKAN); TAK menulis kanonik.
-            # Bukti tiap versi menetap sendiri, jadi menjalankan versi lain tak menimpanya — itulah
-            # yang memungkinkan konvergensi per-versi. `result` tetap dihitung di atas, hanya untuk
-            # keputusan exit/degrade di bawah, tak ditulis ke disk di mode ini.
-            for ver, payload in pairs:
-                # Payload skip (versions {}) TAK dipersist: versi ini tak berbukti, sudah masuk
-                # `missing` & dilaporkan di bawah. Menuliskannya membuat file per-versi kosong yang
-                # kelak dibaca merge-only sebagai "ada tapi hampa" — kelas yang justru dijaga di
-                # sana; jangan produksi sumbernya. Versi tanpa file = tak berbukti, konsisten.
-                if not (payload.get("versions") or {}):
-                    continue
-                pvf = per_version_file(args.reports_dir, args.module, args.layer, ver)
-                try:
-                    Path(pvf).write_text(json.dumps(payload, indent=2, ensure_ascii=False),
-                                         encoding="utf-8")
-                except OSError as e:
-                    log(f"error: gagal menulis {pvf}: {e}")
-                    keep = True
-                    return 2
-                try:
-                    os.utime(pvf, (started, started))
-                except OSError:
-                    pass
-                log(f"ditulis: {pvf}")
-        else:
-            try:
-                Path(output).write_text(json.dumps(result, indent=2, ensure_ascii=False),
-                                        encoding="utf-8")
-            except OSError as e:
-                log(f"error: gagal menulis {output}: {e}")
-                keep = True
-                return 2
-            try:
-                os.utime(output, (started, started))
-            except OSError:
-                pass
-            log(f"ditulis: {output}")
-
-        # Lapis tak tersedia sama sekali (Docker/browser absen di mesin ini): TIAP anak
-        # melewatkannya dan tak satu pun mengeluarkan vonis. Bentuk dan exit code harus
-        # mengikuti run serial — runner tanpa Docker bukan module yang gagal. Dibedakan dari
-        # "sebagian versi tak berbukti", yang justru harus jatuh.
-        if "pass" not in result and len(missing) == len(versions):
-            log(f"lapis {args.layer} tak dijalankan: {result.get('reason') or 'tak tersedia'}")
-            return 0
-        for ver in missing:
-            log(f"versi {ver}: tak menghasilkan bukti per-versi — dihilangkan dari file lapis "
-                "(agregat menandainya tak konklusif, ready jatuh)")
-        if missing:
-            return 1
-        return 0 if result.get("pass") else 1
+            log(f"lapis {'+'.join(layers)}: {len(plan)} versi, {min(args.jobs, len(plan))} "
+                "serentak")
+        codes = execute(plan + shard_plan, args.jobs * shards,
+                        log=log if args.verbose else None)
+        layer_codes = {layer: codes for layer in layers}
+        if shards > 1:
+            layer_codes["scenario"] = merge_scenario_shards(
+                scen, plans["scenario"], per_ver, codes, log)
+        rcs = []
+        for layer in layers:
+            rc, kept = settle_layer(args, layer, plans[layer], layer_codes[layer], versions,
+                                    agg=agg, pl=pl,
+                                    mod_name=mod_name, layers_fp=layers_fp,
+                                    layers_manifest=layers_manifest,
+                                    change_classes=change_classes, started=started, log=log)
+            keep = keep or kept
+            rcs.append(rc)
+        return 2 if 2 in rcs else (1 if 1 in rcs else 0)
     finally:
         if keep:
             log(f"bukti per-versi DIPERTAHANKAN untuk diagnosis: {tmp}")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def settle_layer(args, layer, plan, codes, versions, *, agg, pl, mod_name, layers_fp,
+                 layers_manifest, change_classes, started, log):
+    """Bukti SATU lapis dari anak yang sudah selesai: tolak/gerbang bentuk, cap `evidence`,
+    bayangan, gabung, persist (kanonik atau per-versi), keputusan exit. Return (rc, keep?)."""
+    output = layer_file(args.reports_dir, args.module, layer)
+    pairs, missing, rejected = collect(plan, codes)
+
+    for ver, why in rejected:
+        log(f"error: versi {ver}: {why}")
+    if rejected:
+        return 2, True
+
+    # Gerbang bentuk SEBELUM merge: anak yang di-kill saat menulis meninggalkan file
+    # terpotong, dan itu tak boleh menyelinap jadi file kanonik lalu meledak di agregat.
+    for ver, payload in pairs:
+        notes = agg.validate_layer_shape(payload, ())
+        if notes:
+            log(f"error: bukti {layer} versi {ver} tak lolos gerbang bentuk:")
+            for n in notes:
+                log(f"  - {n}")
+            return 2, True
+
+    for _v, payload in pairs:
+        pl.stamp_versions(payload, layers_fp, args.session)
+    # Mode bayangan: SEBELUM bukti lama ditimpa, bandingkan dgn bukti yang plan akan pakai
+    # ulang seandainya kelas perubahannya dinyalakan. Gagal tulis log tak fatal.
+    try:
+        record_shadow_events(pl, args, mod_name, pairs, output, layers_fp, layers_manifest,
+                             change_classes, time.time() - started, log, layer=layer)
+    except pl.PlanInputError as e:
+        log(f"peringatan: log bayangan tak tertulis ({e})")
+    payloads = [p for _v, p in pairs]
+    try:
+        result = merge_toplevel(payloads, merge_versions_field(payloads))
+    except ValueError as e:
+        log(f"error: {e}")
+        return 2, True
+
+    # mtime = SAAT RUN MULAI, bukan saat tulis. Gerbang kesegaran ps-plan-layers memakai
+    # mtime file lapis sebagai proksi "kapan bukti ini diproduksi"; run multi-versi bisa
+    # berjalan puluhan menit, jadi stempel waktu-tulis membuat source yang diedit DI
+    # TENGAH run terbaca lebih tua dari buktinya. Berlaku sama untuk file per-versi.
+    if args.per_version:
+        # Persist tiap bukti versi ke file per-versi (nama DITURUNKAN); TAK menulis kanonik.
+        # Bukti tiap versi menetap sendiri, jadi menjalankan versi lain tak menimpanya — itulah
+        # yang memungkinkan konvergensi per-versi. `result` tetap dihitung di atas, hanya untuk
+        # keputusan exit/degrade di bawah, tak ditulis ke disk di mode ini.
+        for ver, payload in pairs:
+            # Payload skip (versions {}) TAK dipersist: versi ini tak berbukti, sudah masuk
+            # `missing` & dilaporkan di bawah. Menuliskannya membuat file per-versi kosong yang
+            # kelak dibaca merge-only sebagai "ada tapi hampa" — kelas yang justru dijaga di
+            # sana; jangan produksi sumbernya. Versi tanpa file = tak berbukti, konsisten.
+            if not (payload.get("versions") or {}):
+                continue
+            pvf = per_version_file(args.reports_dir, args.module, layer, ver)
+            try:
+                Path(pvf).write_text(json.dumps(payload, indent=2, ensure_ascii=False),
+                                     encoding="utf-8")
+            except OSError as e:
+                log(f"error: gagal menulis {pvf}: {e}")
+                return 2, True
+            try:
+                os.utime(pvf, (started, started))
+            except OSError:
+                pass
+            log(f"ditulis: {pvf}")
+    else:
+        try:
+            Path(output).write_text(json.dumps(result, indent=2, ensure_ascii=False),
+                                    encoding="utf-8")
+        except OSError as e:
+            log(f"error: gagal menulis {output}: {e}")
+            return 2, True
+        try:
+            os.utime(output, (started, started))
+        except OSError:
+            pass
+        log(f"ditulis: {output}")
+
+    # Lapis tak tersedia sama sekali (Docker/browser absen di mesin ini): TIAP anak
+    # melewatkannya dan tak satu pun mengeluarkan vonis. Bentuk dan exit code harus
+    # mengikuti run serial — runner tanpa Docker bukan module yang gagal. Dibedakan dari
+    # "sebagian versi tak berbukti", yang justru harus jatuh.
+    if "pass" not in result and len(missing) == len(versions):
+        log(f"lapis {layer} tak dijalankan: {result.get('reason') or 'tak tersedia'}")
+        return 0, False
+    for ver in missing:
+        log(f"versi {ver}: tak menghasilkan bukti {layer} per-versi — dihilangkan dari file "
+            "lapis (agregat menandainya tak konklusif, ready jatuh)")
+    if missing:
+        return 1, False
+    return (0 if result.get("pass") else 1), False
 
 
 def _run():

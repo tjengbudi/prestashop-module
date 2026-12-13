@@ -22,7 +22,7 @@ Act as a pre-implementation document QA editor. Independent reviewers hunt for g
 2. Load config via `uv run <skills-dir>/psm-setup/scripts/resolve-psm-config.py --project-root {project-root}`. Talk to Budi in `communication_language`, exactly as configured, for the whole run. Long loops drift toward other languages or dialects, so re-read it before every message to Budi. Write document fixes and memlog entries in `document_output_language`. In a document written in another language, only the parts you write or change use it; do not translate untouched text. Machine tokens (`<!-- psm:… -->` markers, status values such as `direncanakan`, JSON fields) stay as they are.
 3. Note the paths of `<doc>`, any source documents (brief, parent PRD, inventory, `.psm-ideas.md`, anything `<doc>` is supposed to reflect) and companion artifacts (see Gotchas). Do not read their contents, because subagents do. If `<doc>` is missing or empty, stop.
 4. If `<memlog>` exists (shared with the calling skill and the folder's other documents), continue it append-only. Otherwise run `uv run {project-root}/_bmad/scripts/memlog.py init --path <memlog>`.
-5. Run `uv run scripts/review-round.py reviewed --doc <doc> --memlog <memlog>`. If `clean` and neither `--force` nor an explicit request for a fresh review was given, report "already reviewed clean, unchanged since" with its `last_result` and return `selesai` with `rounds` 0 (headless: JSON only). Callers invoke this skill unconditionally and rely on this skip.
+5. Run `uv run scripts/review-round.py reviewed --doc <doc> --memlog <memlog>`. If `clean` and neither `--force` nor an explicit request for a fresh review was given, return `selesai` with `rounds` 0 (headless: JSON only), reporting by its `status`: `clean` → "already reviewed clean, unchanged since" with its `last_result`; `approved` → "already approved by Budi, unchanged since" with its `approval`. Its hash ignores `Status:` and `verify_attempts:` lines, which triage never edits and apply/resume does (`--help`, Document hash). Callers run `reviewed` themselves and invoke this skill only when it is not `clean` or with `--force` (see When callers run it); this check covers direct invocations.
 
 ## Review round
 
@@ -59,12 +59,7 @@ On stop, append `close`'s `result` line with `--type event` (the line `reviewed`
 
 ## When callers run it
 
-psm-plan, psm-develop, psm-cross-version and psm-optimize call this loop only for a risky plan. Measured on bankwire and iqitelementor, the loop took a quarter to half of the agent's working time, rarely ended clean, and did not stop Layer 3 and the runtime layers from finding problems after implementation; validation catches most of what it would. A plan is risky when its new or changed items do any of these:
-
-- **Existing data**: add or change a table, column, index or the `$definition` of an ObjectModel already in use, or ship an upgrade/uninstall step that rewrites, moves or deletes rows, configuration values or files a shop already has.
-- **Multistore**: change shop or shop-group scoping, or the plan's `Multistore:` decision.
-
-Also run it when Budi asks (in words, or with `--review-loop`). Otherwise the caller skips it and logs one line, `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type event --text "<doc_tag> review-loop skipped: low risk — <one-line reason>"`, and names the skip at its approval gate. `--no-review-loop` always skips. A redesign after a `desain`-class failure follows the same test.
+Callers decide whether to run this loop, and check `reviewed` themselves first, by `references/callers.md` (risk test, low-risk skip line, approval line, carrying a result over a wording-only revision). Keep it in sync with step 5 of On Activation.
 
 ## Gotchas
 

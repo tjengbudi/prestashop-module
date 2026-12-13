@@ -19,8 +19,31 @@ Subcommands (all print one JSON object to stdout):
   close  read merged.json + triage.json of a round, the earlier rounds and the memlog; return
          the memlog event line, running totals, the stop verdict and, on stop, the gap line and
          the result line "review-loop result: <status> (<reason>|clean) for <doc> sha256=<hex>".
-  reviewed  {"clean", "sha256", "last_result"}: clean iff the latest result line for this doc
-         (matched by file name) is selesai and its sha256 equals the doc's current hash.
+  approve  the line a caller appends (--type event) when Budi approves the document at its
+         approval gate: "[doc:<name>] plan approved <YYYY-MM-DD> sha256=<hex>".
+  reviewed  {"clean", "status", "sha256", "raw_sha256", "last_result", "approval"}. status:
+         clean      the latest result line for this doc (matched by file name) is selesai and
+                    its sha256 equals the doc's current hash (normalized, or raw for lines
+                    written before normalization);
+         approved   not clean, but an approval line for this doc at the current normalized
+                    hash was logged after the doc's latest result line (or there is none):
+                    Budi already approved exactly this content, so it is not reviewed again;
+         changed    the latest result's hash differs from the current hash;
+         not_clean  the latest result at the current hash is not selesai;
+         unreviewed no result and no matching approval;
+         missing    the document does not exist (sha256 null).
+         "clean" is true for clean and approved (the caller skips the loop). "approval" is the
+         matching approval line or null; "last_result" the latest result line or null.
+         After a wording-only revision a caller may append "review-loop result: selesai (carried
+         over) for <doc> sha256=<new hash>" ("carried over approval" when the earlier status was
+         approved); it counts like any selesai line (references/callers.md).
+
+Document hash (sha256 in result, approve and reviewed lines): SHA-256 of the document's UTF-8
+text with every line ending normalized to \n and two kinds of bookkeeping lines removed, because
+triage never edits them while apply/resume does: status marker lines ("Status: <one token>",
+optionally bulleted or bold) and "verify_attempts: <N>" lines (optionally bulleted, bold or in
+backticks). Any other change, the "Multistore:" line included, changes the hash. raw_sha256 is
+the plain file hash, reported for old result lines.
 
 Round cap (next, close): the script reads max_rounds itself from this skill's customize.toml,
 then {project-root}/_bmad/custom/psm-review-loop.toml and .user.toml (last layer wins).
@@ -51,6 +74,10 @@ ID_RE = re.compile(r"\[(\d{8}-\d{6}(?:-\d+)?\.r\d+-q\d+)\]")
 ROUND_RE = re.compile(r"^round-(\d+)$")
 TAG_RE = re.compile(r"^\[doc:([^\]]+)\] ?(.*)$")
 RESULT_RE = re.compile(r"^review-loop result: (.+?) \((.+?)\) for (.+) sha256=([0-9a-f]{64})$")
+APPROVAL_RE = re.compile(r"^plan approved(?: (\d{4}-\d{2}-\d{2}))? sha256=([0-9a-f]{64})$")
+# bookkeeping lines left out of the document hash: apply/resume edits them, triage never does
+STATUS_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+)?Status\s*:\s*\S+\s*$", re.IGNORECASE)
+VERIFY_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+)?verify_attempts\s*:\s*\d+\s*$", re.IGNORECASE)
 EXTEND_RE = re.compile(r"review-loop extend \+(\d+) run=(\S+)")
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 MAX_ROUNDS_RE = re.compile(r"^\s*max_rounds\s*=\s*(\S+)")
@@ -64,9 +91,24 @@ def doc_tag(doc):
     return f"[doc:{Path(doc).name}]"
 
 
-def sha256_of(doc):
+def raw_sha256_of(doc):
     p = Path(doc)
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+
+
+def is_bookkeeping(line):
+    bare = re.sub(r"[*`]", "", line)
+    return bool(STATUS_LINE_RE.match(bare) or VERIFY_LINE_RE.match(bare))
+
+
+def sha256_of(doc):
+    """Normalized document hash: see the module docstring (Document hash)."""
+    p = Path(doc)
+    if not p.is_file():
+        return None
+    text = p.read_bytes().decode("utf-8", errors="surrogateescape")
+    kept = [ln for ln in text.splitlines() if not is_bookkeeping(ln)]
+    return hashlib.sha256("\n".join(kept).encode("utf-8", errors="surrogateescape")).hexdigest()
 
 
 def display_path(doc, root):
@@ -305,13 +347,40 @@ def cmd_carry(a):
 
 
 def cmd_reviewed(a):
-    current, last = sha256_of(a.doc), None
-    for _, x, _ in read_memlog(a.memlog):
+    current, raw, name = sha256_of(a.doc), raw_sha256_of(a.doc), Path(a.doc).name
+    last, approval = None, None
+    for _, x, tag in read_memlog(a.memlog):
         m = RESULT_RE.match(x)
-        if m and Path(m.group(3)).name == Path(a.doc).name:
-            last = m
-    clean = bool(last and current and last.group(1) == "selesai" and last.group(4) == current)
-    return {"clean": clean, "sha256": current, "last_result": last.group(0) if last else None}, 0
+        if m and Path(m.group(3)).name == name:
+            last, approval = m, None  # an approval counts only after the latest result
+            continue
+        m = APPROVAL_RE.match(x)
+        if m and tag in (None, name) and current and m.group(2) == current:
+            approval = (f"[doc:{tag}] " if tag else "") + x
+    if current is None:
+        status = "missing"
+    elif last and last.group(1) == "selesai" and last.group(4) in (current, raw):
+        status = "clean"
+    elif approval:
+        status = "approved"
+    elif last is None:
+        status = "unreviewed"
+    elif last.group(4) not in (current, raw):
+        status = "changed"
+    else:
+        status = "not_clean"
+    return {"clean": status in ("clean", "approved"), "status": status, "sha256": current,
+            "raw_sha256": raw, "last_result": last.group(0) if last else None, "approval": approval}, 0
+
+
+def cmd_approve(a):
+    h = sha256_of(a.doc)
+    if h is None:
+        raise ValueError(f"document not found: {a.doc}")
+    day = a.date or datetime.now().strftime("%Y-%m-%d")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError(f"--date must be YYYY-MM-DD, got {day!r}")
+    return {"sha256": h, "event": f"{doc_tag(a.doc)} plan approved {day} sha256={h}"}, 0
 
 
 def load_triage(rd):
@@ -418,12 +487,15 @@ def main(argv=None):
     p.add_argument("--doc", help="target document: scopes pending escalations, tags lines, enables result")
     p.add_argument("--project-root", default=".",
                    help="reads _bmad/custom/psm-review-loop*.toml; result path is shown relative to it")
-    p = sub.add_parser("reviewed", help="is the doc already reviewed clean and unchanged?")
+    p = sub.add_parser("reviewed", help="is the doc reviewed clean (or approved) and unchanged since?")
     p.add_argument("--doc", required=True)
     p.add_argument("--memlog", required=True)
+    p = sub.add_parser("approve", help="the memlog line recording Budi's approval of the doc")
+    p.add_argument("--doc", required=True)
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     a = ap.parse_args(argv)
     cmds = {"next": cmd_next, "merge": cmd_merge, "carry": cmd_carry, "close": cmd_close,
-            "reviewed": cmd_reviewed}
+            "reviewed": cmd_reviewed, "approve": cmd_approve}
     try:
         out, code = cmds[a.cmd](a)
     except (ValueError, OSError, json.JSONDecodeError) as e:

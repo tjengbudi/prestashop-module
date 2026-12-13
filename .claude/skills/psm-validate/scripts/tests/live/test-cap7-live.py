@@ -142,7 +142,9 @@ def write_config(reports):
     reports.mkdir(parents=True, exist_ok=True)
     cfg = {"psm_target_versions": ",".join(DEFAULT_VERSIONS),
            "psm_e2e_browsers": ",".join(BROWSERS),
-           "psm_flashlight_tag_map": TAG_MAP}
+           "psm_flashlight_tag_map": TAG_MAP,
+           # CAP-7 = mode browser bersama; default ps-run-layer kini `isolated`.
+           "psm_e2e_browser_mode": "shared"}
     path = reports / fl.CONFIG_BASENAME
     path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     return path

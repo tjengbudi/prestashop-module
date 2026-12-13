@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["playwright"]
+# dependencies = ["playwright==1.66.0"]
 # ///
 """Lapis 4 — uji perilaku browser (E2E) module PrestaShop, per versi & per browser.
 
@@ -166,9 +166,11 @@ SELEKSI `--scenarios <nama,...>` (diset ps-run-layer `--scenarios-from-failed`, 
   - Seed kosong / nama selain smoke yang tak cocok spec sah = set penuh (`full`), satu baris log
     kemajuan `END select-scenarios fallback-full: <alasan>` + stderr; tak pernah ke field rekaman.
 
-Prasyarat browser (sekali, host): `uv run --with playwright playwright install chromium firefox`
-— lewat playwright yang sama dgn yang diprovisi header PEP723 skrip ini, supaya build browser
-yang di-install cocok dgn yang di-drive.
+Prasyarat browser (sekali, host): `uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox`
+— memasang build browser lewat playwright env skrip INI. Versinya dikunci di header PEP723
+(PLAYWRIGHT_VERSION): tanpa kunci, env uv yang dibangun ulang kelak menarik playwright terbaru
+yang menuntut build browser lain, dan tiap sel jatuh `browser-unavailable` dalam hitungan detik
+(terjadi di autoai 2026-12-13: 1.66 menuntut chromium-1259, host punya 1255).
 """
 import argparse
 import contextlib
@@ -200,6 +202,10 @@ fl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fl)
 
 DEFAULT_BROWSERS = "chromium,firefox"
+# Kunci playwright = header PEP723 di atas (test menjaga keduanya sama). Naikkan keduanya
+# bersamaan, lalu jalankan `--install-browsers` sekali per host.
+PLAYWRIGHT_VERSION = "1.66.0"
+INSTALL_BROWSERS_FLAG = "--install-browsers"
 RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")  # bentuk fl.RUN_ID (uuid4 hex 12)
 SUPPORTED_ENGINES = fl.SUPPORTED_ENGINES  # pemilik tunggal: ps-flashlight-run (normalizer sel)
 SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_absent",
@@ -2894,7 +2900,7 @@ def _launch_note(res, engine, launch_error, headed):
     # cemari kanal infra version-level: temuan konklusif engine lain harus tetap.
     _add_note(res, [engine],
               f"browser {engine} gagal diluncurkan: {launch_error} "
-              f"(jalankan 'playwright install {engine}'{'' if not headed else ' / --headed butuh display'})")
+              f"(jalankan '{install_hint([engine])}'{'' if not headed else ' / --headed butuh display'})")
 
 
 def _child_state(cell, reason, errors=None):
@@ -3251,13 +3257,14 @@ def _browser_gate(res, browsers, requested_browsers):
     probe_missed = [e for e in requested_browsers if e not in browsers]
     if probe_missed:
         _add_note(res, probe_missed,
-             f"engine tak dijalankan (binary belum di-'playwright install'): {','.join(probe_missed)}")
+             f"engine tak dijalankan (binary belum terpasang — jalankan '{install_hint(probe_missed)}'): "
+             f"{','.join(probe_missed)}")
 
     # Gerbang browser DULU (termurah): tanpa binary browser sama sekali, boot container sia-sia.
     if not browsers:
         res["skipped_browser"] = True
         res["browser_notes"].append(
-            "tak ada binary browser terpasang — jalankan 'playwright install chromium firefox'")
+            f"tak ada binary browser terpasang — jalankan '{install_hint(requested_browsers)}'")
         return True
     return False
 
@@ -3985,8 +3992,28 @@ def warm_input_error(args, requested):
     return None
 
 
+def install_hint(engines):
+    """Perintah pasang build browser yang cocok dgn playwright skrip ini (env uv-nya sendiri)."""
+    return f"uv run {Path(__file__).resolve()} {INSTALL_BROWSERS_FLAG} {','.join(engines)}"
+
+
+def install_browsers(raw):
+    """`--install-browsers [engine,...]`: `playwright install` lewat interpreter skrip ini —
+    playwright PLAYWRIGHT_VERSION yang sama yang men-drive run, jadi build browser pasti cocok.
+    Return exit code."""
+    try:
+        engines = parse_browsers(raw or DEFAULT_BROWSERS, INSTALL_BROWSERS_FLAG)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"playwright {PLAYWRIGHT_VERSION}: install {' '.join(engines)}", file=sys.stderr)
+    return subprocess.run([sys.executable, "-m", "playwright", "install", *engines]).returncode
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == INSTALL_BROWSERS_FLAG:
+        return install_browsers(argv[1] if len(argv) > 1 else None)
     ap = build_parser()
     args = ap.parse_args(argv)
     # --run-id dipasang SEBELUM apa pun memakai RUN_ID (log kemajuan, registry, label).
@@ -4043,7 +4070,7 @@ def main(argv=None):
 
     if not playwright_available():
         _emit({"module": mod_name, "e2e_available": False, "status": "skipped",
-               "reason": "Playwright tak terpasang — lewati Lapis 4 (uv/pip + 'playwright install chromium firefox'). "
+               "reason": f"Playwright tak terpasang — lewati Lapis 4 (jalankan skrip ini lewat `uv run`, lalu '{install_hint(SUPPORTED_ENGINES)}'). "
                          "Vonis bersandar pada lapis lain.",
                "versions": {}}, args.output)
         return 0  # degrade terkontrol

@@ -363,9 +363,78 @@ def main():
                 bool(idx_cache) and bool(idx_given) and idx_cache[0] < idx_given[0])
 
     ok &= test_no_slot_label()
+    ok &= test_shards()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
+
+
+def _shard_payload(ver, names, sources, *, ok=True, install_ok=True, errors=(), extra=None):
+    scen = [{"name": n, "source": f"{n}.json", "ok": ok, "conclusive": True, "steps": []}
+            for n in names]
+    v = {"version": ver, "tag": "t", "install": {"ok": install_ok}, "scenarios": scen,
+         "errors": list(errors), "inconclusive": [], "pass": ok and install_ok,
+         "conclusive": bool(names)}
+    v.update(extra or {})
+    return {"module": "m", "layer": "scenario", "docker_available": True, "status": "ran",
+            "scenario_sources": sources, "scenario_notes": ["n"], "pass": v["pass"],
+            "versions": {ver: v}}
+
+
+def test_shards():
+    """Shard Lapis 5: `--shard k/n` round-robin atas urutan nama file; merge_shards menyatukan
+    payload shard jadi bentuk run tanpa shard (urutan skenario, pass AND, errors tanpa duplikat,
+    install gagal menang) dan menjatuhkan versi yang tak dimuat SEMUA shard."""
+    ok = True
+    ok &= check("parse_shard: 0/4 dan 3/4 sah", mod.parse_shard("0/4") == (0, 4)
+                and mod.parse_shard(" 3/4 ") == (3, 4))
+    bad = []
+    for raw in ("4/4", "1/0", "a/b", "1", "-1/2", None):
+        try:
+            mod.parse_shard(raw)
+            bad.append(raw)
+        except ValueError:
+            pass
+    ok &= check("parse_shard: k>=n, n=0, bukan k/n -> ValueError", bad == [])
+    items = [{"name": str(i)} for i in range(7)]
+    parts = [mod.select_shard(items, k, 3) for k in range(3)]
+    ok &= check("select_shard: round-robin, tiap skenario tepat satu shard",
+                [x["name"] for x in parts[0]] == ["0", "3", "6"]
+                and sorted(x["name"] for p in parts for x in p) == [str(i) for i in range(7)])
+    srcs = ["a.json", "b.json", "c.json", "d.json"]
+    p0 = _shard_payload("9.1", ["a", "c"], srcs, errors=["e1"])
+    p1 = _shard_payload("9.1", ["b", "d"], srcs, ok=False, errors=["e1", "e2"],
+                        extra={"db_prefix": "ps_"})
+    p1["versions"]["9.1"]["inconclusive"] = [{"scenario": "d", "note": "x"}]
+    m = mod.merge_shards([p0, p1])
+    v = m["versions"]["9.1"]
+    ok &= check("merge_shards: skenario diurut sesuai scenario_sources",
+                [x["name"] for x in v["scenarios"]] == ["a", "b", "c", "d"])
+    ok &= check("merge_shards: pass = AND shard (top-level & versi), conclusive = OR",
+                v["pass"] is False and m["pass"] is False and v["conclusive"] is True)
+    ok &= check("merge_shards: errors digabung tanpa duplikat, inconclusive ikut",
+                v["errors"] == ["e1", "e2"] and v["inconclusive"] == [{"scenario": "d", "note": "x"}])
+    ok &= check("merge_shards: field yang hanya ada di shard lain ikut (setdefault)",
+                v.get("db_prefix") == "ps_")
+    ok &= check("merge_shards: top-level dari shard 0 (sources lengkap, notes sekali)",
+                m["scenario_sources"] == srcs and m["scenario_notes"] == ["n"]
+                and m["layer"] == "scenario")
+    clean = mod.merge_shards([_shard_payload("9.1", ["a", "c"], srcs),
+                              _shard_payload("9.1", ["b", "d"], srcs)])
+    ok &= check("merge_shards: semua shard lolos -> pass True",
+                clean["pass"] is True and clean["versions"]["9.1"]["pass"] is True)
+    broken = _shard_payload("9.1", [], srcs, install_ok=False)
+    broken["versions"]["9.1"]["install"] = {"ok": False, "detail": "boom"}
+    mi = mod.merge_shards([_shard_payload("9.1", ["a"], srcs), broken])
+    ok &= check("merge_shards: install shard yang gagal menang atas yang ok",
+                mi["versions"]["9.1"]["install"] == {"ok": False, "detail": "boom"}
+                and mi["versions"]["9.1"]["pass"] is False)
+    skipped = _shard_payload("9.1", ["b"], srcs)
+    skipped["versions"] = {}
+    mm = mod.merge_shards([_shard_payload("9.1", ["a"], srcs), skipped])
+    ok &= check("merge_shards: versi yang tak dimuat SEMUA shard dijatuhkan (bukti separuh)",
+                mm["versions"] == {})
+    return ok
 
 
 def test_no_slot_label():
