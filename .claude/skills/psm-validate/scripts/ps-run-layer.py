@@ -42,7 +42,9 @@ ps-scenario-run), shard 1..N-1 = anak `ps-scenario-run.py --shard k/N` dgn log
 `<module>-scenario-<ver>-s<k>.progress.log`, job sama. Baris `SHARDS` di log versi menyebut log
 shard (ps-watch mengikutinya). Hasil digabung (ps-scenario-run.merge_shards) SEBELUM gerbang
 lapis, jadi file bukti berbentuk sama dgn run tanpa shard; shard tanpa bukti = versi itu tak
-berbukti Lapis 5 (tak digabung separuh). Lebar eksekusi = --jobs x N.
+berbukti Lapis 5 (tak digabung separuh). Lebar eksekusi = --jobs x N. Di run gabungan shard 0
+juga menjalankan phpstan, jadi ia melewati COMBINED_SHARD0_SKIP putaran pertama pembagian
+(`k/N/h`, ps-scenario-run.shard_of) supaya semua shard selesai berdekatan.
 
 Skrip lapisnya sendiri TIDAK disentuh: tiap anak adalah `ps-<lapis>-run.py <module>
 --versions <satu>` persis di mode single-versi yang sudah teruji. Flag lapis diteruskan apa
@@ -223,6 +225,10 @@ SCENARIO_SHARDS_FLAG = "--scenario-shards"
 SCENARIO_SHARD_FLAG = "--scenario-shard"   # = ps-flashlight-run SCENARIO_SHARD_FLAG (shard 0)
 SCENARIO_CHILD_SHARD_FLAG = "--shard"      # = ps-scenario-run --shard (shard 1..N-1)
 SCENARIO_SHARD_MIN = 40  # skenario minimum per shard: di bawahnya boot tambahan tak sepadan
+# Run gabungan: container shard 0 juga menjalankan phpstan (bankwire 9.1 ~25 dtk ≈ 1-2 skenario),
+# jadi ia melewati sekian putaran pertama pembagian (ps-scenario-run.shard_of) — semua shard
+# selesai berdekatan alih-alih shard 0 tertinggal ~1 menit.
+COMBINED_SHARD0_SKIP = 2
 # Flag passthrough yang dikenal ps-scenario-run — run gabungan meneruskan passthrough
 # flashlight ke container shard Lapis 5 hanya lewat saringan ini (flag milik Lapis 2 saja akan
 # membuat argparse ps-scenario-run menolak anaknya).
@@ -3254,8 +3260,13 @@ def scenario_passthrough(extra):
     return out
 
 
+def shard_arg(k, shards, skip0=0):
+    """Nilai `--shard`/`--scenario-shard`: `k/n`, atau `k/n/h` bila shard 0 melewati h putaran."""
+    return f"{k}/{shards}/{skip0}" if skip0 else f"{k}/{shards}"
+
+
 def plan_scenario_shards(script, module_path, versions, out_dir, extra, shards, reports_dir,
-                         job_id):
+                         job_id, skip0=0):
     """Anak shard 1..N-1 tiap versi: [(kunci, cmd, out)], kunci `<ver>#s<k>`, plus
     {ver: [(kunci, out, log)]}. Murni. Shard 0 = anak utama versi itu (flashlight gabungan atau
     ps-scenario-run), dgn log kemajuan versi yang biasa."""
@@ -3267,7 +3278,8 @@ def plan_scenario_shards(script, module_path, versions, out_dir, extra, shards, 
             out = str(Path(out_dir) / f"{ver}.s{k}.json")
             log_k = progress_file(reports_dir, module_path, "scenario", f"{ver}-s{k}")
             cmd = ["uv", "run", str(script), str(module_path), "--versions", ver, "-o", out,
-                   *extra, SCENARIO_CHILD_SHARD_FLAG, f"{k}/{shards}", "--progress-file", log_k,
+                   *extra, SCENARIO_CHILD_SHARD_FLAG, shard_arg(k, shards, skip0),
+                   "--progress-file", log_k,
                    "--job-id", job_id]
             plan.append((key, cmd, out))
             per_ver[ver].append((key, out, log_k))
@@ -3398,7 +3410,8 @@ def run_layers(args, versions, extra, log):
         shard_plan, per_ver = [], {}
         if shards > 1:
             flag0 = ([SCENARIO_SHARD_FLAG] if len(layers) > 1 else [SCENARIO_CHILD_SHARD_FLAG])
-            plan = [(ver, [*cmd, *flag0, f"0/{shards}", "--progress-append"], out)
+            skip0 = COMBINED_SHARD0_SKIP if len(layers) > 1 else 0
+            plan = [(ver, [*cmd, *flag0, shard_arg(0, shards, skip0), "--progress-append"], out)
                     for ver, cmd, out in plan]
             plans = {**plans, layers[0]: plan}
             if len(layers) > 1:
@@ -3409,7 +3422,7 @@ def run_layers(args, versions, extra, log):
             shard_plan, per_ver = plan_scenario_shards(
                 _HERE / PARALLEL_LAYERS["scenario"], args.module, versions, sdir,
                 scenario_passthrough(extra) if len(layers) > 1 else extra, shards,
-                args.reports_dir, job_id)
+                args.reports_dir, job_id, skip0)
             for ver in versions:
                 # Baris pembuka log versi: ps-watch ikut memantau log shard yang disebut di sini
                 # (anak utama memakai --progress-append, jadi baris ini bertahan).

@@ -46,7 +46,8 @@ berbukti lulus, satu container per sel, serentak); `gate` (tier 1) baru turun bi
 canary berbukti lulus (atau not-gradeable) dan tak ada sel gagal, jadi tier 1 = versi lain saja.
 
 Orkestrator (additif, mode `--per-version`): `adversarial` = reuse Lapis 3 kanonik (+ cek
-`reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `spawn`; dan
+`reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `lens_index_files`
+(indeks per lensa, ps-lens-index.py; dibuat lewat `next_commands.lens_index` bila spawn), `spawn`; dan
 `next_commands` = baris perintah persis langkah berikutnya (plan ulang dgn `--host`, Lapis 1
 satu pass, Lapis 2/5 versi tuan rumah & versi lain + `ps-watch.py`, langkah E2E, gabung lensa,
 wrap-up). `--headless` membuang flag interaktif-saja dari perintah itu. Satu panggilan plan
@@ -71,6 +72,7 @@ import re
 import secrets
 import stat
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1696,6 +1698,16 @@ def lens_files(reports_dir, module_name, layers_fp, session):
             for lens in LENSES}
 
 
+LENS_INDEX_DIR = "psm-lens-index"   # di temp sistem: DI LUAR folder laporan (konteks bersih lensa)
+
+
+def lens_index_files(module_name, layers_fp):
+    """{lensa: path indeks} — cermin ps-lens-index.index_path; tag = 16 hex awal fingerprint isi,
+    jadi indeks dipakai ulang selama isi module tak berubah."""
+    base = Path(tempfile.gettempdir()) / LENS_INDEX_DIR
+    return {lens: str(base / f"{module_name}-{layers_fp[:16]}-{lens}.md") for lens in LENSES}
+
+
 def pending_lenses(reports_dir, module_name, layers_fp, session):
     """Lensa yang kembaliannya sudah ditulis (sesi & isi sekarang) tapi belum digabung."""
     return [lens for lens in LENSES
@@ -1727,6 +1739,8 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     pending = pending_lenses(reports_dir, module_name, layers_fp, session)
     entry.update(pending_lenses=pending,
                  lens_files=lens_files(reports_dir, module_name, layers_fp, session),
+                 lens_index_files=lens_index_files(module_name, layers_fp),
+                 lens_index_tag=layers_fp[:16],
                  spawn=not entry["reuse"] and not pending)
     return entry
 
@@ -1862,6 +1876,11 @@ def build_next_commands(ctx, per_version, tier, adversarial):
     else:
         out["lenses_merge"] = out["wrap_up"] = None
     out["lens_files"] = adversarial["lens_files"]
+    # Indeks per lensa (ps-lens-index.py): dibuat sebelum spawn, path-nya masuk prompt lensa.
+    out["lens_index"] = (_cmd("ps-lens-index.py", m, "--out-dir",
+                              str(Path(tempfile.gettempdir()) / LENS_INDEX_DIR),
+                              "--tag", adversarial["lens_index_tag"])
+                         if adversarial.get("spawn") and adversarial.get("lens_index_tag") else None)
     return out
 
 

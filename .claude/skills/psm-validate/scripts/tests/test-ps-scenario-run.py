@@ -386,8 +386,8 @@ def test_shards():
     payload shard jadi bentuk run tanpa shard (urutan skenario, pass AND, errors tanpa duplikat,
     install gagal menang) dan menjatuhkan versi yang tak dimuat SEMUA shard."""
     ok = True
-    ok &= check("parse_shard: 0/4 dan 3/4 sah", mod.parse_shard("0/4") == (0, 4)
-                and mod.parse_shard(" 3/4 ") == (3, 4))
+    ok &= check("parse_shard: 0/4, 3/4, 1/4/2 sah (h default 0)", mod.parse_shard("0/4") == (0, 4, 0)
+                and mod.parse_shard(" 3/4 ") == (3, 4, 0) and mod.parse_shard("1/4/2") == (1, 4, 2))
     bad = []
     for raw in ("4/4", "1/0", "a/b", "1", "-1/2", None):
         try:
@@ -401,6 +401,12 @@ def test_shards():
     ok &= check("select_shard: round-robin, tiap skenario tepat satu shard",
                 [x["name"] for x in parts[0]] == ["0", "3", "6"]
                 and sorted(x["name"] for p in parts for x in p) == [str(i) for i in range(7)])
+    owners = [mod.shard_of(i, 3, 2) for i in range(10)]
+    ok &= check("shard_of h=2: shard 0 absen di 2 putaran pertama, lalu round-robin",
+                owners == [1, 2, 1, 2, 0, 1, 2, 0, 1, 2]
+                and sorted(x["name"] for k in range(3)
+                           for x in mod.select_shard([{"name": str(i)} for i in range(10)], k, 3, 2))
+                == sorted(str(i) for i in range(10)))
     srcs = ["a.json", "b.json", "c.json", "d.json"]
     p0 = _shard_payload("9.1", ["a", "c"], srcs, errors=["e1"])
     p1 = _shard_payload("9.1", ["b", "d"], srcs, ok=False, errors=["e1", "e2"],

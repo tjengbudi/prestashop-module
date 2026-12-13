@@ -560,25 +560,38 @@ def drive_scenarios(res, session, scenarios, mod_name, ctx, op_timeout):
 # autoai (bankwire 9.1): 185 skenario berurutan x ~20 dtk = 60 menit dalam SATU container,
 # sementara boot + install + snapshot hanya ~45 dtk. `ps-run-layer.py` memilih N dan menyatukan
 # hasilnya (merge_shards) menjadi file bukti berbentuk SAMA PERSIS dgn run tanpa shard.
-SHARD_RE = re.compile(r"^(\d+)/(\d+)$")
+SHARD_RE = re.compile(r"^(\d+)/(\d+)(?:/(\d+))?$")
 
 
 def parse_shard(raw):
-    """`k/n` -> (k, n) dgn 0 <= k < n, n >= 1. Lain itu -> ValueError (pesan berisi bentuknya)."""
+    """`k/n` atau `k/n/h` -> (k, n, h) dgn 0 <= k < n, n >= 1, h >= 0 (h = putaran awal yang
+    dilewati shard 0, default 0). Lain itu -> ValueError (pesan berisi bentuknya)."""
     m = SHARD_RE.fullmatch(str(raw or "").strip())
     if not m:
-        raise ValueError(f"--shard {raw!r}: bentuk harus k/n (mis. 0/4)")
-    k, n = int(m.group(1)), int(m.group(2))
+        raise ValueError(f"--shard {raw!r}: bentuk harus k/n atau k/n/h (mis. 0/4, 0/4/2)")
+    k, n, h = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
     if n < 1 or k >= n:
         raise ValueError(f"--shard {raw!r}: butuh 0 <= k < n dan n >= 1")
-    return k, n
+    return k, n, h
 
 
-def select_shard(scenarios, k, n):
-    """Skenario milik shard k dari n: round-robin atas urutan nama file (discover_scenarios
-    sudah mengurutkannya). Round-robin — bukan potongan berurutan — supaya skenario berat yang
-    namanya berdekatan (satu keluarga `upgrade-*`) tersebar ke semua shard."""
-    return list(scenarios[k::n])
+def shard_of(i, n, h=0):
+    """Shard pemilik skenario ke-i (urutan nama file). Round-robin — bukan potongan berurutan —
+    supaya skenario berat yang namanya berdekatan (satu keluarga `upgrade-*`) tersebar. `h`
+    putaran pertama melewati shard 0: di run gabungan Lapis 2+5 container shard 0 juga
+    menjalankan phpstan (bankwire 9.1: ~25 dtk = satu-dua skenario), jadi ia diberi lebih sedikit
+    supaya semua shard selesai berdekatan."""
+    if n <= 1:
+        return 0
+    head = h * (n - 1)
+    if i < head:
+        return 1 + i % (n - 1)
+    return (i - head) % n
+
+
+def select_shard(scenarios, k, n, h=0):
+    """Skenario milik shard k dari n (shard_of atas urutan discover_scenarios)."""
+    return [s for i, s in enumerate(scenarios) if shard_of(i, n, h) == k]
 
 
 def _scenario_order(sources):
@@ -740,8 +753,9 @@ def main():
     ap.add_argument("--allow-image-pull", action="store_true",
                     help="Izinkan tarik image (multi-GB). Tanpa ini, image absen = degrade jujur.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
-    ap.add_argument("--shard", metavar="K/N",
-                    help="Jalankan HANYA skenario shard K dari N (round-robin urutan nama file; "
+    ap.add_argument("--shard", metavar="K/N[/H]",
+                    help="Jalankan HANYA skenario shard K dari N (round-robin urutan nama file; K/N/H: "
+                         "shard 0 melewati H putaran pertama; "
                          "diset ps-run-layer.py --scenario-shards). scenario_sources tetap daftar "
                          "lengkap; ps-run-layer menyatukan payload shard jadi satu file bukti")
     fl.add_progress_args(ap, append=True)

@@ -12,7 +12,8 @@ satu notifikasi); harness tanpa latar memakai `--once` (status sekali, lalu kelu
 
 Yang dicetak (format log & token: ps-flashlight-run.py > log kemajuan):
   - `START <fase>` — fase mulai (kecuali `lock-wait:*`/`barrier-wait:*`: per langkah lockstep,
-    terlalu sering; `ALIVE` tak pernah dicetak);
+    terlalu sering; `ALIVE` tak pernah dicetak). Fase berulang per item (`scenario`, Lapis 5):
+    hanya item pertama, lalu `<n> scenario selesai` tiap 25 item; DONE menyebut jumlahnya;
   - `END <fase> <status>` hanya bila status bukan `ok` (timeout, error(...), gagal, port-bentrok,
     `<sub-fase>-failed`, …) — END ok tersirat dari START berikutnya;
   - `SLOW <fase>` — sekali per fase, KECUALI `SLOW browser:<engine>` selagi
@@ -54,6 +55,11 @@ DEFAULT_STALL = 180
 DEFAULT_LOOKBACK = 60
 DEFAULT_POLL = 2.0
 SUFFIX = ".progress.log"
+# Fase yang berulang per item (Lapis 5: satu fase `scenario` per skenario — bankwire 185 per
+# versi). Tiap START-nya satu notifikasi monitor tanpa kabar baru; yang dicetak: START item
+# pertama, satu baris tiap REPEAT_EVERY item selesai, dan END bukan-`ok` / SLOW seperti biasa.
+REPEAT_PHASES = ("scenario",)
+REPEAT_EVERY = 25
 
 
 def parse_line(raw):
@@ -139,6 +145,7 @@ class LogState:
         self.slow_told = set()
         self.slow_held = {}       # SLOW browser yang ditahan selagi lockstep engine-nya terbuka
         self.stalled = False
+        self.repeat_done = {}     # fase berulang -> jumlah item selesai
 
 
 class Watcher:
@@ -218,8 +225,11 @@ class Watcher:
         tok, phase = rec["token"], rec["phase"]
         if tok == "START":
             st.open_phases[phase] = True
-            if not is_lockstep(phase):
+            repeat = base_phase(phase) in REPEAT_PHASES
+            if not is_lockstep(phase) and not (repeat and st.repeat_done.get(phase, 0) > 0):
                 self.emit(st, rec)
+            if repeat:
+                st.repeat_done.setdefault(phase, 0)
         elif tok == "END":
             st.open_phases.pop(phase, None)
             st.slow_told.discard(phase)
@@ -227,6 +237,11 @@ class Watcher:
                 self._release_held(st, engine_of(phase))
             elif end_status(rec["detail"]) != "ok":
                 self.emit(st, rec)
+            if base_phase(phase) in REPEAT_PHASES:
+                st.repeat_done[phase] = st.repeat_done.get(phase, 0) + 1
+                if st.repeat_done[phase] % REPEAT_EVERY == 0:
+                    t = rec["ts"].strftime("%H:%M:%S")
+                    self.out(f"{t} [{st.label}] {st.repeat_done[phase]} {phase} selesai")
             st.slow_held.pop(phase, None)  # fase selesai: SLOW yang ditahan tak berarti lagi
         elif tok == "SLOW":
             if is_wait_phase(phase) or phase in st.slow_told:
@@ -240,7 +255,8 @@ class Watcher:
         elif tok == "DONE":
             st.done = rec["detail"] or "rc=?"
             st.open_phases.clear()
-            self.emit(st, rec)
+            counts = "".join(f" ({n} {p})" for p, n in st.repeat_done.items() if n)
+            self.emit(st, {**rec, "detail": (rec["detail"] or "") + counts})
         elif tok == "SHARDS":
             # Lapis 5 dibagi ke beberapa container: ps-run-layer menyebut log tiap shard di baris
             # pembuka log versi. Ikuti juga — ALL-DONE baru keluar sesudah tiap shard DONE.
