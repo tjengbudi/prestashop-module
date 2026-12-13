@@ -9,10 +9,12 @@ read-merge file adversarial, gabung visual-pending, `--merge-only` Lapis 2/5/e2e
 kanonik, agregat. Semuanya punya satu jawaban benar, jadi milik skrip.
 
 Urutan (mode penuh):
-  1. Gabung Lapis 3: kembalian lensa `<reports>/<module>-lens-<sec|cart|xver|perf>-<fp16>.json`
-     (nama dari `ps-plan-layers.lens_path`, fp = `layers_fingerprint` isi SEKARANG; orkestrator
-     menulis tiap kembalian lensa APA ADANYA ke path dari plan `adversarial.lens_files`). Lensa
-     ber-fingerprint lain = di-spawn atas isi lain -> dibuang (dihapus), tak pernah digabung.
+  1. Gabung Lapis 3: kembalian lensa
+     `<reports>/<module>-lens-<sec|cart|xver|perf>-<session>-<fp16>.json` (nama dari
+     `ps-plan-layers.lens_path`, fp = `layers_fingerprint` isi SEKARANG; orkestrator menulis tiap
+     kembalian lensa APA ADANYA ke path dari plan `adversarial.lens_files`). Lensa ber-sesi atau
+     ber-fingerprint lain = di-spawn di run lain / atas isi lain -> tak pernah digabung (sesi ini
+     atas isi lain: dihapus; sesi lain: dibiarkan, disapu bila > 24 jam).
      Tanpa `--inline` keempatnya wajib ada (atau tak satu pun) — tak pernah menggabung tanpa
      satu lensa diam-diam. Tiap kembalian divalidasi (ps-aggregate.validate_adversarial; gagal =
      exit 2 menyebut lensanya, tak ada yang ditulis). Aturan Gabung (adversarial-lens.md):
@@ -56,9 +58,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
+STALE_LENS_AGE = 24 * 3600  # kembalian lensa sesi lain yang tak tergabung selama ini = yatim
 
 
 def _load(name, modname):
@@ -170,15 +174,24 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
     """Langkah 1. Return (merged_lenses, discarded_files)."""
     adv_path = Path(reports) / f"{module_name}-adversarial.json"
     discarded = []
-    current = {str(pl.lens_path(reports, module_name, lens, layers_fp)) for lens in pl.LENSES}
+    current = {str(pl.lens_path(reports, module_name, lens, layers_fp, session))
+               for lens in pl.LENSES}
+    now = time.time()
     for f in sorted(Path(reports).glob(f"{module_name}-lens-*-*.json")):
-        stem = f.name[len(module_name) + len("-lens-"):]
-        if stem.split("-", 1)[0] in pl.LENSES and str(f) not in current:
+        parts = f.name[len(module_name) + len("-lens-"):].split("-")
+        if len(parts) != 3 or parts[0] not in pl.LENSES or str(f) in current:
+            continue
+        # Sesi ini atas isi lain -> basi, buang. Sesi LAIN: mungkin sesi hidup yang memvalidasi
+        # module yang sama — tak pernah dibaca di sini, dan hanya disapu bila > STALE_LENS_AGE.
+        try:
+            old = now - f.stat().st_mtime > STALE_LENS_AGE
+        except OSError:
+            continue
+        if parts[1] == session or old:
             f.unlink(missing_ok=True)
             discarded.append(f.name)
-            log(f"lensa dibuang (di-spawn atas isi module lain): {f.name}")
-    present = [lens for lens in pl.LENSES
-               if pl.lens_path(reports, module_name, lens, layers_fp).is_file()]
+            log(f"lensa dibuang (di-spawn atas isi module lain / sesi lain yang usang): {f.name}")
+    present = pl.pending_lenses(reports, module_name, layers_fp, session)
     if not present:
         return [], discarded
     missing = [lens for lens in pl.LENSES if lens not in present]
@@ -188,7 +201,7 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
                         "lewat fallback inline (--inline); tak pernah digabung tanpa satu lensa")
     payloads = []
     for lens in present:
-        path = pl.lens_path(reports, module_name, lens, layers_fp)
+        path = pl.lens_path(reports, module_name, lens, layers_fp, session)
         data = read_json_obj(path, f"kembalian lensa {lens}")
         notes = agg.validate_adversarial(data, cfg_versions)
         if notes:
@@ -203,7 +216,7 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
         raise WrapError("hasil gabung Lapis 3 tak lolos validasi: " + "; ".join(notes))
     write_json_atomic(adv_path, result)
     for lens in present:
-        pl.lens_path(reports, module_name, lens, layers_fp).unlink(missing_ok=True)
+        pl.lens_path(reports, module_name, lens, layers_fp, session).unlink(missing_ok=True)
     log(f"Lapis 3 digabung: {', '.join(present)} -> {adv_path}")
     return present, discarded
 
@@ -319,7 +332,7 @@ def main(argv=None):
         src_mtime, src_path = pl.newest_source_mtime(module_dir, reports)
         rel = str(src_path.relative_to(module_dir)) if src_path else None
         release_session = args.session if args.release else None
-        adv = pl.adversarial_status(reports, name, scope, src_mtime, rel, layers_fp,
+        adv = pl.adversarial_status(reports, name, scope, src_mtime, rel, layers_fp, args.session,
                                     release_session=release_session, multistore=args.multistore)
         if not adv["reuse"]:
             raise WrapError(f"Lapis 3 tak segar untuk isi module sekarang ({adv['reason']}) — "

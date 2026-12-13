@@ -112,8 +112,14 @@ def test_adversarial_field():
         ok &= check("kembalian lensa atas isi sekarang menunggu -> pending, tanpa spawn",
                     d["adversarial"]["pending_lenses"] == ["sec"]
                     and d["adversarial"]["spawn"] is False)
-        ok &= check("lens_path: fingerprint isi di nama",
-                    pl.lens_path("r", "m", "sec", lfp).name == f"m-lens-sec-{lfp[:16]}.json")
+        ok &= check("lens_path: sesi & fingerprint isi di nama",
+                    pl.lens_path("r", "m", "sec", lfp, S).name == f"m-lens-sec-{S}-{lfp[:16]}.json")
+        r2 = subprocess.run([sys.executable, str(PLAN), str(mod), "--reports-dir", str(rep),
+                             "--session", "zzzzzzzzzz999999", "--config", str(cfg),
+                             "--per-version", "--multistore", "ya"], capture_output=True, text=True)
+        ok &= check("kembalian lensa sesi lain tak dihitung menunggu (sesi ini spawn)",
+                    json.loads(r2.stdout)["adversarial"]["pending_lenses"] == []
+                    and json.loads(r2.stdout)["adversarial"]["spawn"] is True)
     return ok
 
 

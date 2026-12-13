@@ -292,7 +292,7 @@ perintah `--stop-job`-nya dan dihentikan atas izinnya; tak pernah lewat nama, pr
 2. **Lapis 3** (konfirmasi; biasanya reuse dari Fase 0 bila sesudahnya tak ada patch di luar spec
    E2E/dokumentasi): spawn keempat lensa dalam satu giliran hanya bila plan `adversarial.spawn`
    true **dan** belum ada lensa yang masih jalan atas `layers_fingerprint` plan yang sama. Tulis
-   kembaliannya ke `adversarial.lens_files` plan **saat spawn** (nama memuat fingerprint isinya). Konteks mereka bersih, jadi lanjutkan langkah 3 selagi
+   kembaliannya ke `adversarial.lens_files` plan **saat spawn** (nama memuat sesi dan fingerprint isinya). Konteks mereka bersih, jadi lanjutkan langkah 3 selagi
    mereka bekerja — selama outputnya tak kamu teruskan ke mereka (fallback inline justru WAJIB
    dikerjakan sebelum kamu membaca output apa pun).
 3. **Loop tier 1**, selama `e2e_step` `gate`: `next_commands.e2e`, lalu plan lagi. `gate` →

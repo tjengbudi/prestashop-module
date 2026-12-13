@@ -66,4 +66,4 @@ Aturan pindah sesi dan permintaan "simpan dan berhenti": `<skills-dir>/psm-setup
 
 ## Mode headless
 
-Dipanggil workflow lain atau dengan `--headless`? Kontrak input, kembalian JSON, dan aturan memlog: `references/headless.md`. Satu aturan yang berlaku bahkan bila reference itu tak dibuka: jalankan Lapis 2 & Lapis 4 **tanpa** `--allow-image-pull` — jangan pernah tarik image tanpa manusia.
+Dipanggil workflow lain atau dengan `--headless`? Kontrak input, kembalian JSON, dan aturan memlog: `references/headless.md`; aturan yang wajib dipegang skill pemanggil atas vonisnya: `references/caller-contract.md`. Satu aturan yang berlaku bahkan bila reference itu tak dibuka: jalankan Lapis 2 & Lapis 4 **tanpa** `--allow-image-pull` — jangan pernah tarik image tanpa manusia.

@@ -8,6 +8,7 @@ Jalankan: uv run scripts/tests/test-ps-wrap-up.py
 """
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -132,8 +133,8 @@ def make_module(tmp):
 def write_lenses(rep, mod, payloads):
     lfp = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
     for name, payload in payloads.items():
-        pl.lens_path(str(rep), "mymod", name, lfp).write_text(json.dumps(payload),
-                                                               encoding="utf-8")
+        pl.lens_path(str(rep), "mymod", name, lfp, S).write_text(json.dumps(payload),
+                                                                  encoding="utf-8")
     return lfp
 
 
@@ -174,13 +175,21 @@ def test_lens_step_gates():
         for f in rep.glob("mymod-lens-*"):
             f.unlink()
         # lensa atas isi lain dibuang
-        stale = pl.lens_path(str(rep), "mymod", "sec", "0" * 64)
+        stale = pl.lens_path(str(rep), "mymod", "sec", "0" * 64, S)
         stale.write_text(json.dumps(lens("sec")), encoding="utf-8")
+        other = pl.lens_path(str(rep), "mymod", "cart",
+                             pl.source_fingerprint(mod.resolve(), str(rep), scope="layers"), OTHER)
+        other.write_text(json.dumps(lens("cart")), encoding="utf-8")
         r = run(mod, rep, cfg, "--lenses-only")
-        ok &= check("lensa ber-fingerprint lain dibuang, tak digabung",
-                    r.returncode == 0 and not stale.exists()
+        ok &= check("lensa sesi ini atas isi lain dibuang; sesi lain (hidup) dibiarkan; tak digabung",
+                    r.returncode == 0 and not stale.exists() and other.exists()
                     and json.loads(r.stdout)["discarded_lenses"] == [stale.name]
                     and adv.read_text() == before)
+        os.utime(other, (1, 1))
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("lensa sesi lain > 24 jam disapu",
+                    r.returncode == 0 and not other.exists()
+                    and json.loads(r.stdout)["discarded_lenses"] == [other.name])
         # file adversarial rusak tak pernah ditimpa
         adv.write_text("{rusak", encoding="utf-8")
         write_lenses(rep, mod, {k: lens(k) for k in pl.LENSES})

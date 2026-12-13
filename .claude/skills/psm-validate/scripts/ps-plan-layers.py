@@ -42,6 +42,13 @@ V dinilai lewat fungsi lapis ps-aggregate, dimuat malas). Orkestrator menjalanka
 `e2e_cells_arg` dgn `--tier <e2e_tier>`, tak pernah memilih tier dgn judgment. Canary
 `psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2).
 
+Orkestrator (additif, mode `--per-version`): `adversarial` = reuse Lapis 3 kanonik (+ cek
+`reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `spawn`; dan
+`next_commands` = baris perintah persis langkah berikutnya (plan ulang dgn `--host`, Lapis 1
+satu pass, Lapis 2/5 versi tuan rumah & versi lain + `ps-watch.py`, langkah E2E, gabung lensa,
+wrap-up). `--headless` membuang flag interaktif-saja dari perintah itu. Satu panggilan plan
+cakupan-run per iterasi cukup (run-phases.md > Plan cakupan-run dan `next_commands`).
+
 Sesi: `--new-session` mencetak token acak [a-z0-9]{16} (flag lain apa pun = exit 2);
 selain itu `--session <token>` wajib (absen/salah bentuk = exit 2); dipakai langkah
 `blocked-infra` dan `e2e_warm` (record sesi ini).
@@ -1656,30 +1663,33 @@ MULTISTORE_VALUES = ("ya", "tidak", "none")
 DOCKER_RUN_LAYERS = ("flashlight", "scenario")
 
 
-def lens_path(reports_dir, module_name, lens, layers_fp):
-    """Path kembalian SATU lensa Lapis 3: `<reports>/<module>-lens-<lensa>-<layers_fp[:16]>.json`.
+def lens_path(reports_dir, module_name, lens, layers_fp, session):
+    """Path kembalian SATU lensa Lapis 3:
+    `<reports>/<module>-lens-<lensa>-<session>-<layers_fp[:16]>.json`.
 
-    Fingerprint di nama = isi cakupan "layers" saat lensa di-spawn. Lensa yang di-spawn atas
-    isi lain tak pernah terbaca sebagai kembalian isi sekarang (ps-wrap-up membuangnya), dan
-    perbaikan spec E2E/dokumentasi tak mengubah nama — kembalian tetap sah lintas loop-balik
-    spec-only (adversarial-lens.md > Gabung)."""
+    Fingerprint di nama = isi cakupan "layers" saat lensa di-spawn; sesi = token run itu. Lensa
+    yang di-spawn atas isi lain atau di sesi lain tak pernah terbaca sebagai kembalian sekarang
+    (ps-wrap-up membuangnya — mode rilis hanya menerima review sesi ini), dan perbaikan spec
+    E2E/dokumentasi tak mengubah nama — kembalian tetap sah lintas loop-balik spec-only
+    (adversarial-lens.md > Gabung)."""
     if lens not in LENSES:
         raise ValueError(f"lensa tak dikenal: {lens!r}")
-    return Path(reports_dir) / f"{module_name}-lens-{lens}-{layers_fp[:16]}.json"
+    return Path(reports_dir) / f"{module_name}-lens-{lens}-{session}-{layers_fp[:16]}.json"
 
 
-def lens_files(reports_dir, module_name, layers_fp):
-    return {lens: str(lens_path(reports_dir, module_name, lens, layers_fp)) for lens in LENSES}
+def lens_files(reports_dir, module_name, layers_fp, session):
+    return {lens: str(lens_path(reports_dir, module_name, lens, layers_fp, session))
+            for lens in LENSES}
 
 
-def pending_lenses(reports_dir, module_name, layers_fp):
-    """Lensa yang kembaliannya sudah ditulis atas isi sekarang tapi belum digabung."""
+def pending_lenses(reports_dir, module_name, layers_fp, session):
+    """Lensa yang kembaliannya sudah ditulis (sesi & isi sekarang) tapi belum digabung."""
     return [lens for lens in LENSES
-            if lens_path(reports_dir, module_name, lens, layers_fp).is_file()]
+            if lens_path(reports_dir, module_name, lens, layers_fp, session).is_file()]
 
 
-def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, layers_fp, *,
-                       release_session=None, multistore=None):
+def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, layers_fp, session,
+                       *, release_session=None, multistore=None):
     """Reuse Lapis 3 kanonik (= `layers.adversarial` mode kanonik) + cek multistore.
 
     `multistore` (ya|tidak|none, keputusan efektif) diberi -> reuse juga menuntut
@@ -1700,8 +1710,9 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
         if got != multistore:
             entry.update(reuse=False, reason=f"keputusan multistore review ({got or 'absen'}) "
                                              f"!= keputusan efektif ({multistore})")
-    pending = pending_lenses(reports_dir, module_name, layers_fp)
-    entry.update(pending_lenses=pending, lens_files=lens_files(reports_dir, module_name, layers_fp),
+    pending = pending_lenses(reports_dir, module_name, layers_fp, session)
+    entry.update(pending_lenses=pending,
+                 lens_files=lens_files(reports_dir, module_name, layers_fp, session),
                  spawn=not entry["reuse"] and not pending)
     return entry
 
@@ -2046,7 +2057,8 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         adversarial = adversarial_status(args.reports_dir, module_dir.name, requested, src_mtime,
-                                         rel, layers_fp, release_session=release_session,
+                                         rel, layers_fp, args.session,
+                                         release_session=release_session,
                                          multistore=args.multistore)
         ctx = {"module_path": args.module_path, "reports_dir": args.reports_dir,
                "session": args.session, "config": args.config, "release": bool(args.release),
@@ -2077,7 +2089,8 @@ def main(argv=None):
         if args.multistore is not None:
             # Cek multistore yang sama dgn output per-versi (`adversarial`), satu pemilik.
             adv = adversarial_status(args.reports_dir, module_dir.name, requested, src_mtime,
-                                     rel, layers_fp, release_session=release_session,
+                                     rel, layers_fp, args.session,
+                                     release_session=release_session,
                                      multistore=args.multistore)
             if not adv["reuse"] and plans["adversarial"]["reuse"]:
                 plans["adversarial"] = dict(plans["adversarial"], reuse=False,
