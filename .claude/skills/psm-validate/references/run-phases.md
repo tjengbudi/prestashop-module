@@ -227,11 +227,13 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
 
   Plan loop Fase 1 (`--versions V`) hanya dibaca `per_version[V]`, field E2E-nya tidak.
 - **Tier milik plan** (`ps-plan-layers.py --help`): `e2e_step` tier 0 = `focus` (sel fokus),
-  `cold-version` (versi sel fokus × semua browser), `cold-canary` (canary); tier 1 = `gate` (sel
-  yang belum terbukti); tanpa tier = `done`, `blocked-not-gradeable`, `blocked-infra`;
+  `cold-version` (versi sel fokus × semua browser), `cold-canary` (**grup canary** = versi canary ×
+  semua browser terkonfigurasi, sel yang belum berbukti lulus — juga run canary pertama; satu
+  container per sel, serentak, jadi waktunya = satu sel); tier 1 = `gate` (sel versi LAIN yang belum
+  terbukti — versi canary tak pernah di-boot lagi di tier 1); tanpa tier = `done`, `blocked-not-gradeable`, `blocked-infra`;
   `blocked-by-scope` = langkah ber-tier yang selnya di luar cakupan run (`e2e_required_cells`
   menyebut sel yang dibutuhkan). Canary = `psm_e2e_canary` (kosong = versi target terbaru ×
-  chromium). `e2e_focus_cell` = sel gagal terbaru, atau canary; `e2e_focus_recorded_failure` = sel
+  chromium): versinya menetapkan grup canary dan versi tuan rumah, browsernya sel fokus default. `e2e_focus_cell` = sel gagal terbaru, atau canary; `e2e_focus_recorded_failure` = sel
   itu punya kegagalan tercatat.
 - **Run E2E = persis plan.** Jalankan tepat `--cells <e2e_cells_arg> --tier <e2e_tier>` dari plan
   cakupan-run terbaru (`e2e_cells_arg` null → tanpa run); jangan pernah memilih sel atau tier
@@ -250,8 +252,8 @@ aturan yang sama dgn container; folder tanpa file itu atau milik uid lain dilewa
   `partial`, plan tak pernah menurunkan `done`, `gate` atau `failed-only` untuk sel itu; kecuali
   langkah `blocked-*` berlaku (`blocked-infra`, `blocked-by-scope`, tetap didahulukan seperti
   biasa), langkah berikutnya run dingin penuh: `cold-version` (sel fokus bukan canary),
-  `cold-canary` (sel fokus = canary, tak ada sel lain yang gagal), atau `focus` dingin penuh di
-  canary (sel lain masih gagal).
+  `cold-canary` (sel fokus = canary, tak ada sel lain yang gagal; grup canary), atau `focus` dingin
+  penuh di canary (sel lain masih gagal).
 - **V bersih** = `per_version[V].clean` dari plan loop V, kecuali (state sesi-mu): (a) **tanpa
   Docker** — run Lapis 2/5 V yang melaporkan `skipped` dihitung sudah, dan V bersih bila file
   Lapis 1 per-versi V tak punya temuan ber-severity `error` (plan tetap `clean: false` di sana,

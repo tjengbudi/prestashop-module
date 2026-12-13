@@ -40,7 +40,10 @@ jadi `blocked-by-scope`. Kedua mode memancarkan `e2e_step`, `e2e_tier`, `e2e_foc
 `phase1_reuse`; mode `--per-version` juga `per_version[V].phase1_reuse`/`clean` (Lapis 1/2/5
 V dinilai lewat fungsi lapis ps-aggregate, dimuat malas). Orkestrator menjalankan PERSIS
 `e2e_cells_arg` dgn `--tier <e2e_tier>`, tak pernah memilih tier dgn judgment. Canary
-`psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2).
+`psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2). Tier 0 menguji
+GRUP canary = semua browser terkonfigurasi versi canary (`cold-canary` = sel grup itu yang belum
+berbukti lulus, satu container per sel, serentak); `gate` (tier 1) baru turun bila seluruh grup
+canary berbukti lulus (atau not-gradeable) dan tak ada sel gagal, jadi tier 1 = versi lain saja.
 
 Sesi: `--new-session` mencetak token acak [a-z0-9]{16} (flag lain apa pun = exit 2);
 selain itu `--session <token>` wajib (absen/salah bentuk = exit 2); dipakai langkah
@@ -1130,7 +1133,9 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
 
     Langkah, yang pertama cocok menang (cell-contract.md > Plan): 1 `done`, 2
     `blocked-not-gradeable`, 3 `blocked-infra`, 4 `gate`, 5 `cold-version`, 6 `cold-canary`,
-    7 `focus`. Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
+    7 `focus`. Grup canary = sel versi canary (semua browser): `gate` butuh seluruh grup lulus;
+    `cold-canary` men-drive sel grup yang belum lulus, juga pada run canary PERTAMA (canary
+    tanpa kegagalan tercatat). Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
     run: `e2e_next_cells` hanya sel di dalam scope_versions x scope_browsers; bila langkah
     ber-tier tersaring kosong -> `blocked-by-scope` (tier langkah yang diblok).
 
@@ -1156,6 +1161,11 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
         ok47[c] = passing[c] or not_gradeable[c]
         failing[c] = is_failing(recs)
     focus = _focus_cell(cells, hist, canary)
+    # Grup canary = SEMUA browser terkonfigurasi versi canary (tier 0 men-drive-nya serentak, satu
+    # container per sel); tier 1 = versi lain saja. `psm_e2e_canary` tetap memilih versi tuan
+    # rumah dan sel fokus default (browser-nya = pemutus seri).
+    cver = split_cell(canary)[0]
+    group = [c for c in cells if split_cell(c)[0] == cver]
 
     def newest_fresh_conclusive(c):
         return _newest(hist[c][0], lambda r: is_fresh(r, fingerprint, tags[c])
@@ -1179,16 +1189,19 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
                 infra[c] = cause
         if infra:
             step, causes, required = "blocked-infra", infra, list(infra)
-        elif ok47[canary] and not any(failing.values()):
+        elif all(ok47[c] for c in group) and not any(failing.values()):
             step, required = "gate", [c for c in cells if not ok47[c]]
         elif focus != canary and is_pass(newest_fresh_conclusive(focus)):
             fver = split_cell(focus)[0]
             step, required = "cold-version", [c for c in cells if split_cell(c)[0] == fver]
-        elif (not any(failing[c] for c in cells if c != canary) and not ok47[canary]
-              and (is_pass(newest_fresh_conclusive(canary))
+        elif (not any(failing[c] for c in cells if c != canary)
+              and not all(ok47[c] for c in group)
+              and (ok47[canary]
+                   or not has_recorded_failure(hist[canary][0])
+                   or is_pass(newest_fresh_conclusive(canary))
                    or (newest_fresh_conclusive(canary) is None
                        and is_pass(newest_cold_full(hist[canary][0]))))):
-            step, required = "cold-canary", [canary]
+            step, required = "cold-canary", [c for c in group if not ok47[c]]
         else:
             step, required = "focus", [focus]
 
