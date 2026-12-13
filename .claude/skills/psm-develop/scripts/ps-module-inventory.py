@@ -71,8 +71,13 @@ def build_inventory(module_dir):
     implemented_hooks = set()       # dari method hookX()
     object_models = []              # {class, table, file}
     controllers = []                # {type, class, file}
+    tables = set()                  # nama tabel dari CREATE TABLE (juga tanpa ObjectModel)
+    module_class = None             # class utama module, dari file <module>.php
     module_version = None
     php_count = 0
+    # class utama = class di file <module>.php yang turun dari *Module*; tanpa gaya
+    # bukti untuknya, klaim 'Fakta: kind=class key=<Module>' jadi drift palsu
+    main_php = module_dir.name + ".php"
 
     ADMIN_PARENTS = ("ModuleAdminController", "FrameworkBundleAdminController",
                      "PrestaShopAdminController")
@@ -82,6 +87,13 @@ def build_inventory(module_dir):
     table_re = re.compile(r"['\"]table['\"]\s*=>\s*['\"]([A-Za-z0-9_]+)['\"]")
     class_re = re.compile(r"class\s+([A-Za-z0-9_]+)\s+extends\s+([A-Za-z0-9_\\]+)")
     ver_re = re.compile(r"\$this->version\s*=\s*['\"]([^'\"]+)['\"]")
+    # bentuk PrestaShop: 'CREATE TABLE IF NOT EXISTS `' . $prefix . 'bankwire_order` ('
+    # — tabel mentah tanpa ObjectModel, yang table_re (deklarasi ObjectModel) tak lihat
+    create_re = re.compile(
+        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?"
+        r"(?:'\s*\.\s*\$?\w+\s*\.\s*'|\"\s*\.\s*\$?\w+\s*\.\s*\")?"
+        r"`?\s*([A-Za-z0-9_]{2,})`{0,1}\s*\(",
+        re.IGNORECASE)
 
     for f in iter_php(module_dir):
         try:
@@ -94,6 +106,8 @@ def build_inventory(module_dir):
             registered_hooks.add(m.group(1))
         for m in hookm_re.finditer(text):
             implemented_hooks.add("hook" + m.group(1))
+        for m in create_re.finditer(text):
+            tables.add(m.group(1))
         if module_version is None:
             vm = ver_re.search(text)
             if vm:
@@ -101,6 +115,8 @@ def build_inventory(module_dir):
         class_matches = list(class_re.finditer(text))
         for i, cm in enumerate(class_matches):
             cls, parent = cm.group(1), cm.group(2).lstrip("\\")
+            if module_class is None and rel == main_php and "Module" in parent:
+                module_class = cls
             if "ObjectModel" in parent:
                 # cari 'table' hanya di body class ini (sampai class berikutnya),
                 # bukan file-wide — file multi-class tak boleh saling menular tabel
@@ -123,6 +139,8 @@ def build_inventory(module_dir):
         "implemented_hooks": sorted(implemented_hooks),
         "object_models": object_models,
         "controllers": controllers,
+        "tables": sorted(tables),
+        "module_class": module_class,
         "has_upgrade_dir": (module_dir / "upgrade").is_dir(),
         "file_count": len(file_list),
         "files": file_list,
@@ -173,8 +191,11 @@ def reconcile_plan(inv, plan):
     present_hooks = {h.lower() for h in inv["registered_hooks"]}
     present_hooks |= {re.sub(r"^hook", "", h, flags=re.IGNORECASE).lower() for h in inv["implemented_hooks"]}
     files = set(inv["files"])
-    tables = {o["table"] for o in inv["object_models"] if o["table"]}
+    tables = {o["table"] for o in inv["object_models"] if o["table"]} | set(inv.get("tables", []))
     classes = {o["class"] for o in inv["object_models"]}
+    classes |= {c["class"] for c in inv.get("controllers", []) if c.get("class")}
+    if inv.get("module_class"):
+        classes.add(inv["module_class"])
     drift = []
     for item in plan.get("items", []):
         if str(item.get("status", "")).lower() not in ("diterapkan", "applied"):
@@ -193,7 +214,8 @@ def reconcile_plan(inv, plan):
                 drift.append({"function": fn, "kind": "table_missing",
                               "detail": f"tabel/ObjectModel '{t}' diklaim diterapkan tapi tak ada di inventaris"})
         for c in item.get("add_classes", []):
-            if c not in classes:
+            # key boleh 'Class::member'; yang terbukti di inventaris = kelasnya
+            if c.split("::", 1)[0] not in classes:
                 drift.append({"function": fn, "kind": "class_missing",
                               "detail": f"class '{c}' diklaim diterapkan tapi tak ada di inventaris"})
     return {"module": inv["module"], "ok": not drift, "drift": drift}

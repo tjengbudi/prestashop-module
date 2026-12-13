@@ -127,6 +127,11 @@ status=live     -> fakta harus ADA di inventaris; hilang = drift live_but_missin
 status=retired  -> fakta sengaja ABSEN; muncul lagi = drift retired_but_present
 status=planned  -> diabaikan reconcile (belum diterapkan)
 
+Bukti per kind dari inventaris: hook = registered/implemented; table =
+ObjectModel + CREATE TABLE; class = ObjectModel + controller + class utama
+module; file = daftar file. key class boleh 'Class::member' — yang dibuktikan
+kelasnya, member (method/const) tidak.
+
 Zona artefak <memory-dir>/projects/<module>.md — seksi dikenali lewat ID di
 penanda judul `## <judul> <!-- psm:<id> -->`, BUKAN lewat judulnya:
   psm:konvensi, psm:keputusan, psm:ringkasan -> prosa terkurasi, disunting
@@ -482,10 +487,20 @@ def build_present(inv):
     hooks |= {re.sub(r"^hook", "", h, flags=re.IGNORECASE).lower()
               for h in inv.get("implemented_hooks", [])}
     oms = inv.get("object_models", [])
+    # class: ObjectModel + controller + class utama module — ketiganya Emit
+    # inventaris; tanpa controller/utama, klaim sah atasnya jadi drift palsu
+    classes = {o["class"] for o in oms if o.get("class")}
+    classes |= {c["class"] for c in inv.get("controllers", []) if c.get("class")}
+    if inv.get("module_class"):
+        classes.add(inv["module_class"])
+    # table: deklarasi ObjectModel + CREATE TABLE mentah (tabel warisan/peta
+    # tanpa ObjectModel cuma terbukti lewat SQL-nya sendiri)
+    tables = {o["table"] for o in oms if o.get("table")}
+    tables |= {t for t in inv.get("tables", []) if t}
     return {
         "hook": hooks,
-        "table": {o["table"] for o in oms if o.get("table")},
-        "class": {o["class"] for o in oms if o.get("class")},
+        "table": tables,
+        "class": classes,
         "file": set(inv.get("files", [])),
     }
 
@@ -525,7 +540,9 @@ def cmd_reconcile(args) -> int:
         if status == "planned":  # belum diterapkan — bukan klaim atas bukti
             continue
         claimed[kind].add(key.lower() if kind == "hook" else key)
-        hit = (key.lower() if kind == "hook" else key) in present[kind]
+        # key class boleh 'Class::member'; yang terbukti di inventaris = kelasnya
+        probe = key.split("::", 1)[0] if kind == "class" else key
+        hit = (probe.lower() if kind == "hook" else probe) in present[kind]
         if status == "live" and not hit:
             drift.append({"kind": "live_but_missing", "fact_kind": kind, "key": key,
                           "detail": f"{kind} '{key}' diklaim live tapi tak ada di inventaris"})
