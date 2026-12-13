@@ -594,6 +594,55 @@ def unresolved_path_args(named_paths):
     return [(name, val) for name, val in named_paths if val and "{project-root}" in val]
 
 
+def configured_targets(config_path):
+    """psm_target_versions terkonfigurasi (string versi penuh), atau None bila tak terbaca.
+
+    Pemiliknya ps-flashlight-run (configured_cells; impor malas, seperti --config di main) —
+    tanpa --config = default skrip, sama seperti plan & agregat."""
+    if not config_path:
+        return [full for full, _k in norm_versions(DEFAULT_TARGETS.split(","))]
+    fl_path = Path(__file__).resolve().parent / "ps-flashlight-run.py"
+    try:
+        spec = importlib.util.spec_from_file_location("ps_flashlight_run", fl_path)
+        fl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fl)
+        return list(fl.configured_cells(config_path)[0])
+    except Exception:  # config tak sah: biar plan/agregat yang exit 2; di sini cuma tak kanonik
+        return None
+
+
+def split_per_version(result, full_ver):
+    """Payload file per-versi: top-level sama, `versions` hanya versi itu, `pass` versi itu."""
+    entry = result["versions"][full_ver]
+    return {**result, "versions": {full_ver: entry}, "pass": bool(entry.get("pass"))}
+
+
+def write_per_version(result, args, module_dir, versions):
+    """--per-version: satu file per versi + kanonik bila cakupannya penuh. Return exit code.
+
+    Satu pindai menghasilkan bukti semua versi (pindai statis murah & deterministik), jadi
+    menuliskannya per versi DAN kanonik sekaligus menggantikan N pindai per-versi + 1 pindai
+    kanonik. Kanonik hanya ditulis bila versi yang dipindai mencakup SEMUA psm_target_versions:
+    kanonik bercakupan sempit akan menimpa kanonik penuh dan menjatuhkan `ready` versi lain.
+    """
+    reports = Path(args.reports_dir)
+    for full_ver, _keys in versions:
+        path = reports / f"{module_dir.name}-static-{full_ver}.json"
+        path.write_text(json.dumps(split_per_version(result, full_ver), indent=2,
+                                   ensure_ascii=False), encoding="utf-8")
+        print(f"ditulis: {path}", file=sys.stderr)
+    targets = configured_targets(args.config)
+    scanned = {full for full, _k in versions}
+    if targets and set(targets) <= scanned:
+        Path(args.output).write_text(json.dumps(result, indent=2, ensure_ascii=False),
+                                     encoding="utf-8")
+        print(f"ditulis: {args.output} (kanonik: semua versi terkonfigurasi)", file=sys.stderr)
+    else:
+        print("kanonik tak ditulis: versi yang dipindai tak mencakup semua psm_target_versions",
+              file=sys.stderr)
+    return 0 if result["pass"] else 1
+
+
 def main():
     ap = argparse.ArgumentParser(description="Pindai module PrestaShop terhadap aturan kompatibilitas lintas versi "
                                      "(path yang disaring .zipignore module tak dinilai).",
@@ -614,8 +663,12 @@ def main():
                                           "(<module>-static.json, atau <module>-static-<versi>.json "
                                           "dengan --per-version) alih-alih diketik lewat -o.")
     ap.add_argument("--per-version", action="store_true",
-                    help="Dengan --reports-dir: tulis file lapis PER-VERSI. Butuh --versions "
-                         "tepat satu versi — file per-versi bercakupan persis satu versi.")
+                    help="Dengan --reports-dir: tulis file lapis PER-VERSI "
+                         "`<module>-static-<versi>.json` untuk TIAP versi --versions (satu pindai; "
+                         "tiap file bercakupan persis satu versi). Bila versi yang dipindai "
+                         "mencakup semua psm_target_versions (--config, else default skrip), "
+                         "pass yang sama juga menulis file kanonik `<module>-static.json` — "
+                         "Lapis 1 cukup sekali per iterasi, tanpa pindai kanonik terpisah.")
     ap.add_argument("--session", help="Token sesi validasi [a-z0-9]{16} (ps-plan-layers.py "
                                       "--new-session). Dicap di `versions[ver].evidence.session` "
                                       "— gerbang rilis (`--release`) hanya menerima bukti sesinya "
@@ -732,15 +785,16 @@ def main():
             print("error: --reports-dir dan -o saling eksklusif — pilih nama turunan ATAU "
                   "path yang kamu ketik sendiri", file=sys.stderr)
             return 2
-        if args.per_version and len(versions) != 1:
-            print(f"error: --per-version butuh TEPAT satu versi (diberi {len(versions)}): file "
-                  "per-versi bercakupan persis satu versi, dan plan menolak cakupan lebih",
+        fulls = [full for full, _k in versions]
+        dup = sorted({full for full in fulls if fulls.count(full) > 1})
+        if args.per_version and dup:
+            print(f"error: --per-version: versi berulang di --versions: {', '.join(dup)}",
                   file=sys.stderr)
             return 2
         # norm_versions -> [(full_ver, keys)]; yang masuk nama file adalah versi penuhnya,
-        # sama seperti per_version_file() di ps-run-layer.py.
-        suffix = f"-{versions[0][0]}" if args.per_version else ""
-        args.output = str(Path(args.reports_dir) / f"{module_dir.name}-static{suffix}.json")
+        # sama seperti per_version_file() di ps-run-layer.py. Mode per-versi menulis SATU file
+        # per versi (di bawah), tiap file bercakupan persis versinya — plan menolak cakupan lebih.
+        args.output = str(Path(args.reports_dir) / f"{module_dir.name}-static.json")
     elif args.per_version:
         print("error: --per-version butuh --reports-dir (nama file diturunkan dari sana)",
               file=sys.stderr)
@@ -814,6 +868,8 @@ def main():
 
     result["pass"] = overall_errors == 0
     _pl.stamp_versions(result, layers_fp, args.session)
+    if args.per_version:
+        return write_per_version(result, args, module_dir, versions)
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")
