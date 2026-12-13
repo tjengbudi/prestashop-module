@@ -78,10 +78,22 @@ def test_adversarial_field():
                     adv["reuse"] is False and adv["spawn"] is True
                     and adv["multistore_checked"] is True
                     and set(adv["lens_files"]) == set(pl.LENSES))
+        idx = adv["lens_index_files"]
+        lic = d["next_commands"]["lens_index"] or ""
+        ok &= check("indeks lensa: 4 path di temp psm-lens-index (DI LUAR folder laporan), tag = "
+                    "fingerprint isi; next_commands.lens_index membuatnya bila spawn",
+                    set(idx) == set(pl.LENSES)
+                    and all(Path(p).parent.name == "psm-lens-index"
+                            and not str(p).startswith(str(rep))
+                            and Path(p).name == f"mymod-{adv['lens_index_tag']}-{k}.md"
+                            for k, p in idx.items())
+                    and "ps-lens-index.py" in lic and adv["lens_index_tag"] in lic)
         lfp = write_adversarial(rep, mod, "ya")
         _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
-        ok &= check("review atas isi sama & multistore sama -> reuse, tanpa spawn",
-                    d["adversarial"]["reuse"] is True and d["adversarial"]["spawn"] is False)
+        ok &= check("review atas isi sama & multistore sama -> reuse, tanpa spawn, tanpa "
+                    "lens_index", d["adversarial"]["reuse"] is True
+                    and d["adversarial"]["spawn"] is False
+                    and d["next_commands"]["lens_index"] is None)
         _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "tidak")
         ok &= check("multistore beda -> tak reuse (alasan menyebut multistore)",
                     d["adversarial"]["reuse"] is False

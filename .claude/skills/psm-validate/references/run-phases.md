@@ -211,9 +211,10 @@ Sekali di awal sesi, sesudah On Activation, sebelum lapis Docker apa pun: cacat 
 ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
 
 1. Plan cakupan-run pertama. `adversarial.reuse` true → lewati ke langkah 4 (catatan spec).
-   `adversarial.spawn` true → spawn keempat lensa dalam satu giliran (`adversarial-lens.md` >
-   Delegasi; belum ada hasil lapis apa pun yang boleh diteruskan). Tulis tiap kembalian **apa
-   adanya** ke `adversarial.lens_files[<lensa>]`.
+   `adversarial.spawn` true → jalankan `next_commands.lens_index` (detik; indeks per lensa), lalu
+   spawn keempat lensa dalam satu giliran (`adversarial-lens.md` > Delegasi; tiap prompt menyebut
+   `adversarial.lens_index_files[<lensa>]`; belum ada hasil lapis apa pun yang boleh diteruskan).
+   Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]`.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan
    `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan.
 3. **Gabung segera**: `next_commands.lenses_merge` (aturan Gabung ditegakkan skrip). Stdout-nya
@@ -302,8 +303,9 @@ perintah `--stop-job`-nya dan dihentikan atas izinnya; tak pernah lewat nama, pr
    Tidak → kembali ke Fase 1 (patch di loop mana pun membuka ulang tiap versi yang Lapis 1/2/5
    atau bukti canary-nya ia basikan).
 2. **Lapis 3** (konfirmasi; biasanya reuse dari Fase 0 bila sesudahnya tak ada patch di luar spec
-   E2E/dokumentasi): spawn keempat lensa dalam satu giliran hanya bila plan `adversarial.spawn`
-   true **dan** belum ada lensa yang masih jalan atas `layers_fingerprint` plan yang sama. Tulis
+   E2E/dokumentasi): spawn keempat lensa dalam satu giliran (sesudah `next_commands.lens_index`)
+   hanya bila plan `adversarial.spawn` true **dan** belum ada lensa yang masih jalan atas
+   `layers_fingerprint` plan yang sama. Tulis
    kembaliannya ke `adversarial.lens_files` plan **saat spawn** (nama memuat sesi dan fingerprint isinya). Konteks mereka bersih, jadi lanjutkan langkah 3 selagi
    mereka bekerja — selama outputnya tak kamu teruskan ke mereka (fallback inline justru WAJIB
    dikerjakan sebelum kamu membaca output apa pun).

@@ -963,9 +963,9 @@ class ShardChild:
 
     def _shard(self, cmd, flag):
         if flag in cmd:
-            k, n = cmd[cmd.index(flag) + 1].split("/")
-            return int(k), int(n)
-        return 0, 1
+            parts = [int(x) for x in cmd[cmd.index(flag) + 1].split("/")]
+            return parts[0], parts[1], (parts[2] if len(parts) > 2 else 0)
+        return 0, 1, 0
 
     def __call__(self, cmd):
         self.cmds.append(list(cmd))
@@ -973,7 +973,7 @@ class ShardChild:
         flm = mod.flashlight()
         tag = flm.resolve_tag(flm.parse_tag_map("", ""), ver)
         if "ps-flashlight-run.py" in cmd[2]:
-            k, n = self._shard(cmd, "--scenario-shard")
+            k, n, h = self._shard(cmd, "--scenario-shard")
             Path(_out_of(cmd)).write_text(json.dumps({
                 "module": "mymod", "docker_available": True, "status": "ran", "pass": True,
                 "versions": {ver: {"pass": True, "tag": tag, "install": {"ok": True},
@@ -981,13 +981,14 @@ class ShardChild:
                 encoding="utf-8")
             spath = cmd[cmd.index("--with-scenarios") + 1]
         else:
-            k, n = self._shard(cmd, "--shard")
+            k, n, h = self._shard(cmd, "--shard")
             spath = _out_of(cmd)
         if (ver, k) in self.reject:
             return 2
         if (ver, k) in self.lost:
             return 1
-        mine = self.names[k::n]
+        scen = mod._sibling("ps-scenario-run.py", "ps_scenario_run")
+        mine = [x for i, x in enumerate(self.names) if scen.shard_of(i, n, h) == k]
         bad = any(x in self.fail for x in mine)
         Path(spath).write_text(json.dumps({
             "module": "mymod", "layer": "scenario", "docker_available": True, "status": "ran",
@@ -1048,12 +1049,14 @@ def test_scenario_shards():
         scs = [c for c in fake.cmds if "ps-scenario-run.py" in c[2]]
         ok &= check("gabungan+shard: exit 0, 1 anak flashlight + 2 anak scenario per versi",
                     rc == 0 and len(fls) == 2 and len(scs) == 4)
-        ok &= check("gabungan+shard: flashlight = shard 0/3 dgn --progress-append",
-                    all(c[c.index("--scenario-shard") + 1] == "0/3" and "--progress-append" in c
+        ok &= check("gabungan+shard: flashlight = shard 0/3 (melewati 2 putaran: phpstan) dgn "
+                    "--progress-append",
+                    all(c[c.index("--scenario-shard") + 1] == "0/3/2" and "--progress-append" in c
                         for c in fls))
-        ok &= check("gabungan+shard: anak scenario --shard 1/3 & 2/3, log sendiri, passthrough "
+        ok &= check("gabungan+shard: anak scenario --shard 1/3/2 & 2/3/2, log sendiri, passthrough "
                     "tersaring (tanpa --phpstan-level), job sama",
-                    sorted(c[c.index("--shard") + 1] for c in scs) == ["1/3", "1/3", "2/3", "2/3"]
+                    sorted(c[c.index("--shard") + 1] for c in scs)
+                    == ["1/3/2", "1/3/2", "2/3/2", "2/3/2"]
                     and all(c[c.index("--progress-file") + 1].endswith(
                         f"mymod-scenario-{_ver_of(c)}-s{c[c.index('--shard') + 1][0]}"
                         ".progress.log") for c in scs)

@@ -267,10 +267,33 @@ def test_shards_followed():
     return ok
 
 
+def test_repeat_condensed():
+    """Fase berulang `scenario` (Lapis 5): hanya START pertama, satu baris tiap 25 selesai, END
+    bukan-ok tetap dicetak, DONE menyebut jumlahnya — bukan satu notifikasi per skenario."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        p, w, out, _c = make(td, name="mod-scenario-9.1.progress.log")
+        lines = []
+        for i in range(60):
+            lines.append(line("START", "scenario", f"batas 600s s{i:02d}"))
+            lines.append(line("END", "scenario", "timeout 600s" if i == 30 else "ok 12s"))
+        append(p, *lines, line("DONE", "", "rc=1"))
+        w.poll()
+        text = "\n".join(out)
+        ok &= check("START skenario hanya yang pertama", text.count("START scenario") == 1)
+        ok &= check("ringkasan tiap 25: 25 & 50", "25 scenario selesai" in text
+                    and "50 scenario selesai" in text and "75 scenario" not in text)
+        ok &= check("END bukan-ok tetap dicetak", "END scenario timeout 600s" in text)
+        ok &= check("DONE menyebut jumlah item", "DONE rc=1 (60 scenario)" in text)
+        ok &= check("total baris kecil (bukan 60+)", len(out) <= 6)
+    return ok
+
+
 def main():
     results = [f() for f in (test_parse_line, test_filters_and_done, test_slow_rules,
                              test_stall_and_resume, test_freshness, test_cli,
-                             test_derived_name_matches_run_layer, test_shards_followed)]
+                             test_derived_name_matches_run_layer, test_shards_followed,
+                             test_repeat_condensed)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

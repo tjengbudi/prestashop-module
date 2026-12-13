@@ -2557,7 +2557,7 @@ def main():
                          "tests/scenarios/*.json (restore snapshot per skenario). Output Lapis 5 "
                          "(bentuk ps-scenario-run.py -o, tak berubah) ditulis ke PATH; output "
                          "Lapis 2 tetap ke -o. Diset ps-run-layer.py --layer flashlight,scenario.")
-    ap.add_argument(SCENARIO_SHARD_FLAG, metavar="K/N",
+    ap.add_argument(SCENARIO_SHARD_FLAG, metavar="K/N[/H]",
                     help=f"Dengan {WITH_SCENARIOS_FLAG}: container ini menjalankan HANYA skenario "
                          "shard K dari N (ps-scenario-run.select_shard); shard lain jalan di "
                          "container ps-scenario-run.py --shard terpisah. Diset ps-run-layer.py.")

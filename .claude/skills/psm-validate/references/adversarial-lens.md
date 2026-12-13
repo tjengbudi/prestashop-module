@@ -103,6 +103,13 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   sikap, lensa itu, "Multistore (shop scoping)", "Aturan peninjau", dan "Bentuk kembalian";
 - `{project-root}/_bmad/psm/memory/ecommerce/adversarial-checks.md` bila ada, sebagai
   pertanyaan tambahan — bagian yang relevan dengan lensanya;
+- path **indeks lensanya** `adversarial.lens_index_files[<lensa>]` (dibuat `next_commands.lens_index`)
+  dan perintah: mulai dari indeks itu — peta file, outline, dan titik panas lensa, semuanya
+  `file:line` — lalu buka source di baris yang ditunjuk alih-alih menjelajah module dari nol;
+  indeks hanya menunjuk (bukan bukti, absen di indeks ≠ aman), `location` tetap baris yang dibaca
+  sendiri. Waktu lensa habis di jumlah giliran model (data autoai: median 49 giliran, 30 menit per
+  lensa), bukan di alat. Isinya murni source module, jadi konteks bersih tak tercemar. Indeks
+  absen (skrip gagal) → spawn tanpa baris ini;
 - `{project-root}/_bmad/psm/memory/projects/<module>.md` bila ada (konvensi module);
 - baris keputusan multistore efektif (SKILL.md > On Activation #3), persis salah satu:
   `multistore: ya (source: keputusan)`, `multistore: tidak (source: keputusan)`,
