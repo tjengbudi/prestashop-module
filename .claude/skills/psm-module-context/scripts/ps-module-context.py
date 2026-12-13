@@ -20,12 +20,14 @@ drift selamanya.
 - seksi fakta (psm:fakta) — upsert by (kind,key) (claim/drop).
 Keduanya tata bahasa tertutup: drift datang dari kebebasan prosa, bukan mutasi.
 
-Lima mode:
-- init:      buat artefak berkerangka (rc=2 bila sudah ada).
-- note:      tambah satu entri Jurnal di akhir.
-- claim:     upsert satu Fakta by (kind,key) — terbaru menang.
-- drop:      hapus satu Fakta by (kind,key).
-- reconcile: cocokkan Fakta dengan JSON inventaris (rc=1 bila drift).
+Enam mode:
+- init:       buat artefak berkerangka (rc=2 bila sudah ada).
+- note:       tambah satu entri Jurnal di akhir.
+- claim:      upsert satu Fakta by (kind,key) — terbaru menang.
+- drop:       hapus satu Fakta by (kind,key).
+- reconcile:  cocokkan Fakta dengan JSON inventaris (rc=1 bila drift).
+- multistore: baca keputusan multistore yang berlaku dari seksi keputusan (read-only;
+              aturan bacanya di MULTISTORE_RULE / --help subcommand itu).
 
 reconcile menerima JSON inventaris sebagai INPUT, tak memanggil
 ps-module-inventory.py sendiri: <skills-dir> adalah token yang di-resolve model
@@ -140,6 +142,27 @@ kontrak mesin — jangan diterjemahkan.
 Tiap write hanya menyentuh satu seksi; isi seksi lain disalin byte-for-byte.
 """
 
+MULTISTORE_RULE = """\
+Aturan baca keputusan multistore (kontrak bersama psm-develop/psm-plan/psm-scaffold/
+psm-cross-version/psm-optimize/psm-validate; prosa di psm-develop/references/multistore.md):
+- Hanya baris di seksi keputusan (psm:keputusan) yang PERSIS berbentuk
+    - YYYY-MM-DD — multistore=<ya|tidak>: <alasan>
+  (tanda hubung + spasi di awal, tanggal kalender sah, em dash '—' berspasi tunggal,
+  'multistore=' huruf kecil tanpa spasi di sekitar '=', nilai 'ya'/'tidak' huruf kecil,
+  ':' + spasi, alasan tak kosong) yang dihitung.
+- Tanggal terbaru menang; tanggal sama -> baris terakhir di seksi.
+- Baris bertanggal setelah hari ini tak dihitung (dilaporkan di 'future').
+- Baris mirip yang tak lolos bentuk (memuat 'multistore=' / 'multistore:' + nilai, mis.
+  tanda hubung biasa alih-alih '—', 'Ya'/'yes', spasi di sekitar '=') tak dihitung dan
+  dilaporkan di 'malformed' — untuk disebut ke Budi, tak pernah diperbaiki diam.
+- File atau seksi keputusan tak ada, atau tak ada baris sah -> value 'none'.
+Keluaran: {"module", "context", "exists", "value": "ya|tidak|none", "date", "line",
+"malformed": [baris], "future": [baris]}. rc=0; rc=2 hanya untuk argumen salah.
+Nilai efektif (fallback psm_multistore_default bila 'none') tetap urusan pemanggil.
+"""
+
+MULTISTORE_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) — multistore=(ya|tidak): (?=\S)(.+)$")
+MULTISTORE_NEAR_RE = re.compile(r"multistore\s*(?:=|:\s*(?:ya|tidak|yes|no|y|n)\b)", re.IGNORECASE)
 FAKTA_RE = re.compile(r"^\s*(?:[-*]\s+)?Fakta\s*:\s*(.+?)\s*$", re.IGNORECASE)
 FIELD_RE = re.compile(r"\b(kind|key|status|sejak|oleh|catatan)=")
 H2_RE = re.compile(r"^##\s+(.+?)\s*$")
@@ -528,6 +551,49 @@ def cmd_reconcile(args) -> int:
     return 0 if result["ok"] else 1
 
 
+def read_multistore(text, today_iso):
+    """Terapkan MULTISTORE_RULE atas teks artefak -> dict hasil (tanpa module/context)."""
+    _, sections, _ = split_sections(text)
+    best, malformed, future = None, [], []
+    for line in sections.get(SEC_KEPUTUSAN, []):
+        m = MULTISTORE_RE.match(line)
+        valid_date = None
+        if m:
+            try:
+                valid_date = date.fromisoformat(m.group(1)).isoformat()
+            except ValueError:
+                valid_date = None
+        if not m or valid_date is None:
+            if MULTISTORE_NEAR_RE.search(line):
+                malformed.append(line)
+            continue
+        if valid_date > today_iso:
+            future.append(line)
+            continue
+        if best is None or valid_date >= best[0]:  # tanggal sama -> baris terakhir
+            best = (valid_date, m.group(2), line)
+    return {"exists": True, "value": best[1] if best else "none", "date": best[0] if best else None,
+            "line": best[2] if best else None, "malformed": malformed, "future": future}
+
+
+def cmd_multistore(args) -> int:
+    path = resolve(args)
+    today_iso = args.today or today()
+    try:
+        date.fromisoformat(today_iso)
+    except ValueError:
+        print(f"error: --today harus YYYY-MM-DD, dapat {today_iso!r}", file=sys.stderr)
+        return 2
+    if path.exists():
+        result = read_multistore(path.read_text(encoding="utf-8", errors="replace"), today_iso)
+    else:
+        result = {"exists": False, "value": "none", "date": None, "line": None,
+                  "malformed": [], "future": []}
+    out = {"module": module_name(args, path), "context": str(path), **result}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
 def add_target(sp) -> None:
     """Tiap subcommand mengalamati artefak sama: folder KB + nama module, atau path eksplisit."""
     g = sp.add_mutually_exclusive_group(required=True)
@@ -582,6 +648,12 @@ def main() -> int:
                     help="JSON ps-module-inventory.py ('-' = stdin)")
     pr.add_argument("-o", "--output", help="Tulis JSON ke file (default stdout)")
     pr.set_defaults(func=cmd_reconcile)
+
+    pm = sub.add_parser("multistore", help="keputusan multistore yang berlaku (read-only, JSON)",
+                        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=MULTISTORE_RULE)
+    add_target(pm)
+    pm.add_argument("--today", help="tanggal acuan YYYY-MM-DD untuk aturan tanggal-depan (default: hari ini)")
+    pm.set_defaults(func=cmd_multistore)
 
     args = p.parse_args()
     if args.memory_dir and not args.module:
