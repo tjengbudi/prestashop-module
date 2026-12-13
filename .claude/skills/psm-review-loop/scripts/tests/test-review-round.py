@@ -342,6 +342,10 @@ def case_reviewed(td):
     write(mem, f"- (event) review-loop result: selesai (clean) for 1-2-story.md sha256={raw}\n")
     _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
     check("an old selesai line carrying the raw file hash still counts", r["clean"] and r["status"] == "clean")
+    for reason in ("carried over", "carried over approval"):
+        write(mem, f"- (event) review-loop result: selesai ({reason}) for 1-2-story.md sha256={h}\n")
+        _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+        check(f"a 'selesai ({reason})' line counts as clean", r["clean"] and r["status"] == "clean")
 
 
 def case_normalized_hash(td):

@@ -59,14 +59,7 @@ On stop, append `close`'s `result` line with `--type event` (the line `reviewed`
 
 ## When callers run it
 
-psm-plan, psm-develop, psm-cross-version and psm-optimize call this loop only for a risky plan. Measured on bankwire and iqitelementor, the loop took a quarter to half of the agent's working time, rarely ended clean, and did not stop Layer 3 and the runtime layers from finding problems after implementation; validation catches most of what it would. A plan is risky when its new or changed items do any of these:
-
-- **Existing data**: add or change a table, column, index or the `$definition` of an ObjectModel already in use, or ship an upgrade/uninstall step that rewrites, moves or deletes rows, configuration values or files a shop already has.
-- **Multistore**: change shop or shop-group scoping, or the plan's `Multistore:` decision.
-
-Also run it when Budi asks (in words, or with `--review-loop`). Otherwise the caller skips it and logs one line, `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type event --text "<doc_tag> review-loop skipped: low risk — <one-line reason>"`, and names the skip at its approval gate. `--no-review-loop` always skips. A redesign after a `desain`-class failure follows the same test.
-
-When the loop would run, the caller first runs `uv run <skills-dir>/psm-review-loop/scripts/review-round.py reviewed --doc <doc> --memlog <memlog>` itself (one script call, without loading this skill). `clean` true (`status` `clean`, or `approved`: Budi approved exactly this content after the latest loop result) → skip the loop as `selesai` and name it at the gate; otherwise, or when Budi asks for a fresh review (`--force`), invoke this skill. At its approval gate, a caller that records approvals appends `review-round.py approve --doc <doc>`'s `event` with `--type event` once Budi approves.
+Callers decide whether to run this loop, and check `reviewed` themselves first, by `references/callers.md` (risk test, low-risk skip line, approval line). Keep it in sync with step 5 of On Activation.
 
 ## Gotchas
 
