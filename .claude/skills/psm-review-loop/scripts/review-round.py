@@ -34,6 +34,9 @@ Subcommands (all print one JSON object to stdout):
          missing    the document does not exist (sha256 null).
          "clean" is true for clean and approved (the caller skips the loop). "approval" is the
          matching approval line or null; "last_result" the latest result line or null.
+         After a wording-only revision a caller may append "review-loop result: selesai (carried
+         over) for <doc> sha256=<new hash>" ("carried over approval" when the earlier status was
+         approved); it counts like any selesai line (references/callers.md).
 
 Document hash (sha256 in result, approve and reviewed lines): SHA-256 of the document's UTF-8
 text with every line ending normalized to \n and two kinds of bookkeeping lines removed, because

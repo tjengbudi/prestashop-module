@@ -59,7 +59,7 @@ On stop, append `close`'s `result` line with `--type event` (the line `reviewed`
 
 ## When callers run it
 
-Callers decide whether to run this loop, and check `reviewed` themselves first, by `references/callers.md` (risk test, low-risk skip line, approval line). Keep it in sync with step 5 of On Activation.
+Callers decide whether to run this loop, and check `reviewed` themselves first, by `references/callers.md` (risk test, low-risk skip line, approval line, carrying a result over a wording-only revision). Keep it in sync with step 5 of On Activation.
 
 ## Gotchas
 
