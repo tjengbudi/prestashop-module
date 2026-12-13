@@ -83,17 +83,18 @@ Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninj
 
 **Kapan.** Lintas versi, di dua titik. **Fase 0 (review dini)**: sebelum lapis Docker apa pun,
 supaya cacat ketahuan sebelum bukti E2E dibayar (`run-phases.md` > Fase 0). **Awal Fase 2**:
-konfirmasi — hanya bila plan kanonik tak me-reuse, yaitu isi module (cakupan `layers`: tanpa
-dokumentasi dan spec `tests/e2e/`) berubah sejak review terakhir (patch Fase 1 membasikan review). Kegagalan tier 1 memicu **loop-balik** ke Fase 1 (tier 0): kembalian lensa
-yang belum digabung **dibuang** saat itu, tak pernah digabung sesudah patch, dan keempat lensa
-di-spawn lagi di awal Fase 2 berikutnya — kecuali plan kanonik (flag sama tanpa `--per-version`,
-termasuk `--session <t>`) me-reuse adversarial (dan `reviewed.multistore` sama dengan keputusan
-efektif) atau lensa dari `source_fingerprint` plan yang sama
-masih belum digabung (syarat & perintah persisnya: `references/run-phases.md` > Fase 2).
-Kembalian yang di-spawn di bawah `source_fingerprint` lain juga dibuang. Stop konvergensi (dan
-headless yang berhenti sebelum Fase 2) tetap men-spawn lensa sebelum wrap-up, kecuali plan kanonik me-reuse adversarial (biasanya hasil Fase 0). Spawn keempatnya **dalam satu giliran** supaya jalan paralel; selagi
-mereka bekerja, lanjutkan lapis skrip Fase 2. Agregat **tak boleh** jalan sebelum keempat
-kembalian digabung.
+konfirmasi. Keduanya hanya bila plan cakupan-run (`--multistore <keputusan efektif>`, termasuk
+`--session <t>`) memberi `adversarial.spawn` true: tak reuse — isi module (cakupan `layers`: tanpa
+dokumentasi dan spec `tests/e2e/`) berubah sejak review terakhir, atau `reviewed.multistore` beda
+dari keputusan efektif — dan belum ada kembalian lensa atas isi sekarang. Kembalian lensa ditulis
+ke path bernama fingerprint isi (`adversarial.lens_files`), jadi **loop-balik** ke Fase 1 yang
+hanya memperbaiki spec E2E/dokumentasi tak membuangnya; kembalian atas isi lain dibuang skrip saat
+digabung, tak pernah digabung, dan keempat lensa di-spawn lagi di awal Fase 2 berikutnya bila plan
+memintanya (syarat & perintah persisnya: `references/run-phases.md` > Fase 2). Stop konvergensi (dan
+headless yang berhenti sebelum Fase 2) tetap men-spawn lensa sebelum wrap-up bila
+`adversarial.spawn` true. Spawn keempatnya **dalam satu giliran** supaya jalan paralel; selagi
+mereka bekerja, lanjutkan lapis skrip. Agregat **tak boleh** jalan sebelum keempat kembalian
+digabung (`ps-wrap-up.py` menolaknya, exit 2).
 
 **Isi prompt tiap subagent** — hanya ini, tak lebih:
 
@@ -117,36 +118,31 @@ kembalian digabung.
 **Jangan** beri path `<psm_reports_dir>`, output skrip, ringkasan lapis lain, atau temuan
 lensa lain. Satu kalimat "Lapis 1 hijau" saja sudah mencemari konteks yang dibayar mahal.
 
-**Gabung (orkestrator: di akhir Fase 0, dan sekali di wrap-up bila Fase 2 men-spawn).** "Plan terakhir" di bawah = plan kanonik tempat lensa di-spawn (Fase 0: plan Fase 0-nya). Setelah keempatnya kembali: validasi tiap kembalian
-terhadap "Bentuk kembalian"; baca `<psm_reports_dir>/<module>-adversarial.json` bila ada, lalu:
+**Gabung (skrip: `next_commands.lenses_merge` di akhir Fase 0, `next_commands.wrap_up` bila Fase 2
+men-spawn).** Tulis tiap kembalian lensa **apa adanya** ke `adversarial.lens_files[<lensa>]` plan saat
+spawn — jangan menyunting, menggabung, atau menulis `<psm_reports_dir>/<module>-adversarial.json`
+sendiri. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap "Bentuk kembalian"
+(gagal = exit 2 menyebut lensanya, tak ada yang ditulis), menolak set yang belum lengkap tanpa
+`--inline`, lalu menerapkan aturan Gabung atas file adversarial yang ada:
 
-1. **Lapis 3 baru menggantikan Lapis 3 lama.** Buang dari `findings` yang ada tiap temuan yang
-   **bukan** `origin: "visual"` dan tak bercap `session` = `<t>` **dan** `source_fingerprint` =
-   plan terakhir — temuan Lapis 3 run sebelumnya, juga temuan lama tanpa `origin`. Keempat lensa
-   baru saja meninjau ulang seluruh source terkini: temuan yang masih nyata muncul lagi dari
-   mereka, yang tak diangkat lagi tak berlaku. (Cap sesi + fingerprint menjaga fallback inline:
-   lensa yang ditulis lebih dulu di run yang sama tak terhapus oleh lensa berikutnya.)
-2. Buang juga temuan `origin: "visual"` yang `source_fingerprint`-nya ≠ plan terakhir — source
-   berubah sejak cacat itu dilihat, dan sel-selnya dijalankan & ditinjau ulang di run ini.
-   Temuan visual ber-fingerprint sama dipertahankan.
-3. Tambahkan `findings` keempat lensa, tiap temuan dicap `origin: "adversarial"`,
-   `session: <t>`, `source_fingerprint: <plan terakhir>` (cacat visual Lapis 4 sesi ini di-read-merge
-   **sesudah** gabungan ini, SKILL.md > Lapis 4).
-4. `versions` top-level = **union** cakupan keempat peninjau + cakupan lama **hanya bila** ada
-   temuan visual yang dipertahankan.
-5. Cap top-level `reviewed: {"session": "<t>", "source_fingerprint": "<plan terakhir>", "layers_fingerprint": "<layers_fingerprint plan terakhir>", "multistore": "<ya|tidak|none>"}`
-   (`layers_fingerprint` = field plan yang sama namanya; dengannya plan menilai kesegaran review dari isi,
-   bukan mtime — tanpanya plan jatuh ke aturan mtime lama)
-   (`multistore` = keputusan efektif yang diterima lensa, selalu ditulis; file tanpa key ini = pra-fitur) —
-   menandai review ini dikerjakan di sesi ini; mode rilis (`run-phases.md` > Kesegaran bukti &
-   mode rilis) hanya menerima file adversarial ber-`reviewed.session` sesi ini. Tulis balik
-   sebagai JSON utuh.
+1. **Lapis 3 baru menggantikan Lapis 3 lama**: temuan yang bukan `origin: "visual"` dibuang kecuali
+   bercap `session` = `<t>` dan fingerprint isi sekarang — keempat lensa baru saja meninjau ulang
+   seluruh source terkini; lensa yang ditulis lebih dulu di review ini (fallback inline) bertahan.
+2. Temuan `origin: "visual"` ber-`source_fingerprint` ≠ sekarang dibuang (source berubah sejak
+   cacat itu dilihat); yang sama dipertahankan.
+3. Temuan keempat lensa ditambahkan, dicap `origin: "adversarial"`, `session`, `source_fingerprint`,
+   `layers_fingerprint` (cacat visual sesi ini digabung **sesudahnya**, di wrap-up).
+4. `versions` top-level = union cakupan peninjau (+ cakupan lama hanya bila ada temuan yang
+   dipertahankan).
+5. Cap `reviewed: {"session", "source_fingerprint", "layers_fingerprint", "multistore"}` —
+   `layers_fingerprint` membuat plan menilai kesegaran review dari isi; `multistore` = keputusan
+   efektif yang diterima lensa (file tanpa key ini = pra-fitur, tak pernah reuse di bawah
+   `--multistore`); mode rilis hanya menerima `reviewed.session` sesi ini. Ditulis utuh & atomik;
+   file yang tak terbaca tak pernah ditimpa (exit 2).
 
-Plan kanonik me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan.
-Reuse hanya sah bila `reviewed.multistore` sama dengan keputusan multistore efektif; beda, atau key
-absen, berarti keempat lensa di-spawn ulang seperti Fase 2 baru (`run-phases.md` > Fase 2 langkah 2).
-Jangan menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu
-penggabung, bukan peninjau kelima.
+Plan me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan. Jangan
+menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu penyalur,
+bukan peninjau kelima.
 
 **Kembalian gagal.** Subagent error, atau JSON-nya tak lolos bentuk? Ulangi lensa itu sekali.
 Masih gagal → kerjakan lensa itu lewat "Fallback inline" dan sebut di ringkasan. Jangan
@@ -164,9 +160,9 @@ berjalan sebagai subagent). Isolasi hilang, jadi higienenya ditegakkan urutan ke
 2. **Satu lensa, satu pass**, urut: keamanan transaksi → edge case cart/order/stock →
    kompatibilitas lintas versi → performa. Lensa berikutnya mulai hanya setelah lensa sekarang
    tuntas ditulis.
-3. **Tulis, lalu lepaskan.** Selesai satu lensa: read-merge ke
-   `<psm_reports_dir>/<module>-adversarial.json` dengan aturan "Gabung" di atas, lalu **jangan
-   bawa kutipan source lensa itu ke lensa berikutnya**: file itu ingatan lapis ini.
+3. **Tulis, lalu lepaskan.** Selesai satu lensa: tulis JSON-nya ke `adversarial.lens_files[<lensa>]`
+   lalu `next_commands.lenses_merge --inline` (aturan "Gabung" di atas), lalu **jangan bawa kutipan
+   source lensa itu ke lensa berikutnya**: file itu ingatan lapis ini.
 4. Ringkasan run **wajib menyebut** review dikerjakan inline tanpa konteks bersih.
 
 ## Bentuk kembalian (HANYA JSON ini, tanpa prosa)
