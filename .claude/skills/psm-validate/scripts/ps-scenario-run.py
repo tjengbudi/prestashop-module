@@ -47,6 +47,11 @@ meninggalkan jejak untuk berikutnya — dan "deterministik" tinggal klaim. Snaps
 memakai mysqldump/mysql yang ada di image; cache dikuras dengan rm -rf folder cache milik
 container itu sendiri (php-fpm tidak dihentikan, cache dibangun ulang proses berikutnya).
 
+Run gabungan Lapis 2 + 5 (`ps-flashlight-run.py --with-scenarios`, lewat `ps-run-layer.py
+--layer flashlight,scenario`) memakai fungsi yang SAMA (prepare_version, drive_scenarios,
+result_shell) di container Lapis 2: snapshot diambil sesudah install dan SEBELUM phpstan, jadi
+isolasinya identik dgn run mandiri ini; bentuk output tak berubah.
+
 Exit: 0 = jalan (atau degrade jujur: Docker/image absen), 1 = ada skenario gagal,
 2 = error input (skenario cacat bentuk, module bukan folder, versi tak dikenal).
 
@@ -484,21 +489,88 @@ def install_module(session, mod_name, timeout):
     return {k: info[k] for k in INSTALL_FIELDS}, None
 
 
+NO_SCENARIOS_ERROR = "module tak punya tests/scenarios/*.json — lapis tak menilai apa pun"
+
+
+def new_version_res(full_ver, tag):
+    """Hasil satu versi Lapis 5 sebelum apa pun jalan (bentuk evidence tetap)."""
+    return {"version": full_ver, "tag": tag, "image": f"{fl.IMAGE}:{tag}", "install": {"ok": False},
+            "scenarios": [], "errors": [], "inconclusive": [], "pass": True, "conclusive": False}
+
+
+def no_scenarios(res):
+    """Nol skenario BUKAN lolos: tak ada yang dibuktikan. Konklusivitas tetap False supaya
+    agregat tak menghitungnya sebagai lapis yang menegakkan sesuatu. Return res."""
+    res["errors"].append(NO_SCENARIOS_ERROR)
+    return res
+
+
+def prepare_version(res, session, module_dir, op_timeout):
+    """Sesudah install sukses: prefix tabel, versi config.xml, lalu `snapshot-db` (titik isolasi
+    tiap skenario). Return ctx {prefix, declared} atau None (galat sudah di `res["errors"]`).
+
+    Dipakai run Lapis 5 mandiri DAN run gabungan Lapis 2+5 (`ps-flashlight-run.py
+    --with-scenarios`), yang memanggilnya SEBELUM phpstan — snapshot = keadaan pasca-install
+    yang sama persis dgn run mandiri, apa pun yang phpstan tulis sesudahnya."""
+    prefix = read_db_prefix(session)
+    if not prefix:
+        res["errors"].append("prefix tabel tak terbaca dari parameters.php")
+        return None
+    res["db_prefix"] = prefix
+    declared = read_declared_version(module_dir)
+    res["module_version"] = declared
+
+    with fl.phase("snapshot-db", op_timeout):
+        snap_ok, snap_err = snapshot_db(session)
+    if not snap_ok:
+        # Tanpa snapshot tak ada isolasi, dan skenario urut-bergantung adalah persis
+        # yang lapis ini ada untuk dihindari. Lebih baik tak menilai daripada menilai
+        # keadaan yang tak diketahui.
+        res["errors"].append(snap_err + " — tanpa snapshot skenario tak terisolasi")
+        return None
+    return {"prefix": prefix, "declared": declared}
+
+
+def drive_scenarios(res, session, scenarios, mod_name, ctx, op_timeout):
+    """Jalankan tiap skenario terisolasi (restore snapshot + kuras cache di awal tiap skenario)."""
+    for scenario in scenarios:
+        with fl.phase("scenario", op_timeout, str(scenario.get("name", ""))):
+            out = run_scenario(session, scenario, mod_name, ctx["prefix"], op_timeout,
+                               ctx["declared"])
+        res["scenarios"].append(out)
+        if not out["conclusive"]:
+            res["inconclusive"].append({"scenario": out["name"], "note": out["note"]})
+        elif not out["ok"]:
+            res["pass"] = False
+
+    # Konklusif bila ADA skenario yang benar-benar dinilai.
+    res["conclusive"] = any(s["conclusive"] for s in res["scenarios"])
+    return res
+
+
+def result_shell(module_dir, scenarios, notes, docker_available):
+    """Payload top-level Lapis 5 (bentuk file lapis) sebelum versi mana pun diisi."""
+    result = {"module": Path(module_dir).name, "layer": "scenario",
+              "docker_available": docker_available, "status": "skipped",
+              "scenario_sources": [s.get("source", "") for s in scenarios],
+              "scenario_notes": notes, "pass": True, "versions": {}}
+    if not docker_available:
+        # Runner tanpa Docker bukan module yang gagal — degrade jujur, exit 0.
+        result["reason"] = "Docker tidak tersedia"
+    else:
+        result["status"] = "ran"
+    return result
+
+
 def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestrator, db_image,
                     ps_domain, startup_timeout, op_timeout, allow_pull):
     """Boot flashlight, install module, snapshot DB, jalankan tiap skenario terisolasi."""
-    import subprocess as _sp
-
     image_ref = f"{fl.IMAGE}:{tag}"
     fl.progress_version(full_ver)
-    res = {"version": full_ver, "tag": tag, "image": image_ref, "install": {"ok": False},
-           "scenarios": [], "errors": [], "inconclusive": [], "pass": True, "conclusive": False}
+    res = new_version_res(full_ver, tag)
 
     if not scenarios:
-        # Nol skenario BUKAN lolos: tak ada yang dibuktikan. Konklusivitas tetap False supaya
-        # agregat tak menghitungnya sebagai lapis yang menegakkan sesuatu.
-        res["errors"].append("module tak punya tests/scenarios/*.json — lapis tak menilai apa pun")
-        return res
+        return no_scenarios(res)
 
     mode = orchestrator
     if mode == "auto":
@@ -544,34 +616,10 @@ def run_one_version(module_dir, mod_name, full_ver, tag, scenarios, *, orchestra
             res["errors"].append(ierr or "install module gagal — skenario tak bisa dinilai")
             return res
 
-        prefix = read_db_prefix(session)
-        if not prefix:
-            res["errors"].append("prefix tabel tak terbaca dari parameters.php")
+        ctx = prepare_version(res, session, module_dir, op_timeout)
+        if ctx is None:
             return res
-        res["db_prefix"] = prefix
-        declared = read_declared_version(module_dir)
-        res["module_version"] = declared
-
-        with fl.phase("snapshot-db", op_timeout):
-            snap_ok, snap_err = snapshot_db(session)
-        if not snap_ok:
-            # Tanpa snapshot tak ada isolasi, dan skenario urut-bergantung adalah persis
-            # yang lapis ini ada untuk dihindari. Lebih baik tak menilai daripada menilai
-            # keadaan yang tak diketahui.
-            res["errors"].append(snap_err + " — tanpa snapshot skenario tak terisolasi")
-            return res
-
-        for scenario in scenarios:
-            with fl.phase("scenario", op_timeout, str(scenario.get("name", ""))):
-                out = run_scenario(session, scenario, mod_name, prefix, op_timeout, declared)
-            res["scenarios"].append(out)
-            if not out["conclusive"]:
-                res["inconclusive"].append({"scenario": out["name"], "note": out["note"]})
-            elif not out["ok"]:
-                res["pass"] = False
-
-        # Konklusif bila ADA skenario yang benar-benar dinilai.
-        res["conclusive"] = any(s["conclusive"] for s in res["scenarios"])
+        drive_scenarios(res, session, scenarios, mod_name, ctx, op_timeout)
     finally:
         fl._teardown(session)
 
@@ -617,19 +665,13 @@ def main():
 
     scenarios, notes = discover_scenarios(module_dir)
 
-    result = {"module": module_dir.name, "layer": "scenario",
-              "docker_available": fl.docker_available(), "status": "skipped",
-              "scenario_sources": [s.get("source", "") for s in scenarios],
-              "scenario_notes": notes, "pass": True, "versions": {}}
+    result = result_shell(module_dir, scenarios, notes, fl.docker_available())
 
     if not result["docker_available"]:
-        # Runner tanpa Docker bukan module yang gagal — degrade jujur, exit 0.
-        result["reason"] = "Docker tidak tersedia"
         _emit(result, args.output)
         return 0
 
     tag_map = fl.parse_tag_map(args.tag_map, args.extra_tag_map)
-    result["status"] = "ran"
 
     for full_ver in [v.strip() for v in args.versions.split(",") if v.strip()]:
         tag = fl.resolve_tag(tag_map, full_ver)

@@ -60,6 +60,10 @@ PSM_DEFAULTS = {
     # Menit idle sebelum keeper container warm (CAP-5, fix-loop interaktif) membongkar dirinya.
     # Bilangan bulat >= 1; dipetakan ps-run-layer ke --warm-ttl keeper (selaras DEFAULT_E2E_WARM_TTL).
     "psm_e2e_warm_ttl": "60",
+    # Mode browser Lapis 4: `isolated` = satu container per sel (versi, browser), sel serentak
+    # di bawah psm_e2e_slots (default); `shared` = mode CAP-7 lama, browser satu versi berbagi
+    # satu toko (snapshot/lock/barrier + konfirmasi sekuensial). Selaras DEFAULT_E2E_BROWSER_MODE.
+    "psm_e2e_browser_mode": "isolated",
     # Module PENDAMPING Lapis 4 (prasyarat runtime module yang diuji, mis. bankwire bagi module
     # konfirmasi pembayaran): folder module dipisah koma, relatif terhadap root project atau
     # absolut (root checkout ber-`modules/<nama>` diterima). ps-e2e-run me-mount & meng-install

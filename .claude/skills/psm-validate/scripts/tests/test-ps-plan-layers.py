@@ -539,6 +539,9 @@ def test_session_cli():
 # --- CAP-1: tier E2E (derive_e2e_step + CLI) --------------------------------------------
 CELLS6 = [f"{v}:{b}" for v in TV for b in BROWSERS]
 CANARY = "9.1:chromium"
+# Grup canary = semua browser terkonfigurasi versi canary (tier 0); tier 1 = versi lain saja.
+CGROUP = ["9.1:chromium", "9.1:firefox"]
+REST4 = [c for c in CELLS6 if not c.startswith("9.1:")]
 TM = mod.fl.parse_tag_map(None, None)
 _CLOCK = [0]
 _T0 = datetime(2026, 11, 26, 10, 0, 0, tzinfo=timezone.utc)
@@ -596,13 +599,17 @@ def _is(d, step, nxt, **kw):
 
 
 def _ac1_invariant(d):
-    """AC 1: sel non-canary di next HANYA bila gate, atau focus/cold-version dan sel itu = /
-    se-versi dgn e2e_focus_cell."""
+    """AC 1: sel non-canary di next HANYA bila gate, cold-canary dan sel itu se-versi canary
+    (grup canary), atau focus/cold-version dan sel itu = / se-versi dgn e2e_focus_cell."""
     fver = d["e2e_focus_cell"].split(":")[0]
     for c in d["e2e_next_cells"]:
         if c == CANARY:
             continue
         if d["e2e_step"] == "gate":
+            if c in CGROUP:  # tier 1 = versi lain saja
+                return False
+            continue
+        if d["e2e_step"] == "cold-canary" and c in CGROUP:
             continue
         if d["e2e_step"] in ("focus", "cold-version") and (
                 c == d["e2e_focus_cell"] or c.split(":")[0] == fver):
@@ -616,10 +623,10 @@ def test_tier_derivation():
     ok = True
     # Fresh module: config 3x2, tanpa histori
     d = _derive({})
-    ok &= check("fresh: focus tier 0 [9.1:chromium], full, warm false, recorded false",
-                _is(d, "focus", [CANARY], tier=0, scenarios="full", warm=False,
-                    focus_cell=CANARY, focus_recorded_failure=False, cells_arg="9.1:chromium",
-                    required_cells=[CANARY], blocked_causes={}))
+    ok &= check("fresh: cold-canary tier 0 = semua browser versi canary, full, warm false",
+                _is(d, "cold-canary", CGROUP, tier=0, scenarios="full", warm=False,
+                    focus_cell=CANARY, focus_recorded_failure=False,
+                    cells_arg="9.1:chromium+firefox", required_cells=CGROUP, blocked_causes={}))
     ok &= check("derive_e2e_step mengembalikan SEMUA field tier",
                 set(d) == {"e2e_step", "e2e_tier", "e2e_focus_cell", "e2e_focus_recorded_failure",
                            "e2e_next_cells", "e2e_required_cells", "e2e_cells_arg",
@@ -658,8 +665,9 @@ def test_tier_derivation():
     f_late, p_early = FAIL(CANARY), PASS(CANARY)
     f_late["started_at"], p_early["started_at"] = _tr(CANARY)["started_at"], f_late["started_at"]
     d = _derive(_add({}, f_late, p_early))
-    ok &= check("butir 3: fail (started_at lebih baru) lalu pass di-append -> pass terbaru -> gate",
-                _is(d, "gate", [c for c in CELLS6 if c != CANARY]))
+    ok &= check("butir 3: fail (started_at lebih baru) lalu pass di-append -> pass terbaru -> "
+                "cold-canary sisa grup [9.1:firefox]",
+                _is(d, "cold-canary", ["9.1:firefox"]))
     p_late, f_early = PASS(CANARY), FAIL(CANARY)
     p_late["started_at"], f_early["started_at"] = _tr(CANARY)["started_at"], p_late["started_at"]
     d = _derive(_add({}, p_late, f_early))
@@ -683,11 +691,14 @@ def test_tier_derivation():
         ok &= check(f"record {why} sesi lain -> e2e_warm true", d["e2e_warm"] is True)
 
     # Clean canary: canary lulus gate-grade -> gate tier 1, cells_arg persis
-    d = _derive(_add({}, PASS(CANARY)))
-    ok &= check("clean canary: gate tier 1, lima sel, cells_arg persis",
-                _is(d, "gate", [c for c in CELLS6 if c != CANARY], tier=1, warm=False,
+    d = _derive(_add({}, PASS(CANARY), PASS("9.1:firefox")))
+    ok &= check("clean canary: grup canary lulus -> gate tier 1, versi lain saja, cells_arg persis",
+                _is(d, "gate", REST4, tier=1, warm=False,
                     scenarios="full", focus_cell=CANARY,
-                    cells_arg="1.7.8:chromium+firefox,8.1:chromium+firefox,9.1:firefox"))
+                    cells_arg="1.7.8:chromium+firefox,8.1:chromium+firefox"))
+    d = _derive(_add({}, PASS(CANARY)))
+    ok &= check("canary lulus, 9.1:firefox tanpa bukti -> cold-canary [9.1:firefox], bukan gate",
+                _is(d, "cold-canary", ["9.1:firefox"], tier=0, cells_arg="9.1:firefox"))
 
     # Loop-back (tier 1 gagal di 8.1:firefox, patch -> fp1)
     def _tier1_base(fail_cells=("8.1:firefox",), fp="fp0"):
@@ -709,15 +720,16 @@ def test_tier_derivation():
                     scenarios="full", cells_arg="8.1:chromium+firefox"))
     _add(H, PASS("8.1:chromium", job="cv"), PASS("8.1:firefox", job="cv"))
     d = _derive(H)
-    ok &= check("loop-back 3: kedua sel 8.1 cold pass -> cold-canary [9.1:chromium]",
-                _is(d, "cold-canary", [CANARY], tier=0, focus_cell=CANARY, cells_arg="9.1:chromium"))
+    ok &= check("loop-back 3: kedua sel 8.1 cold pass -> cold-canary [9.1 x2]",
+                _is(d, "cold-canary", CGROUP, tier=0, focus_cell=CANARY,
+                    cells_arg="9.1:chromium+firefox"))
     hosted = dict((k, list(v)) for k, v in H.items())
-    _add(H, PASS(CANARY, job="cc"))
+    _add(H, PASS(CANARY, job="cc"), PASS("9.1:firefox", job="cc"))
     d = _derive(H)
-    ok &= check("loop-back 4: canary cold pass -> gate [1.7.8 x2, 9.1:firefox]",
-                _is(d, "gate", ["1.7.8:chromium", "1.7.8:firefox", "9.1:firefox"], tier=1,
-                    cells_arg="1.7.8:chromium+firefox,9.1:firefox"))
-    _add(H, *(PASS(c, job="g2") for c in ("1.7.8:chromium", "1.7.8:firefox", "9.1:firefox")))
+    ok &= check("loop-back 4: grup canary cold pass -> gate [1.7.8 x2]",
+                _is(d, "gate", ["1.7.8:chromium", "1.7.8:firefox"], tier=1,
+                    cells_arg="1.7.8:chromium+firefox"))
+    _add(H, *(PASS(c, job="g2") for c in ("1.7.8:chromium", "1.7.8:firefox")))
     d = _derive(H)
     ok &= check("done: next [], cells_arg null, tier null, required []",
                 _is(d, "done", [], tier=None, cells_arg=None, required_cells=[],
@@ -725,23 +737,23 @@ def test_tier_derivation():
 
     # Hosted in 8.1: loop-back di cold-canary; cakupan default / --versions 8.1
     d = _derive(hosted, sv=["8.1"])
-    ok &= check("hosted in 8.1 (--versions 8.1): blocked-by-scope tier 0, required [canary]",
-                _is(d, "blocked-by-scope", [], tier=0, required_cells=[CANARY],
-                    blocked_causes={CANARY: "out-of-scope"}, cells_arg=None))
+    ok &= check("hosted in 8.1 (--versions 8.1): blocked-by-scope tier 0, required grup canary",
+                _is(d, "blocked-by-scope", [], tier=0, required_cells=CGROUP,
+                    blocked_causes={c: "out-of-scope" for c in CGROUP}, cells_arg=None))
     d = _derive(hosted)
-    ok &= check("hosted in 8.1 (cakupan default): next [9.1:chromium], bukan blocked-by-scope",
-                _is(d, "cold-canary", [CANARY]))
+    ok &= check("hosted in 8.1 (cakupan default): next [9.1 x2], bukan blocked-by-scope",
+                _is(d, "cold-canary", CGROUP))
 
     # Interim loop-back: fix-loop cold full pass -> cold-canary langsung, gate memuat 8.1:chromium
     H = _tier1_base()
     _add(H, PASS("8.1:firefox"))
     d = _derive(H)
     ok &= check("interim loop-back: cold full pass -> cold-canary langsung",
-                _is(d, "cold-canary", [CANARY]))
-    _add(H, PASS(CANARY))
+                _is(d, "cold-canary", CGROUP))
+    _add(H, PASS(CANARY), PASS("9.1:firefox"))
     d = _derive(H)
     ok &= check("interim loop-back: gate memuat 8.1:chromium (diurut ulang, tak dibuang)",
-                _is(d, "gate", ["1.7.8:chromium", "1.7.8:firefox", "8.1:chromium", "9.1:firefox"]))
+                _is(d, "gate", ["1.7.8:chromium", "1.7.8:firefox", "8.1:chromium"]))
 
     # Two failing: satu run tier 1 gagal di 1.7.8:chromium & 8.1:firefox
     def _two():
@@ -761,11 +773,11 @@ def test_tier_derivation():
     ok &= check("two failing: lalu focus 8.1:firefox", _is(d, "focus", ["8.1:firefox"]))
     _add(H, PASS("8.1:firefox"))
     d = _derive(H)
-    ok &= check("two failing: lalu cold-canary", _is(d, "cold-canary", [CANARY]))
-    _add(H, PASS(CANARY))
+    ok &= check("two failing: lalu cold-canary", _is(d, "cold-canary", CGROUP))
+    _add(H, PASS(CANARY), PASS("9.1:firefox"))
     d = _derive(H)
     ok &= check("two failing: lalu gate",
-                _is(d, "gate", ["1.7.8:firefox", "8.1:chromium", "9.1:firefox"]))
+                _is(d, "gate", ["1.7.8:firefox", "8.1:chromium"]))
     H = _two()
     _add(H, WPASS("1.7.8:chromium"))
     d = _derive(H)
@@ -794,7 +806,8 @@ def test_tier_derivation():
     ok &= check("promote: non-canary cold fail -> warm pass = cold-version",
                 _is(d, "cold-version", ["8.1:chromium", "8.1:firefox"]))
     d = _derive(_add({}, FAIL(CANARY), WPASS(CANARY)))
-    ok &= check("promote: canary cold fail -> warm pass = cold-canary", _is(d, "cold-canary", [CANARY]))
+    ok &= check("promote: canary cold fail -> warm pass = cold-canary (grup)",
+                _is(d, "cold-canary", CGROUP))
     for cell in (CANARY, "8.1:firefox"):
         d = _derive(_add({}, WPASS(cell), FAIL(cell)))
         ok &= check(f"promote: {cell} warm pass lalu cold fail -> focus, warm false, full",
@@ -810,7 +823,7 @@ def test_tier_derivation():
                     warm=False))
     d = _derive(_add({}, FAIL(CANARY), PASS(CANARY, scenario_set="partial")))
     ok &= check("CAP-4 AC (c): canary cold full fail -> canary partial pass = cold-canary, full",
-                _is(d, "cold-canary", [CANARY], scenarios="full", warm=False))
+                _is(d, "cold-canary", CGROUP, scenarios="full", warm=False))
     H = _add({}, FAIL(CANARY, job="r1"), FAIL("9.1:firefox", job="r1"))
     ok &= check("CAP-4 AC (c): canary + 9.1:firefox gagal dlm satu run -> focus cell = canary",
                 _derive(H)["e2e_focus_cell"] == CANARY)
@@ -836,11 +849,11 @@ def test_tier_derivation():
                 d["e2e_warm"] is True)
 
     # Smoke-only: authored_assertions 0 di setiap record
-    H = _add({}, PASS(CANARY, authored_assertions=0))
+    H = _add({}, *(PASS(c, authored_assertions=0) for c in CGROUP))
     d = _derive(H)
-    ok &= check("smoke-only: gate lima sel sesudah canary",
-                _is(d, "gate", [c for c in CELLS6 if c != CANARY], tier=1))
-    _add(H, *(PASS(c, authored_assertions=0) for c in CELLS6 if c != CANARY))
+    ok &= check("smoke-only: gate empat sel versi lain sesudah grup canary",
+                _is(d, "gate", REST4, tier=1))
+    _add(H, *(PASS(c, authored_assertions=0) for c in REST4))
     d = _derive(H)
     ok &= check("smoke-only: lalu blocked-not-gradeable, tier null, next []",
                 _is(d, "blocked-not-gradeable", [], tier=None, cells_arg=None,
@@ -860,6 +873,7 @@ def test_tier_derivation():
     #    (canary dulu, lalu gate memuat sel itu)
     Hc2 = {c: v for c, v in Hc.items()}
     Hc2[CANARY] = list(Hc[CANARY]) + [PASS(CANARY, "fp2")]
+    Hc2["9.1:firefox"] = list(Hc["9.1:firefox"]) + [PASS("9.1:firefox", "fp2")]
     d = _derive(Hc2, fp="fp2")
     ok &= check("butir 4: sesudah modul berubah, sel corrupt-tail masuk gate (ekor pulih saat run)",
                 d["e2e_step"] == "gate" and "8.1:firefox" in d["e2e_next_cells"])
@@ -933,15 +947,17 @@ def test_tier_derivation():
                 _is(d, "blocked-infra", [], blocked_causes={"8.1:firefox": "browser-notes"}))
 
     # Scope: --versions 9.1 --browsers chromium di langkah gate
-    d = _derive(_add({}, PASS(CANARY)), sv=["9.1"], sb=["chromium"])
-    five = [c for c in CELLS6 if c != CANARY]
-    ok &= check("scope: blocked-by-scope tier 1, required lima sel, causes out-of-scope",
-                _is(d, "blocked-by-scope", [], tier=1, required_cells=five, cells_arg=None,
-                    blocked_causes={c: "out-of-scope" for c in five}, warm=False, scenarios="full"))
-    d = _derive(_add({}, PASS(CANARY)), sv=["8.1", "9.1"])
+    d = _derive(_add({}, PASS(CANARY), PASS("9.1:firefox")), sv=["9.1"], sb=["chromium"])
+    ok &= check("scope: blocked-by-scope tier 1, required empat sel, causes out-of-scope",
+                _is(d, "blocked-by-scope", [], tier=1, required_cells=REST4, cells_arg=None,
+                    blocked_causes={c: "out-of-scope" for c in REST4}, warm=False, scenarios="full"))
+    d = _derive(_add({}, PASS(CANARY), PASS("9.1:firefox")), sv=["8.1", "9.1"])
     ok &= check("scope sebagian: gate tersaring, causes {} di luar blocked-*",
-                _is(d, "gate", ["8.1:chromium", "8.1:firefox", "9.1:firefox"], blocked_causes={},
-                    required_cells=five))
+                _is(d, "gate", ["8.1:chromium", "8.1:firefox"], blocked_causes={},
+                    required_cells=REST4))
+    d = _derive({}, sb=["chromium"])
+    ok &= check("scope --browsers chromium: cold-canary tersaring ke [canary], required grup",
+                _is(d, "cold-canary", [CANARY], tier=0, required_cells=CGROUP))
     d = _derive(_add({}, FAIL(CANARY)), sv=["8.1"])
     ok &= check("scope menggantikan focus: warm false & full walau focus aslinya warm",
                 _is(d, "blocked-by-scope", [], tier=0, warm=False, scenarios="full",
@@ -960,22 +976,27 @@ def test_tier_derivation():
 
     # Canary non-default 8.1:firefox
     d = _derive({}, canary="8.1:firefox")
-    ok &= check("canary 8.1:firefox: fresh -> focus [8.1:firefox]",
-                _is(d, "focus", ["8.1:firefox"], focus_cell="8.1:firefox"))
+    ok &= check("canary 8.1:firefox: fresh -> cold-canary [8.1 x2], focus 8.1:firefox",
+                _is(d, "cold-canary", ["8.1:chromium", "8.1:firefox"], focus_cell="8.1:firefox"))
     d = _derive(_add({}, PASS("8.1:firefox")), canary="8.1:firefox")
-    ok &= check("canary 8.1:firefox lulus -> gate lima sel lain",
-                _is(d, "gate", [c for c in CELLS6 if c != "8.1:firefox"],
-                    cells_arg="1.7.8:chromium+firefox,8.1:chromium,9.1:chromium+firefox"))
+    ok &= check("canary 8.1:firefox lulus -> cold-canary sisa grup [8.1:chromium]",
+                _is(d, "cold-canary", ["8.1:chromium"]))
+    d = _derive(_add({}, PASS("8.1:firefox"), PASS("8.1:chromium")), canary="8.1:firefox")
+    ok &= check("grup canary 8.1 lulus -> gate empat sel versi lain",
+                _is(d, "gate", [c for c in CELLS6 if not c.startswith("8.1:")],
+                    cells_arg="1.7.8:chromium+firefox,9.1:chromium+firefox"))
 
     # Config tanpa chromium: canary default = versi terbaru x browser pertama
     cells_fw = [f"{v}:{b}" for v in TV for b in ("firefox", "webkit")]
     canary_fw = mod.fl.normalize_canary("", TV, ["firefox", "webkit"])
     d = _derive({}, canary=canary_fw, cells=cells_fw)
-    ok &= check("config tanpa chromium: canary 9.1:firefox, fresh -> focus [9.1:firefox]",
-                canary_fw == "9.1:firefox" and _is(d, "focus", ["9.1:firefox"]))
-    d = _derive(_add({}, PASS("9.1:firefox")), canary=canary_fw, cells=cells_fw)
+    ok &= check("config tanpa chromium: canary 9.1:firefox, fresh -> cold-canary [9.1 x2]",
+                canary_fw == "9.1:firefox"
+                and _is(d, "cold-canary", ["9.1:firefox", "9.1:webkit"]))
+    d = _derive(_add({}, PASS("9.1:firefox"), PASS("9.1:webkit")), canary=canary_fw,
+                cells=cells_fw)
     ok &= check("config tanpa chromium: gate cells_arg ber-browser terkonfigurasi",
-                d["e2e_cells_arg"] == "1.7.8:firefox+webkit,8.1:firefox+webkit,9.1:webkit")
+                d["e2e_cells_arg"] == "1.7.8:firefox+webkit,8.1:firefox+webkit")
 
     # cells_arg = sintaks --cells ps-run-layer yang sebenarnya
     rl_path = MOD_PATH.parent / "ps-run-layer.py"
@@ -1081,9 +1102,9 @@ def test_tier_cli():
         ok &= check("CLI fresh: kedua mode memancarkan semua field tier",
                     r1.returncode == 0 and r2.returncode == 0
                     and all(k in pv and k in canon for k in tier_keys))
-        ok &= check("CLI fresh: focus tier 0 [9.1:chromium] sama di kedua mode",
-                    all(d["e2e_step"] == "focus" and d["e2e_next_cells"] == [CANARY]
-                        and d["e2e_tier"] == 0 and d["e2e_cells_arg"] == CANARY
+        ok &= check("CLI fresh: cold-canary tier 0 [9.1 x2] sama di kedua mode",
+                    all(d["e2e_step"] == "cold-canary" and d["e2e_next_cells"] == CGROUP
+                        and d["e2e_tier"] == 0 and d["e2e_cells_arg"] == "9.1:chromium+firefox"
                         for d in (pv, canon)))
         ok &= check("AC 2: rerun_matrix e2e enam sel sama dgn & tanpa --versions 9.1 --browsers chromium",
                     r3.returncode == 0 and _e2e_matrix(pv) == _e2e_matrix(narrow)
@@ -1096,17 +1117,17 @@ def test_tier_cli():
                     "per_version" not in canon)
 
         # Clean canary via histori nyata
-        _seed(reports, m, fp, [("9.1", "chromium")])
+        _seed(reports, m, fp, [("9.1", "chromium"), ("9.1", "firefox")])
         r, plan = _plan(m, reports, "--config", str(cfg), "--per-version")
-        ok &= check("CLI clean canary: gate tier 1, cells_arg persis",
+        ok &= check("CLI clean canary: gate tier 1 (versi lain saja), cells_arg persis",
                     plan["e2e_step"] == "gate" and plan["e2e_tier"] == 1
                     and plan["e2e_cells_arg"]
-                    == "1.7.8:chromium+firefox,8.1:chromium+firefox,9.1:firefox")
+                    == "1.7.8:chromium+firefox,8.1:chromium+firefox")
         r, plan = _plan(m, reports, "--config", str(cfg), "--per-version",
                         "--versions", "9.1", "--browsers", "chromium")
-        ok &= check("CLI scope: blocked-by-scope tier 1, required lima sel",
+        ok &= check("CLI scope: blocked-by-scope tier 1, required empat sel",
                     plan["e2e_step"] == "blocked-by-scope" and plan["e2e_tier"] == 1
-                    and plan["e2e_required_cells"] == [c for c in CELLS6 if c != CANARY]
+                    and plan["e2e_required_cells"] == REST4
                     and set(plan["e2e_blocked_causes"].values()) == {"out-of-scope"})
         # --versions eksplisit = default skrip tetap cakupan (menang atas config 9.1 saja)
         cfg91 = _cfg(root, versions="9.1", name="v91.json")
@@ -1129,7 +1150,7 @@ def test_tier_cli():
         r, o = _plan(m, reports, "--config", str(cfg), "--browsers", " Firefox ")
         ok &= check("--browsers dinormalisasi seperti psm_e2e_browsers (strip + huruf kecil)",
                     r.returncode == 0 and o["e2e_step"] == "gate"
-                    and o["e2e_next_cells"] == ["1.7.8:firefox", "8.1:firefox", "9.1:firefox"])
+                    and o["e2e_next_cells"] == ["1.7.8:firefox", "8.1:firefox"])
 
         # Canary: tabel bentuk (exit 2 menyebut key), non-default, config tanpa chromium
         def _canary_cfg(val, **extra):
@@ -1156,13 +1177,14 @@ def test_tier_cli():
             ok &= check(f"canary {val!r} -> default 9.1:chromium",
                         r.returncode == 0 and o["e2e_focus_cell"] == CANARY)
         r, o = _plan(m, reports, "--config", str(_canary_cfg("8.1:firefox")), "--per-version")
-        ok &= check("canary non-default 8.1:firefox: focus 8.1:firefox",
-                    o["e2e_step"] == "focus" and o["e2e_next_cells"] == ["8.1:firefox"])
+        ok &= check("canary non-default 8.1:firefox: cold-canary grup 8.1 [8.1 x2]",
+                    o["e2e_step"] == "cold-canary" and o["e2e_focus_cell"] == "8.1:firefox"
+                    and o["e2e_next_cells"] == ["8.1:chromium", "8.1:firefox"])
         nochrome = _cfg(root, browsers="firefox,webkit", name="nochrome.json")
         r, o = _plan(m, reports, "--config", str(nochrome))
         ok &= check("config tanpa chromium: canary default 9.1:firefox",
                     r.returncode == 0 and o["e2e_focus_cell"] == "9.1:firefox"
-                    and o["e2e_next_cells"] == ["9.1:firefox"])
+                    and o["e2e_next_cells"] == ["9.1:webkit"])
 
     # phase1_reuse & per_version[V].clean (file Lapis 1/2/5 per-versi)
     with tempfile.TemporaryDirectory() as td:

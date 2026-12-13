@@ -32,8 +32,8 @@ menolak (exit 2) bila `<psm_reports_dir>/psm-config.json` ada tapi `--config` ta
 | `plan` | plan cakupan-run berikutnya (menyematkan `--host <host>`) |
 | `host` | versi tuan rumah yang dipakai perintah di bawah |
 | `static` | Lapis 1 satu pass `--per-version` atas semua versi terkonfigurasi (file per-versi + kanonik); null = segar |
-| `host_layers` / `host_watch` | Lapis 2 dan 5 basi versi tuan rumah (satu perintah per lapis) + satu `ps-watch.py` untuk keduanya |
-| `other_layers` / `other_watch` | Lapis 2 dan 5 basi versi lain (satu perintah per lapis, `--versions` semua versi itu) + watch |
+| `host_layers` / `host_watch` | Lapis 2/5 basi versi tuan rumah — keduanya basi → satu run gabungan `--layer flashlight,scenario` (satu container per versi, tiap lapis tetap menulis file buktinya sendiri; log = log `flashlight`), satu saja basi → perintah lapis itu + satu `ps-watch.py` |
+| `other_layers` / `other_watch` | sama, atas versi lain (`--versions` semua versi itu) + watch |
 | `e2e` | `{cmd, watch}` langkah tier plan ini; null = tak ada run |
 | `spec_lint`, `lenses_merge`, `wrap_up`, `lens_files` | cek spec, gabung Lapis 3, wrap-up, path kembalian lensa |
 
@@ -81,7 +81,9 @@ Satu `miss` sesudah menyala → laporkan dan tawarkan mematikan kelas itu.
 
 ## Pantau run Docker
 
-Run Lapis 2/4/5 di latar (mis. Claude Code: Bash `run_in_background`), lalu — di giliran yang
+Log per run: Lapis 2/5 per versi (run gabungan `flashlight,scenario` menulis log `flashlight`); Lapis 4
+mode `isolated` per **sel** `<psm_reports_dir>/<module>-e2e-<versi>-<browser>.progress.log` (`watch`
+dari plan sudah menunjuknya). Run Lapis 2/4/5 di latar (mis. Claude Code: Bash `run_in_background`), lalu — di giliran yang
 sama — pantau dengan `watch` pasangannya dari `next_commands` lewat monitor latar (Claude Code:
 Monitor; tiap baris stdout = satu notifikasi; habis waktu → pasang lagi). `ps-watch.py` membaca
 log kemajuan `<psm_reports_dir>/<module>-<lapis>-<versi>.progress.log` dan mencetak hanya `START`
@@ -94,7 +96,7 @@ baris `JOB` stderr run). Jangan membaca ekor log berulang. Beri Budi satu baris 
 Fase tunggu tak pernah `SLOW` — lamanya = lamanya yang ditunggu: `wait-slots` (Lapis 4 menunggu
 slot sedaemon; `ALIVE`-nya menyebut isi cap), `keeper-wait`, `idle` (keeper warm, log sendiri
 `<psm_reports_dir>/<warm-id>.progress.log`, `ALIVE idle` = sisa TTL), `lock-wait:<engine>` dan
-`barrier-wait:<engine>` (browser paralel menunggu kunci BO / lockstep engine lain). `END … port-bentrok`
+`barrier-wait:<engine>` (hanya mode browser `shared`: menunggu kunci BO / lockstep engine lain). `END … port-bentrok`
 = tabrakan port host saat `bring-up`, diulang otomatis — bukan error.
 
 **`SLOW` atau `STALL` = diduga macet.** Laporkan ke Budi: job, versi, fase, durasi. Tawarkan:
@@ -127,15 +129,23 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
 - **Cakupan run** = versi × browser pilihan On Activation langkah 2 (headless: semua sel di
   `<cfg>`). Sel di luarnya tetap wajib dan tak terbukti.
 - **Tier milik plan** (`ps-plan-layers.py --help`): tier 0 = `focus` (sel fokus), `cold-version`
-  (versi sel fokus × semua browser), `cold-canary`; tier 1 = `gate` (sel yang belum terbukti);
+  (versi sel fokus × semua browser), `cold-canary` (**grup canary** = versi canary × semua browser terkonfigurasi yang belum berbukti
+  lulus, termasuk run canary pertama; satu container per sel, serentak, jadi waktunya = satu sel);
+  tier 1 = `gate` (sel versi LAIN yang belum terbukti — versi canary tak pernah di-boot lagi di
+  tier 1);
   tanpa tier = `done`, `blocked-not-gradeable`, `blocked-infra`; `blocked-by-scope` = sel langkah
   di luar cakupan run (`e2e_required_cells` menyebutnya). Canary = `psm_e2e_canary` (kosong =
-  versi target terbaru × chromium). `e2e_focus_cell` = sel gagal terbaru, atau canary;
+  versi target terbaru × chromium): versinya menetapkan grup canary dan versi tuan rumah,
+  browsernya sel fokus default. `e2e_focus_cell` = sel gagal terbaru, atau canary;
   `e2e_focus_recorded_failure` = sel itu punya kegagalan tercatat.
 - **Run E2E = persis plan**: `next_commands.e2e.cmd`, tak pernah sel/tier pilihan judgment.
   Dingin, kecuali langkah `focus` interaktif ber-`e2e_warm: true` (`--warm`, Container warm);
   skenario penuh kecuali `e2e_scenarios: failed-only` (`--scenarios-from-failed`, interaktif saja)
-  — keduanya sudah dirakit di perintah. Satu boot per versi. Jangan beri `--slots`/`--jobs`:
+  — keduanya sudah dirakit di perintah. **Mode browser** (`psm_e2e_browser_mode` di `<cfg>`):
+  `isolated` (default) = satu container per sel (versi, browser), sel serentak di bawah cap slot,
+  tiap sel berbiaya 1 slot, tanpa `snapshot-db`/`lock-wait`/`barrier-wait`/`rerun-seq` (toko tak
+  dibagi, jadi tak ada temuan `parallel_only`); `shared` (opt-in, untuk membandingkan) = mode lama:
+  satu container per versi, browser paralel di toko yang sama (cell-contract.md > Parallel browsers). Jangan beri `--slots`/`--jobs`:
   konkurensinya slot sedaemon `psm_e2e_slots` dari `<cfg>`, satu langit-langit bersama semua sesi
   (container Lapis 2/5 tak dihitung).
 - **V bersih** = `per_version[V].clean`, kecuali (state sesi-mu): (a) **tanpa Docker** — run
@@ -176,7 +186,7 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
   fail-fast (`fail-fast after <ver>:<browser>` / `input-error after <ver>`), bukan kegagalan, plan
   menurunkannya lagi; `no-slots` — cap slot penuh selama batas startup, diperbaiki dengan
   membebaskan slot atau menunggu (`docker count failed` → perbaiki Docker), **tak pernah** dengan
-  install; `parallel-unconfirmed`, `sequential-reset`, `crash` worker — reset/snapshot/health
+  install; `parallel-unconfirmed`, `sequential-reset`, `crash` worker (hanya mode `shared`) — reset/snapshot/health
   browser paralel atau sekuensial gagal (sub-fase di `errors` sel; temuan paralel di
   `parallel_only`), diperbaiki dengan run ulang sesudah memeriksa RAM/daemon, stderr anak, dan
   baris `END` `snapshot-db`/`reset-*`/`rerun-seq:<engine>` — run berikutnya versi itu otomatis
@@ -187,7 +197,7 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
   ber-`boot: cold` dan `scenario_set: full`, tinjau file di `screenshots` baris itu — satu-satunya
   baca histori yang sah (`screenshots`, `boot`, `scenario_set` baris terbaru). Sel `partial` tak
   pernah ditinjau; panggilan `--scenarios-from-failed` yang tercap `full` ditinjau. Run dir di
-  baris stderr `screenshots:`; mode paralel `<ver>/<engine>/` atau, sesudah pass konfirmasi,
+  baris stderr `screenshots:`; mode `isolated` `<ver>/<engine>-<skenario>-*.png`; mode `shared` `<ver>/<engine>/` atau, sesudah pass konfirmasi,
   `<ver>/<engine>-seq/`. Cacat yang kamu yakini memblok → **read-merge** (baca `findings` yang ada,
   tulis balik JSON utuh) ke `<psm_reports_dir>/<module>-visual-pending.json` (bentuk `findings`
   seperti file adversarial; tiap entri bertanda `session` `<t>` dan `source_fingerprint` baris
@@ -230,11 +240,11 @@ diperbaiki **per versi** (dari `per_version[V]`), tapi run versi-versi itu tumpa
 
 1. **Lapis 1** basi di versi mana pun → `next_commands.static` (sekali, semua versi).
 2. **Tuan rumah H belum bersih** → jalankan tiap perintah `next_commands.host_layers` di latar
-   **serentak** (Lapis 2 dan 5 H bersamaan) + `host_watch`; sesudah `ALL-DONE`, plan lagi. H tak
+   (Lapis 2+5 H basi bersama = satu run gabungan, satu container) + `host_watch`; sesudah `ALL-DONE`, plan lagi. H tak
    bersih → patch temuan pemblokir H (atau stop konvergensi), ulangi iterasi.
 3. **H bersih** → serentak, di latar: langkah E2E tier 0 (`next_commands.e2e`, bila ada; `focus`,
    `cold-version`, `cold-canary`) **dan** Lapis 2/5 basi versi lain (`next_commands.other_layers`,
-   satu perintah per lapis, semua versi lain sekaligus), masing-masing dengan watch-nya. Plan
+   semua versi lain sekaligus), masing-masing dengan watch-nya. Plan
    sesudah tiap run selesai:
    - sel fokus gagal (`e2e_focus_recorded_failure` true) → patch (atau stop konvergensi);
    - versi lain V tak bersih → patch temuan pemblokir V (atau stop konvergensi);

@@ -40,7 +40,10 @@ jadi `blocked-by-scope`. Kedua mode memancarkan `e2e_step`, `e2e_tier`, `e2e_foc
 `phase1_reuse`; mode `--per-version` juga `per_version[V].phase1_reuse`/`clean` (Lapis 1/2/5
 V dinilai lewat fungsi lapis ps-aggregate, dimuat malas). Orkestrator menjalankan PERSIS
 `e2e_cells_arg` dgn `--tier <e2e_tier>`, tak pernah memilih tier dgn judgment. Canary
-`psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2).
+`psm_e2e_canary` dinormalisasi `fl.normalize_canary` (salah bentuk = exit 2). Tier 0 menguji
+GRUP canary = semua browser terkonfigurasi versi canary (`cold-canary` = sel grup itu yang belum
+berbukti lulus, satu container per sel, serentak); `gate` (tier 1) baru turun bila seluruh grup
+canary berbukti lulus (atau not-gradeable) dan tak ada sel gagal, jadi tier 1 = versi lain saja.
 
 Orkestrator (additif, mode `--per-version`): `adversarial` = reuse Lapis 3 kanonik (+ cek
 `reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `spawn`; dan
@@ -1137,7 +1140,9 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
 
     Langkah, yang pertama cocok menang (cell-contract.md > Plan): 1 `done`, 2
     `blocked-not-gradeable`, 3 `blocked-infra`, 4 `gate`, 5 `cold-version`, 6 `cold-canary`,
-    7 `focus`. Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
+    7 `focus`. Grup canary = sel versi canary (semua browser): `gate` butuh seluruh grup lulus;
+    `cold-canary` men-drive sel grup yang belum lulus, juga pada run canary PERTAMA (canary
+    tanpa kegagalan tercatat). Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
     run: `e2e_next_cells` hanya sel di dalam scope_versions x scope_browsers; bila langkah
     ber-tier tersaring kosong -> `blocked-by-scope` (tier langkah yang diblok).
 
@@ -1163,6 +1168,11 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
         ok47[c] = passing[c] or not_gradeable[c]
         failing[c] = is_failing(recs)
     focus = _focus_cell(cells, hist, canary)
+    # Grup canary = SEMUA browser terkonfigurasi versi canary (tier 0 men-drive-nya serentak, satu
+    # container per sel); tier 1 = versi lain saja. `psm_e2e_canary` tetap memilih versi tuan
+    # rumah dan sel fokus default (browser-nya = pemutus seri).
+    cver = split_cell(canary)[0]
+    group = [c for c in cells if split_cell(c)[0] == cver]
 
     def newest_fresh_conclusive(c):
         return _newest(hist[c][0], lambda r: is_fresh(r, fingerprint, tags[c])
@@ -1186,16 +1196,19 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
                 infra[c] = cause
         if infra:
             step, causes, required = "blocked-infra", infra, list(infra)
-        elif ok47[canary] and not any(failing.values()):
+        elif all(ok47[c] for c in group) and not any(failing.values()):
             step, required = "gate", [c for c in cells if not ok47[c]]
         elif focus != canary and is_pass(newest_fresh_conclusive(focus)):
             fver = split_cell(focus)[0]
             step, required = "cold-version", [c for c in cells if split_cell(c)[0] == fver]
-        elif (not any(failing[c] for c in cells if c != canary) and not ok47[canary]
-              and (is_pass(newest_fresh_conclusive(canary))
+        elif (not any(failing[c] for c in cells if c != canary)
+              and not all(ok47[c] for c in group)
+              and (ok47[canary]
+                   or not has_recorded_failure(hist[canary][0])
+                   or is_pass(newest_fresh_conclusive(canary))
                    or (newest_fresh_conclusive(canary) is None
                        and is_pass(newest_cold_full(hist[canary][0]))))):
-            step, required = "cold-canary", [canary]
+            step, required = "cold-canary", [c for c in group if not ok47[c]]
         else:
             step, required = "focus", [focus]
 
@@ -1661,6 +1674,7 @@ def _parse_scope_versions(raw):
 LENSES = ("sec", "cart", "xver", "perf")
 MULTISTORE_VALUES = ("ya", "tidak", "none")
 DOCKER_RUN_LAYERS = ("flashlight", "scenario")
+COMBINED_RUN_LAYER = "flashlight,scenario"   # = ps-run-layer COMBINED_LAYER
 
 
 def lens_path(reports_dir, module_name, lens, layers_fp, session):
@@ -1769,7 +1783,8 @@ def build_next_commands(ctx, per_version, tier, adversarial):
     (flag eksplisit: tag_map, extra_tag_map, rules, extra_rules, browsers), requested,
     cfg_versions, host. Lapis 1 = satu pass `--per-version` atas SEMUA versi terkonfigurasi
     (per-versi + kanonik). Lapis 2/5 basi: perintah versi tuan rumah (`host_layers`) dan
-    perintah versi lain, satu per lapis (`other_layers`); masing-masing dengan `watch`.
+    perintah versi lain (`other_layers`): versi yang Lapis 2 DAN 5-nya basi dapat satu run gabungan
+    `flashlight,scenario` (satu container), sisanya satu perintah per lapis; masing-masing dengan `watch`.
     `e2e` = langkah tier plan ini (null bila `e2e_cells_arg` null); flag interaktif-saja
     (`--scenarios-from-failed`, `--warm`, `--screenshot-dir`) hilang dengan `--headless`.
     """
@@ -1796,16 +1811,22 @@ def build_next_commands(ctx, per_version, tier, adversarial):
                      if stale_static else None)
 
     def layer_cmds(versions):
+        # Versi yang Lapis 2 DAN 5-nya basi -> satu run gabungan `flashlight,scenario` (satu
+        # container per versi; log kemajuannya = log `flashlight`). Sisanya satu perintah per lapis.
+        both = [v for v in versions if all(x in per_version[v]["rerun"] for x in DOCKER_RUN_LAYERS)]
+        groups = [(COMBINED_RUN_LAYER, both)] + [
+            (layer, [v for v in versions if layer in per_version[v]["rerun"] and v not in both])
+            for layer in DOCKER_RUN_LAYERS]
         cmds, pairs = [], []
-        for layer in DOCKER_RUN_LAYERS:
-            vers = [v for v in versions if layer in per_version[v]["rerun"]]
+        for layer, vers in groups:
             if not vers:
                 continue
             cmds.append({"layer": layer, "versions": vers,
                          "cmd": _cmd("ps-run-layer.py", "--layer", layer, "--module", m,
                                      "--versions", ",".join(vers), "--reports-dir", r,
                                      "--per-version", *common, *(["--", *tags] if tags else []))})
-            pairs += [(layer, v) for v in vers]
+            log_layer = "flashlight" if layer == COMBINED_RUN_LAYER else layer
+            pairs += [(log_layer, v) for v in vers]
         return cmds, _watch_cmd(r, m, pairs)
 
     out["host_layers"], out["host_watch"] = layer_cmds([host] if host in per_version else [])

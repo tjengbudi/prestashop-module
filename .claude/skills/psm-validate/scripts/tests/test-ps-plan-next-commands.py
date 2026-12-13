@@ -123,6 +123,28 @@ def test_adversarial_field():
     return ok
 
 
+def test_next_commands_layer_grouping():
+    """Lapis 2+5 basi bersama -> gabungan; hanya satu basi -> perintah lapis itu saja."""
+    ctx = {"module_path": "/m", "reports_dir": "/r", "session": S, "config": None,
+           "release": False, "headless": True, "multistore": None, "explicit": {},
+           "requested": ["1.7.8", "8.1", "9.1"], "cfg_versions": ["1.7.8", "8.1", "9.1"],
+           "host": "9.1"}
+    pv = {"9.1": {"rerun": ["flashlight", "scenario"]}, "8.1": {"rerun": ["scenario"]},
+          "1.7.8": {"rerun": ["flashlight"]}}
+    nc = pl.build_next_commands(ctx, pv, {}, {"lens_files": {}})
+    host = [(e["layer"], e["versions"]) for e in nc["host_layers"]]
+    other = sorted((e["layer"], e["versions"]) for e in nc["other_layers"])
+    ok = check("versi dgn Lapis 2+5 basi -> satu run flashlight,scenario",
+               host == [("flashlight,scenario", ["9.1"])])
+    ok &= check("versi dgn satu lapis basi -> perintah lapis itu saja",
+                other == [("flashlight", ["1.7.8"]), ("scenario", ["8.1"])])
+    ow = argv_of(nc["other_watch"])
+    ok &= check("other_watch: log flashlight 1.7.8 + scenario 8.1",
+                sorted(Path(x).name for x in ow[1:]) == [
+                    "m-flashlight-1.7.8.progress.log", "m-scenario-8.1.progress.log"])
+    return ok
+
+
 def test_next_commands():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -137,19 +159,19 @@ def test_next_commands():
                     and "--per-version" in st and flag(st, "--session") == S
                     and flag(st, "--config") == str(cfg))
         host = {e["layer"]: argv_of(e["cmd"]) for e in nc["host_layers"]}
-        ok &= check("host_layers: Lapis 2 & 5 versi tuan rumah, perintah terpisah (serentak)",
-                    set(host) == {"flashlight", "scenario"}
+        ok &= check("host_layers: Lapis 2 & 5 basi versi tuan rumah -> SATU run gabungan",
+                    set(host) == {"flashlight,scenario"}
                     and all(flag(a, "--versions") == "9.1" and "--per-version" in a
                             and flag(a, "--layer") == layer for layer, a in host.items()))
         other = {e["layer"]: e for e in nc["other_layers"]}
-        ok &= check("other_layers: satu perintah per lapis atas versi lain",
+        ok &= check("other_layers: run gabungan atas versi lain",
                     all(e["versions"] == ["1.7.8", "8.1"] for e in other.values())
-                    and set(other) == {"flashlight", "scenario"})
+                    and set(other) == {"flashlight,scenario"})
         hw = argv_of(nc["host_watch"])
-        ok &= check("host_watch: ps-watch atas log persis run tuan rumah",
+        ok &= check("host_watch: ps-watch atas log run gabungan (= log flashlight)",
                     hw[0].endswith("ps-watch.py")
                     and sorted(Path(x).name for x in hw[1:]) == [
-                        "mymod-flashlight-9.1.progress.log", "mymod-scenario-9.1.progress.log"])
+                        "mymod-flashlight-9.1.progress.log"])
         e2e = argv_of(nc["e2e"]["cmd"])
         ok &= check("e2e: --cells/--tier persis plan + --session/--config + screenshot interaktif",
                     flag(e2e, "--cells") == d["e2e_cells_arg"]
@@ -228,7 +250,8 @@ def test_e2e_flags_pure():
 
 
 def main():
-    results = [f() for f in (test_adversarial_field, test_next_commands, test_e2e_flags_pure)]
+    results = [f() for f in (test_adversarial_field, test_next_commands_layer_grouping, test_next_commands,
+                                 test_e2e_flags_pure)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

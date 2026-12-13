@@ -36,6 +36,15 @@ Bila tidak, skrip meng-auto-generate neon yang menyertakan extension resmi Prest
 scanDirectories bila absen). Hasil auto-neon bersifat ADVISORY (errors=0, tak memblok)
 — kita tak menjatuhkan rilis atas config buatan sendiri, hanya surface sebagai warning.
 
+GABUNGAN LAPIS 2 + 5 (`--with-scenarios <path>`, diset `ps-run-layer.py --layer
+flashlight,scenario`): keduanya boot & install module yang sama, jadi satu container per versi
+cukup — boot, `install`, lalu `snapshot-db` Lapis 5 (keadaan pasca-install, SEBELUM phpstan),
+`phpstan`, `phpstan-residue` (file module yang disentuh phpstan — baseline salinan & canary —
+dipulihkan ke keadaan source), lalu tiap skenario `tests/scenarios/*.json` (restore snapshot +
+kuras var/cache per skenario, persis run Lapis 5 mandiri). Output Lapis 2 ke `-o` dan Lapis 5 ke
+`<path>`, masing-masing berbentuk run mandiri. Penjaga residu gagal / phpstan timeout = Lapis 5
+tak konklusif (galat), bukan skenario yang dinilai di atas keadaan lain.
+
 Bila Docker/compose tak tersedia, keluar dengan status terstruktur (`skipped` /
 `skipped_image`) — bukan crash — supaya pemanggil bisa degrade ke ps-static-scan.
 Pemetaan tag default mengikuti tag resmi Docker Hub prestashop/prestashop-flashlight.
@@ -122,7 +131,10 @@ php -r 'require "config/config.inc.php"; $n = getenv("MOD_NAME"); $c = (int) Db:
 
 # Skrip yang dijalankan DI DALAM container flashlight setelah healthy: salin module,
 # install via PS console, lalu phpstan (neon module bila ada, else auto-generate).
-INNER_SH = INSTALL_BLOCK_SH + r'''
+# Bagian phpstan berdiri sendiri (_PHPSTAN_BODY) supaya run gabungan Lapis 2+5
+# (`--with-scenarios`) bisa menyisipkan snapshot Lapis 5 DI ANTARA install dan phpstan;
+# INNER_SH = konkatenasi yang sama persis dgn sebelum pemisahan.
+_PHPSTAN_BODY = r'''
 NEON=""
 for c in "modules/$MOD_NAME/phpstan.neon" "modules/$MOD_NAME/phpstan.neon.dist"; do
   if [ -f "$c" ]; then NEON="$c"; break; fi
@@ -196,6 +208,30 @@ else
   echo PSM_PHPSTAN_ABSENT
 fi
 '''.replace(_CANARY_TOKEN, CANARY_BASENAME).replace(_PS9_SHIM_TOKEN, PS9_SHIM_SRC)
+INNER_SH = INSTALL_BLOCK_SH + _PHPSTAN_BODY
+# Bagian phpstan sebagai exec TERPISAH (run gabungan): cwd docroot dipasang sendiri, karena
+# INSTALL_BLOCK_SH yang biasanya meng-`cd` sudah jalan di exec sebelumnya.
+PHPSTAN_SH = "cd /var/www/html || exit 0\n" + _PHPSTAN_BODY
+
+# Penjaga run gabungan Lapis 2+5: phpstan menyalin `phpstan-baseline-<v>.neon` ke
+# `modules/<mod>/phpstan-baseline.neon` (bila module ber-neon sendiri & punya baseline versi
+# itu) dan menulis/menghapus file canary di salinan module dalam container. Run Lapis 5
+# mandiri tak pernah melihat sisa itu, jadi sebelum skenario folder module dipulihkan ke
+# keadaan pasca-install untuk file-file milik phpstan saja: baseline kembali ke isi source
+# (atau dihapus bila source tak punya), canary dihapus. Sisa lain phpstan (neon/shim/cache
+# phpstan) ada di /tmp, di luar docroot; DB & var/cache dipulihkan tiap skenario dari snapshot
+# yang diambil SEBELUM phpstan (ps-scenario-run.prepare_version + restore_db).
+PHPSTAN_RESIDUE_SH = r'''
+cd "/var/www/html/modules/$MOD_NAME" || { echo PSM_RESIDUE_NO_MODULE; exit 0; }
+rm -f "__PSM_CANARY_BASENAME__"
+SRCD="${SRC:-/ps-module-src}"
+if [ -f "$SRCD/phpstan-baseline.neon" ]; then
+  cp "$SRCD/phpstan-baseline.neon" phpstan-baseline.neon || { echo PSM_RESIDUE_FAIL; exit 0; }
+else
+  rm -f phpstan-baseline.neon || { echo PSM_RESIDUE_FAIL; exit 0; }
+fi
+echo PSM_RESIDUE_OK
+'''.replace(_CANARY_TOKEN, CANARY_BASENAME)
 
 
 def docker_available():
@@ -1976,26 +2012,23 @@ def daemon_slot_usage():
     return sum(c["cost"] or 1 for c in counted), counted, None
 
 
-def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_image,
-                    ps_domain, startup_timeout, op_timeout, allow_pull):
-    """Bangun DB+flashlight untuk satu versi, install module, jalankan phpstan.
+def _new_version_res(full_ver, tag, db_image):
+    return {"version": full_ver, "tag": tag, "image": f"{IMAGE}:{tag}", "orchestrator": None,
+            "db_image": db_image, "install": None, "coding_standard": None,
+            "errors": [], "pass": False}
 
-    Kegagalan infrastruktur (image absen tanpa izin pull, compose/DB/boot gagal,
-    timeout) → degrade jujur lewat `errors`/`skipped_image` (tak konklusif, tak
-    memblok). Install ditolak / phpstan-error (neon module) → sinyal konklusif.
-    """
-    image_ref = f"{IMAGE}:{tag}"
-    progress_version(full_ver)
-    res = {"version": full_ver, "tag": tag, "image": image_ref, "orchestrator": None,
-           "db_image": db_image, "install": None, "coding_standard": None,
-           "errors": [], "pass": False}
 
+def _boot_version(res, module_dir, full_ver, *, orchestrator, db_image, ps_domain,
+                  startup_timeout, op_timeout, allow_pull):
+    """Orchestrator, gerbang image, bring-up. Return session, atau None (galat di `res`;
+    sisa bring-up yang gagal sudah dibongkar)."""
+    image_ref = res["image"]
     mode = orchestrator
     if mode == "auto":
         mode = "compose" if compose_available() else "manual"
     elif mode == "compose" and not compose_available():
         res["errors"].append("orchestrator=compose diminta tapi 'docker compose' tak tersedia")
-        return res
+        return None
     res["orchestrator"] = mode
 
     # Gerbang unduh image (flashlight multi-GB + DB) — degrade jujur bila tak diizinkan.
@@ -2005,12 +2038,12 @@ def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_ima
             res["skipped_image"] = True
             res["errors"].append(
                 f"image belum ada lokal & pull tak diizinkan: {', '.join(missing)} — lewati versi ini")
-            return res
+            return None
         for i in missing:
             perr = pull_image(i, op_timeout)
             if perr:
                 res["errors"].append(perr)
-                return res
+                return None
 
     if mode == "compose":
         session, err = _bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout)
@@ -2019,6 +2052,43 @@ def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_ima
     if err:
         res["errors"].append(err)
         _teardown(session)
+        return None
+    return session
+
+
+def _fill_flashlight(res, out):
+    """Isi `install`/`coding_standard`/`pass` dari output gabungan install+phpstan. Return
+    False bila salin module gagal (galat di `res`)."""
+    inst = parse_install(out)
+    if inst.get("copy_fail"):
+        res["errors"].append("gagal menyalin module ke dalam container")
+        return False
+    res["install"] = {"ok": inst["ok"], "no_console": inst.get("no_console", False),
+                      "no_psroot": inst.get("no_psroot", False),
+                      "no_verdict": inst.get("no_verdict", False),
+                      "log": out.split(PHPSTAN_SENTINEL_PREFIX, 1)[0][-2000:]}
+    res["coding_standard"] = parse_phpstan(out)
+    cs = res["coding_standard"]
+    res["pass"] = bool(res["install"]["ok"]) and \
+        (not cs.get("available") or cs.get("parse_ok") is False or cs.get("errors", 0) == 0)
+    return True
+
+
+def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_image,
+                    ps_domain, startup_timeout, op_timeout, allow_pull):
+    """Bangun DB+flashlight untuk satu versi, install module, jalankan phpstan.
+
+    Kegagalan infrastruktur (image absen tanpa izin pull, compose/DB/boot gagal,
+    timeout) → degrade jujur lewat `errors`/`skipped_image` (tak konklusif, tak
+    memblok). Install ditolak / phpstan-error (neon module) → sinyal konklusif.
+    """
+    progress_version(full_ver)
+    res = _new_version_res(full_ver, tag, db_image)
+    session = _boot_version(res, module_dir, full_ver, orchestrator=orchestrator,
+                            db_image=db_image, ps_domain=ps_domain,
+                            startup_timeout=startup_timeout, op_timeout=op_timeout,
+                            allow_pull=allow_pull)
+    if session is None:
         return res
 
     try:
@@ -2037,25 +2107,138 @@ def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_ima
                                          baseline_candidates(full_ver))},
                            INNER_SH, op_timeout)
         except subprocess.TimeoutExpired:
-            res["errors"].append(f"timeout menjalankan uji di container ({image_ref})")
+            res["errors"].append(f"timeout menjalankan uji di container ({res['image']})")
             return res
-        out = (cp.stdout or "") + (cp.stderr or "")
-        inst = parse_install(out)
-        if inst.get("copy_fail"):
-            res["errors"].append("gagal menyalin module ke dalam container")
-            return res
-        res["install"] = {"ok": inst["ok"], "no_console": inst.get("no_console", False),
-                          "no_psroot": inst.get("no_psroot", False),
-                          "no_verdict": inst.get("no_verdict", False),
-                          "log": out.split(PHPSTAN_SENTINEL_PREFIX, 1)[0][-2000:]}
-        res["coding_standard"] = parse_phpstan(out)
-        cs = res["coding_standard"]
-        res["pass"] = bool(res["install"]["ok"]) and \
-            (not cs.get("available") or cs.get("parse_ok") is False or cs.get("errors", 0) == 0)
+        _fill_flashlight(res, (cp.stdout or "") + (cp.stderr or ""))
         return res
     finally:
         _teardown(session)
 
+
+def run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen, scenarios, *,
+                                   orchestrator, db_image, ps_domain, startup_timeout,
+                                   op_timeout, allow_pull):
+    """Lapis 2 + Lapis 5 dalam SATU container per versi (`--with-scenarios`). Return (res, sres):
+    hasil versi Lapis 2 dan Lapis 5 dgn bentuk PERSIS run mandiri masing-masing.
+
+    Urutan: boot -> `install` (INSTALL_BLOCK_SH, sama dgn kedua lapis mandiri) -> Lapis 5
+    `snapshot-db` (prepare_version, hanya bila install sukses & ada skenario) -> `phpstan`
+    (PHPSTAN_SH) -> `phpstan-residue` (PHPSTAN_RESIDUE_SH) -> skenario (tiap skenario restore
+    snapshot + kuras var/cache, seperti mandiri). Snapshot diambil SEBELUM phpstan, jadi DB &
+    cache yang dilihat skenario = keadaan pasca-install run Lapis 5 mandiri; file module yang
+    disentuh phpstan dipulihkan penjaga residu. Penjaga gagal = Lapis 5 tak konklusif (galat),
+    bukan skenario yang dinilai di atas pohon yang berbeda. Galat boot/health/install = galat
+    kedua lapis. `scen` = modul ps-scenario-run (fl-nya diarahkan ke modul ini)."""
+    sres = scen.new_version_res(full_ver, tag)
+    if not scenarios:
+        # Sama dgn Lapis 5 mandiri: tanpa skenario tak ada yang di-boot untuknya.
+        scen.no_scenarios(sres)
+        return run_one_version(module_dir, mod_name, full_ver, tag, orchestrator=orchestrator,
+                               db_image=db_image, ps_domain=ps_domain,
+                               startup_timeout=startup_timeout, op_timeout=op_timeout,
+                               allow_pull=allow_pull), sres
+    progress_version(full_ver)
+    res = _new_version_res(full_ver, tag, db_image)
+    session = _boot_version(res, module_dir, full_ver, orchestrator=orchestrator,
+                            db_image=db_image, ps_domain=ps_domain,
+                            startup_timeout=startup_timeout, op_timeout=op_timeout,
+                            allow_pull=allow_pull)
+    sres["orchestrator"] = res["orchestrator"]
+    if session is None:
+        sres["errors"].extend(res["errors"])
+        if res.get("skipped_image"):
+            sres["skipped_image"] = True
+        if sres["orchestrator"] is None:
+            sres.pop("orchestrator")
+        return res, sres
+
+    env = {"MOD_NAME": mod_name,
+           "PSM_BASELINE_CANDIDATES": " ".join(baseline_candidates(full_ver))}
+    try:
+        ok, status = wait_healthy(session["ps_container"], startup_timeout)
+        if not ok:
+            res["errors"].append(
+                f"flashlight tak jadi 'healthy' ({status}) — DB/boot gagal, degrade jujur")
+            res["boot_log"] = _logs(session["ps_container"])[-2000:]
+            sres["errors"].append(f"flashlight tak jadi 'healthy' ({status}) — degrade jujur")
+            return res, sres
+        try:
+            with phase("install", op_timeout):
+                cpi = _exec(session, env, INSTALL_BLOCK_SH, op_timeout)
+        except subprocess.TimeoutExpired:
+            res["errors"].append(f"timeout menjalankan uji di container ({res['image']})")
+            sres["install"] = {"ok": False}
+            sres["errors"].append("timeout menjalankan install di container")
+            return res, sres
+        inst = parse_install((cpi.stdout or "") + (cpi.stderr or ""))
+        if inst.get("copy_fail"):
+            res["errors"].append("gagal menyalin module ke dalam container")
+            sres["install"] = {"ok": False}
+            sres["errors"].append("gagal menyalin module ke dalam container")
+            return res, sres
+        sres["install"] = {"ok": inst["ok"], "no_console": inst.get("no_console", False)}
+        ctx = None
+        if inst["ok"]:
+            ctx = scen.prepare_version(sres, session, module_dir, op_timeout)
+        else:
+            sres["errors"].append("install module gagal — skenario tak bisa dinilai")
+        try:
+            with phase("phpstan", op_timeout):
+                cpp = _exec(session, env, PHPSTAN_SH, op_timeout)
+        except subprocess.TimeoutExpired:
+            res["errors"].append(f"timeout menjalankan uji di container ({res['image']})")
+            if ctx is not None:
+                # phpstan bisa masih jalan di container (hanya klien exec yang diputus) dan
+                # menulis ke folder module selagi skenario jalan: container tak dipakai.
+                sres["errors"].append("phpstan melewati batas waktu di container gabungan — "
+                                      "skenario tak dijalankan di atasnya")
+            return res, sres
+        # Urutan sama dgn satu exec INNER_SH: semua stdout, lalu semua stderr.
+        _fill_flashlight(res, (cpi.stdout or "") + (cpp.stdout or "")
+                         + (cpi.stderr or "") + (cpp.stderr or ""))
+        if ctx is None:
+            return res, sres
+        try:
+            with phase("phpstan-residue", op_timeout):
+                cpr = _exec(session, env, PHPSTAN_RESIDUE_SH, op_timeout)
+            residue_ok = "PSM_RESIDUE_OK" in (cpr.stdout or "")
+        except subprocess.TimeoutExpired:
+            residue_ok = False
+        if not residue_ok:
+            sres["errors"].append("sisa phpstan di modules/<mod> (baseline/canary) tak bisa "
+                                  "dipulihkan — skenario tak terisolasi dari Lapis 2")
+            return res, sres
+        scen.drive_scenarios(sres, session, scenarios, mod_name, ctx, op_timeout)
+        return res, sres
+    finally:
+        _teardown(session)
+
+
+class _SelfModule:
+    """Akses-atribut ke modul INI (globals hidup), untuk diumpankan ke ps-scenario-run sebagai
+    `fl`-nya: fase & exec skenario lalu menulis ke log kemajuan, registry job, dan RUN_ID proses
+    ini — bukan salinan ps-flashlight-run kedua yang dimuat sibling dan tak pernah diinisialisasi."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def scenario_module():
+    """Muat ps-scenario-run (lazy: ia sendiri memuat skrip ini sebagai sibling) dan arahkan
+    `fl`-nya ke modul ini."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / "ps-scenario-run.py"
+    spec = importlib.util.spec_from_file_location("ps_scenario_run_for_flashlight", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.fl = _SelfModule()
+    return mod
+
+
+WITH_SCENARIOS_FLAG = "--with-scenarios"
 
 # Peta key config resolved -> dest argparse. Satu definisi, dipakai ketiga skrip yang
 # menerima setelan keluarga (flashlight, e2e, plan).
@@ -2362,6 +2545,12 @@ def main():
                          f"SIGKILL bila lewat {JOB_STOP_GRACE} dtk, lalu hapus container/network "
                          "berlabel psm.job=<JOB_ID>. Job lain tak tersentuh. Eksklusif.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
+    ap.add_argument(WITH_SCENARIOS_FLAG, metavar="PATH",
+                    help="Lapis 2 + Lapis 5 dalam SATU container per versi: sesudah install, "
+                         "snapshot DB Lapis 5 diambil, lalu phpstan, lalu tiap skenario "
+                         "tests/scenarios/*.json (restore snapshot per skenario). Output Lapis 5 "
+                         "(bentuk ps-scenario-run.py -o, tak berubah) ditulis ke PATH; output "
+                         "Lapis 2 tetap ke -o. Diset ps-run-layer.py --layer flashlight,scenario.")
     add_progress_args(ap)
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
@@ -2404,9 +2593,18 @@ def main():
         print(f"error: bukan folder: {module_dir}", file=sys.stderr)
         return 2
     mod_name = module_dir.name
-    progress_init(args.progress_file, args.slow_after)
-    if not job_start(args, mod_name, "flashlight"):
+    with_scen = getattr(args, "with_scenarios", None)
+    if with_scen is not None and not args.output:
+        print(f"error: {WITH_SCENARIOS_FLAG} butuh -o (output Lapis 2 dan Lapis 5 terpisah)",
+              file=sys.stderr)
         return 2
+    progress_init(args.progress_file, args.slow_after)
+    if not job_start(args, mod_name, "fl-scenario" if with_scen else "flashlight"):
+        return 2
+    scen = scenarios = sresult = None
+    if with_scen is not None:
+        scen = scenario_module()
+        scenarios, notes = scen.discover_scenarios(module_dir)
 
     if not docker_available():
         result = {"module": mod_name, "docker_available": False, "status": "skipped",
@@ -2414,20 +2612,31 @@ def main():
                   "versions": {}}
         out = json.dumps(result, indent=2, ensure_ascii=False)
         (Path(args.output).write_text(out, encoding="utf-8") if args.output else print(out))
+        if scen is not None:
+            _write_json(with_scen, scen.result_shell(module_dir, scenarios, notes, False))
         return 0  # bukan error: degrade terkontrol
 
     tag_map = parse_tag_map(args.tag_map, args.extra_tag_map)
     result = {"module": mod_name, "docker_available": True, "status": "ran",
               "orchestrator": args.orchestrator, "versions": {}}
+    if scen is not None:
+        sresult = scen.result_shell(module_dir, scenarios, notes, True)
     overall_pass = True
     for full_ver in [v.strip() for v in args.versions.split(",")]:
         tag = resolve_tag(tag_map, full_ver)
         if args.verbose:
             print(f"versi {full_ver} -> {IMAGE}:{tag}", file=sys.stderr)
-        r = run_one_version(module_dir, mod_name, full_ver, tag,
-                            orchestrator=args.orchestrator, db_image=args.db_image,
-                            ps_domain=args.ps_domain, startup_timeout=args.startup_timeout,
-                            op_timeout=args.timeout, allow_pull=args.allow_image_pull)
+        kw = {"orchestrator": args.orchestrator, "db_image": args.db_image,
+              "ps_domain": args.ps_domain, "startup_timeout": args.startup_timeout,
+              "op_timeout": args.timeout, "allow_pull": args.allow_image_pull}
+        if scen is not None:
+            r, sr = run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen,
+                                                   scenarios, **kw)
+            sresult["versions"][full_ver] = sr
+            if not sr["pass"]:
+                sresult["pass"] = False
+        else:
+            r = run_one_version(module_dir, mod_name, full_ver, tag, **kw)
         result["versions"][full_ver] = r
         overall_pass = overall_pass and r["pass"]
     result["pass"] = overall_pass
@@ -2438,7 +2647,15 @@ def main():
         print(f"ditulis: {args.output}", file=sys.stderr)
     else:
         print(out)
+    if sresult is not None:
+        _write_json(with_scen, sresult)
+        overall_pass = overall_pass and sresult["pass"]
     return 0 if overall_pass else 1
+
+
+def _write_json(path, payload):
+    Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"ditulis: {path}", file=sys.stderr)
 
 
 if __name__ == "__main__":
