@@ -169,6 +169,25 @@ def main():
                     r.returncode == 1
                     and any(d["kind"] == "claim_malformed" for d in json.loads(r.stdout)["drift"]))
 
+        # 16b — bukti class/table melebar: controller + class utama module, tabel CREATE TABLE
+        # mentah (bankwire 2026-12-12: klaim sah atasnya dulu jadi drift palsu)
+        memw = root / "memw"
+        addrw = ("--memory-dir", str(memw), "--module", "ctxmod", "--lang", "Indonesia")
+        for kind, key in (("class", "Ctxmod"), ("class", "Ctxmod::install"),
+                          ("class", "CtxmodFrontController"), ("table", "ctxmod_map")):
+            run("claim", *addrw, "--kind", kind, "--key", key, "--status", "live", "--by", "t")
+        inv_w = root / "inv-wide.json"
+        inv_w.write_text(json.dumps({**INV, "module_class": "Ctxmod", "tables": ["ctxmod_map"],
+                                     "controllers": [{"type": "front",
+                                                      "class": "CtxmodFrontController"}]}),
+                         encoding="utf-8")
+        r = run("reconcile", *addrw, "--inventory", str(inv_w))
+        ok &= check("reconcile: class utama, Class::member, controller, tabel mentah -> tak drift",
+                    r.returncode == 0 and json.loads(r.stdout)["ok"])
+        r = run("reconcile", *addrw, "--inventory", str(inv_file))
+        ok &= check("reconcile: inventaris tanpa bukti itu -> drift (bukti tetap diperiksa)",
+                    r.returncode == 1)
+
         # 17 — toleransi marker: bullet + bold (cermin parse_md_statuses)
         mem5 = root / "mem5"
         addr5 = ("--memory-dir", str(mem5), "--module", "ctxmod", "--lang", "Indonesia")

@@ -148,6 +148,27 @@ def main():
         roj = json.loads(ro.stdout)
         ok &= check("reconcile cocok rc=0", ro.returncode == 0 and roj["ok"] is True)
 
+        # --- tabel CREATE TABLE mentah + class utama module (bankwire 2026-12-12: drift palsu) ---
+        (mod / "sql").mkdir(exist_ok=True)
+        (mod / "sql" / "install.php").write_text(
+            "<?php $sql[] = 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'invmod_map` (id INT)';\n"
+            "$sql[] = \"CREATE TABLE `\" . $p . \"invmod_log` (id INT)\";\n")
+        d2 = json.loads(subprocess.run(["uv", "run", str(INV), str(mod)],
+                                       capture_output=True, text=True).stdout)
+        ok &= check("CREATE TABLE mentah (prefix disambung) masuk `tables`",
+                    {"invmod_map", "invmod_log"} <= set(d2["tables"]))
+        ok &= check("class utama module = class di <module>.php turunan Module",
+                    d2["module_class"] == "Invmod")
+        rraw = mod / "plan-rec-raw.json"
+        rraw.write_text(json.dumps({"items": [{
+            "function": "map", "status": "diterapkan", "add_tables": ["invmod_map"],
+            "add_classes": ["Invmod", "Invmod::install", "InvmodDisplayModuleFrontController"]}]}))
+        rr = subprocess.run(["uv", "run", str(INV), str(mod), "--reconcile", str(rraw)],
+                            capture_output=True, text=True)
+        ok &= check("reconcile: tabel mentah, class utama, Class::member, controller -> tak drift",
+                    rr.returncode == 0 and json.loads(rr.stdout)["ok"] is True)
+        (mod / "sql" / "install.php").unlink()
+
         # --- reconcile: hook yang cuma diimplementasi-sebagai-method (bare vs prefix) tak salah-drift ---
         # actionValidateOrder ada sbg method hookActionValidateOrder -> present via implemented_hooks
         rec_impl_plan = {"items": [{"function": "loyalty", "status": "diterapkan",
