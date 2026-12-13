@@ -230,6 +230,10 @@ def test_full_wrap_up():
         ok &= check("wrap-up: baris terakhir stdout menunjuk JSON vonis agregat; exit ikut agregat",
                     isinstance(verdict, dict) and last.get("aggregate_exit") == r.returncode
                     and r.returncode in (0, 1) and verdict.get("ready") is False)
+        ok &= check("vonis agregat bercap source_fingerprint & layers_fingerprint isi sekarang",
+                    (verdict or {}).get("source_fingerprint") == sfp
+                    and (verdict or {}).get("layers_fingerprint")
+                    == pl.source_fingerprint(mod.resolve(), str(rep), scope="layers"))
         ok &= check("wrap-up: vonis 9.1 memuat temuan visual pemblokir",
                     "vis-1" in json.dumps((verdict or {}).get("versions", {}).get("9.1", {})))
         # Kedua kalinya: Lapis 3 segar (reuse) -> tanpa lensa pun lolos gerbang
