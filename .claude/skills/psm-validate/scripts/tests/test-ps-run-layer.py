@@ -952,6 +952,178 @@ def test_combined_flashlight_scenario():
                     rc == 2 and fake.cmds == [])
     return ok
 
+class ShardChild:
+    """Anak palsu untuk Lapis 5 yang dibagi: ps-flashlight-run (`--with-scenarios`, shard 0 lewat
+    `--scenario-shard`) dan ps-scenario-run (`--shard k/n`) — tiap anak menulis payload Lapis 5
+    berisi HANYA skenario shard-nya (round-robin seperti select_shard)."""
+
+    def __init__(self, names, fail=(), lost=(), reject=()):
+        self.cmds, self.names = [], list(names)
+        self.fail, self.lost, self.reject = set(fail), set(lost), set(reject)
+
+    def _shard(self, cmd, flag):
+        if flag in cmd:
+            k, n = cmd[cmd.index(flag) + 1].split("/")
+            return int(k), int(n)
+        return 0, 1
+
+    def __call__(self, cmd):
+        self.cmds.append(list(cmd))
+        ver = _ver_of(cmd)
+        flm = mod.flashlight()
+        tag = flm.resolve_tag(flm.parse_tag_map("", ""), ver)
+        if "ps-flashlight-run.py" in cmd[2]:
+            k, n = self._shard(cmd, "--scenario-shard")
+            Path(_out_of(cmd)).write_text(json.dumps({
+                "module": "mymod", "docker_available": True, "status": "ran", "pass": True,
+                "versions": {ver: {"pass": True, "tag": tag, "install": {"ok": True},
+                                   "coding_standard": {"available": True, "errors": 0}}}}),
+                encoding="utf-8")
+            spath = cmd[cmd.index("--with-scenarios") + 1]
+        else:
+            k, n = self._shard(cmd, "--shard")
+            spath = _out_of(cmd)
+        if (ver, k) in self.reject:
+            return 2
+        if (ver, k) in self.lost:
+            return 1
+        mine = self.names[k::n]
+        bad = any(x in self.fail for x in mine)
+        Path(spath).write_text(json.dumps({
+            "module": "mymod", "layer": "scenario", "docker_available": True, "status": "ran",
+            "scenario_sources": [f"{x}.json" for x in self.names], "scenario_notes": [],
+            "pass": not bad,
+            "versions": {ver: {"pass": not bad, "conclusive": True, "tag": tag,
+                               "install": {"ok": True, "no_console": False},
+                               "scenarios": [{"name": x, "source": f"{x}.json",
+                                              "ok": x not in self.fail, "conclusive": True,
+                                              "steps": []} for x in mine],
+                               "errors": [], "inconclusive": []}}}), encoding="utf-8")
+        return 1 if bad else 0
+
+
+def _scen_mod_n(tmp, n):
+    m = _mod_dir(tmp)
+    d = Path(m) / "tests" / "scenarios"
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(n):
+        (d / f"s{i:02d}.json").write_text(
+            json.dumps({"name": f"s{i:02d}", "then": [{"query": "SELECT 1", "expect": "1"}]}),
+            encoding="utf-8")
+    return m
+
+
+def test_scenario_shards():
+    """Lapis 5 dibagi ke beberapa container per versi: shard 0 = anak utama (flashlight
+    gabungan `--scenario-shard 0/n` atau ps-scenario-run `--shard 0/n`), shard 1..n-1 = anak
+    ps-scenario-run `--shard k/n` dgn log sendiri; buktinya digabung jadi SATU file per versi
+    berbentuk run tanpa shard. Shard tanpa bukti = versi itu tak berbukti Lapis 5."""
+    ok = True
+    ok &= check("scenario_shards auto: 185 skenario, 1 versi, slot 6 -> 5 (>=40 per shard)",
+                mod.scenario_shards(185, 1, 6) == 5)
+    ok &= check("scenario_shards auto: 185 skenario, 3 versi, slot 6 -> 2 per versi",
+                mod.scenario_shards(185, 3, 6) == 2)
+    ok &= check("scenario_shards auto: 30 skenario -> 1 (shard tambahan tak sepadan)",
+                mod.scenario_shards(30, 1, 6) == 1)
+    ok &= check("scenario_shards eksplisit dipangkas ke jumlah skenario; 1 skenario -> 1",
+                mod.scenario_shards(3, 1, 6, 8) == 3 and mod.scenario_shards(1, 1, 6, 4) == 1)
+    ok &= check("scenario_passthrough: hanya flag ps-scenario-run (+nilai) yang lolos",
+                mod.scenario_passthrough(["--tag-map", "9.1=x", "--phpstan-level", "5",
+                                          "--allow-image-pull", "--timeout=30", "--verbose",
+                                          "--config", "c.json"])
+                == ["--tag-map", "9.1=x", "--allow-image-pull", "--timeout=30",
+                    "--config", "c.json"])
+    names = [f"s{i:02d}" for i in range(7)]
+    # Gabungan, 2 versi, 3 shard eksplisit
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 7)
+        fake = ShardChild(names)
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                             "9.1,8.1", "--reports-dir", rep, "--per-version",
+                             "--scenario-shards", "3", "--session", SESSION, "--",
+                             "--tag-map", "9.1=9.1.4-nginx,8.1=8.1.6-nginx",
+                             "--phpstan-level", "5"], fake)
+        fls = [c for c in fake.cmds if "ps-flashlight-run.py" in c[2]]
+        scs = [c for c in fake.cmds if "ps-scenario-run.py" in c[2]]
+        ok &= check("gabungan+shard: exit 0, 1 anak flashlight + 2 anak scenario per versi",
+                    rc == 0 and len(fls) == 2 and len(scs) == 4)
+        ok &= check("gabungan+shard: flashlight = shard 0/3 dgn --progress-append",
+                    all(c[c.index("--scenario-shard") + 1] == "0/3" and "--progress-append" in c
+                        for c in fls))
+        ok &= check("gabungan+shard: anak scenario --shard 1/3 & 2/3, log sendiri, passthrough "
+                    "tersaring (tanpa --phpstan-level), job sama",
+                    sorted(c[c.index("--shard") + 1] for c in scs) == ["1/3", "1/3", "2/3", "2/3"]
+                    and all(c[c.index("--progress-file") + 1].endswith(
+                        f"mymod-scenario-{_ver_of(c)}-s{c[c.index('--shard') + 1][0]}"
+                        ".progress.log") for c in scs)
+                    and all("--phpstan-level" not in c and "--tag-map" in c for c in scs)
+                    and len({c[c.index("--job-id") + 1] for c in fake.cmds}) == 1)
+        sp = json.loads((Path(rep) / "mymod-scenario-9.1.json").read_text())
+        ok &= check("gabungan+shard: file Lapis 5 per versi berisi SEMUA skenario urut sumber",
+                    [x["name"] for x in sp["versions"]["9.1"]["scenarios"]] == names
+                    and sp["pass"] is True and "evidence" in sp["versions"]["9.1"])
+        head = (Path(rep) / "mymod-flashlight-9.1.progress.log").read_text().splitlines()[0]
+        ok &= check("gabungan+shard: log versi dibuka baris SHARDS yang menyebut log shard",
+                    " SHARDS 3 " in head and "mymod-scenario-9.1-s1.progress.log" in head
+                    and "mymod-scenario-9.1-s2.progress.log" in head)
+        ok &= check("gabungan+shard: pesan pembagian di stderr", "dibagi 3 container" in err)
+    # Mandiri: shard gagal -> exit 1, file tetap lengkap
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 7)
+        fake = ShardChild(names, fail={"s05"})
+        rc, _err = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                              "--reports-dir", rep, "--per-version", "--scenario-shards", "2"],
+                             fake)
+        sp = json.loads((Path(rep) / "mymod-scenario-9.1.json").read_text())
+        ok &= check("mandiri+shard: anak utama ps-scenario-run --shard 0/2, skenario gagal di "
+                    "shard 1 -> exit 1, file lengkap & pass False",
+                    rc == 1 and any(c[c.index("--shard") + 1] == "0/2" for c in fake.cmds)
+                    and len(sp["versions"]["9.1"]["scenarios"]) == 7
+                    and sp["versions"]["9.1"]["pass"] is False)
+    # Shard hilang -> versi tak berbukti Lapis 5, flashlight tetap ditulis
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 7)
+        fake = ShardChild(names, lost={("8.1", 2)})
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                             "9.1,8.1", "--reports-dir", rep, "--per-version",
+                             "--scenario-shards", "3"], fake)
+        ok &= check("shard hilang: exit 1, scenario 8.1 tak ditulis, 9.1 & flashlight 8.1 ada",
+                    rc == 1 and "8.1#s2" in err
+                    and not (Path(rep) / "mymod-scenario-8.1.json").exists()
+                    and (Path(rep) / "mymod-scenario-9.1.json").is_file()
+                    and (Path(rep) / "mymod-flashlight-8.1.json").is_file())
+    # Shard menolak input -> exit 2
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 7)
+        fake = ShardChild(names, reject={("9.1", 1)})
+        rc, _err = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                              "--reports-dir", rep, "--scenario-shards", "3"], fake)
+        ok &= check("shard exit 2 -> run exit 2", rc == 2)
+    # Validasi flag
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 7)
+        fake = ShardChild(names)
+        rc1, _e = _run_main(["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--scenario-shards", "2"], fake)
+        rc2, _e = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--scenario-shards", "0"], fake)
+        rc3, _e = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--", "--shard", "0/2"], fake)
+        ok &= check("--scenario-shards di lapis flashlight / nilai 0 / --shard di passthrough "
+                    "-> exit 2 tanpa anak", (rc1, rc2, rc3) == (2, 2, 2) and fake.cmds == [])
+        fake = ShardChild(names)
+        rc, _e = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                            "--reports-dir", rep], fake)
+        ok &= check("auto dgn 7 skenario -> tanpa shard (satu anak, tanpa --shard)",
+                    rc == 0 and len(fake.cmds) == 1 and "--shard" not in fake.cmds[0])
+    return ok
+
+
 def _write_pv(rep, layer, ver, mtime, top=None):
     """Tulis satu file lapis per-versi persisten (bentuk seperti keluaran --per-version)."""
     p = Path(rep) / f"mymod-{layer}-{ver}.json"
@@ -5501,6 +5673,7 @@ def main():
                       test_shot_dirs_survive_separate_invocations),
                      ("test_per_version_persist", test_per_version_persist),
                      ("test_combined_flashlight_scenario", test_combined_flashlight_scenario),
+                     ("test_scenario_shards", test_scenario_shards),
                      ("test_shadow_events", test_shadow_events),
                      ("test_merge_only", test_merge_only),
                      ("test_modes_exclusive_and_passthrough", test_modes_exclusive_and_passthrough),

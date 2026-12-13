@@ -4197,8 +4197,38 @@ def _cek_aksi_e2e():
     return ok
 
 
+def test_playwright_pinned():
+    """Playwright DIKUNCI: header PEP723 == PLAYWRIGHT_VERSION, dan petunjuk pasang browser
+    menunjuk `--install-browsers` skrip ini (env uv yang sama -> build browser yang cocok), bukan
+    `uv run --with playwright` yang menarik versi terbaru."""
+    ok = True
+    head = MOD_PATH.read_text(encoding="utf-8").split('"""', 1)[0]
+    m = re.search(r'dependencies = \["playwright==([0-9.]+)"\]', head)
+    ok &= check("header PEP723 mengunci playwright == PLAYWRIGHT_VERSION",
+                bool(m) and m.group(1) == mod.PLAYWRIGHT_VERSION)
+    hint = mod.install_hint(["firefox"])
+    ok &= check("install_hint: uv run <skrip ini> --install-browsers firefox",
+                hint.startswith("uv run ") and str(MOD_PATH) in hint
+                and hint.endswith("--install-browsers firefox"))
+    saved = mod.subprocess.run
+    calls = []
+    mod.subprocess.run = lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0)
+    try:
+        rc_ok = mod.main(["--install-browsers", "Firefox"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc_bad = mod.main(["--install-browsers", "netscape"])
+    finally:
+        mod.subprocess.run = saved
+    ok &= check("--install-browsers: playwright install lewat interpreter skrip ini; engine "
+                "tak dikenal -> exit 2 tanpa install",
+                rc_ok == 0 and rc_bad == 2
+                and calls == [[sys.executable, "-m", "playwright", "install", "firefox"]])
+    return ok
+
+
 def main():
     ok = True
+    ok &= test_playwright_pinned()
 
     # --- parse_browsers ---
     ok &= check("browsers 'chromium,firefox'", mod.parse_browsers("chromium,firefox") == ["chromium", "firefox"])

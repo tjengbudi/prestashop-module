@@ -81,7 +81,9 @@ Satu `miss` sesudah menyala → laporkan dan tawarkan mematikan kelas itu.
 
 ## Pantau run Docker
 
-Log per run: Lapis 2/5 per versi (run gabungan `flashlight,scenario` menulis log `flashlight`); Lapis 4
+Log per run: Lapis 2/5 per versi (run gabungan `flashlight,scenario` menulis log `flashlight`; Lapis 5
+yang dibagi ke beberapa container menambah log shard `<module>-scenario-<versi>-s<k>.progress.log`,
+disebut baris `SHARDS` di log versi dan diikuti `ps-watch` tanpa perintah tambahan); Lapis 4
 mode `isolated` per **sel** `<psm_reports_dir>/<module>-e2e-<versi>-<browser>.progress.log` (`watch`
 dari plan sudah menunjuknya). Run Lapis 2/4/5 di latar (mis. Claude Code: Bash `run_in_background`), lalu — di giliran yang
 sama — pantau dengan `watch` pasangannya dari `next_commands` lewat monitor latar (Claude Code:

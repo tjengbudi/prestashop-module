@@ -243,10 +243,34 @@ def test_derived_name_matches_run_layer():
                      got == [(pf(td, td, "flashlight", "9.1"), "flashlight@9.1")])
 
 
+def test_shards_followed():
+    """Baris `SHARDS n <log>,…` (ps-run-layer, Lapis 5 dibagi): log shard ikut dipantau dgn job
+    yang sama; ALL-DONE baru sesudah log versi DAN tiap shard DONE. Isi lama log shard dari job
+    lain tak terhitung."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        s1 = Path(td) / "mod-scenario-9.1-s1.progress.log"
+        s2 = Path(td) / "mod-scenario-9.1-s2.progress.log"
+        s2.write_text(line("DONE", "", "rc=0", job="mod-old-0000-ffff") + "\n", encoding="utf-8")
+        p, w, out, _c = make(td, job="mod-flashlight-1002-a3f9")
+        append(p, line("SHARDS", "3", f"{s1},{s2}"), line("START", "bring-up"))
+        w.poll()
+        ok &= check("SHARDS: dicetak, dua log shard ditambahkan",
+                    any("SHARDS 3" in x for x in out) and len(w.logs) == 3)
+        append(p, line("DONE", "", "rc=0"))
+        append(s1, line("DONE", "", "rc=0"))
+        ok &= check("versi + shard 1 DONE, shard 2 baru punya DONE job lama -> belum selesai",
+                    w.poll() is False)
+        append(s2, line("DONE", "", "rc=1"))
+        ok &= check("semua DONE -> selesai, ALL-DONE menyebut tiap shard",
+                    w.poll() is True and "mod-scenario-9.1-s2=rc=1" in w.summary())
+    return ok
+
+
 def main():
     results = [f() for f in (test_parse_line, test_filters_and_done, test_slow_rules,
                              test_stall_and_resume, test_freshness, test_cli,
-                             test_derived_name_matches_run_layer)]
+                             test_derived_name_matches_run_layer, test_shards_followed)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

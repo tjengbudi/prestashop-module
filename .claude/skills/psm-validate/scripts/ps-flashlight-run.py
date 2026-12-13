@@ -2239,6 +2239,7 @@ def scenario_module():
 
 
 WITH_SCENARIOS_FLAG = "--with-scenarios"
+SCENARIO_SHARD_FLAG = "--scenario-shard"
 
 # Peta key config resolved -> dest argparse. Satu definisi, dipakai ketiga skrip yang
 # menerima setelan keluarga (flashlight, e2e, plan).
@@ -2451,8 +2452,13 @@ def job_start(args, module, layer):
     return True
 
 
-def add_progress_args(ap):
-    """Flag log kemajuan — satu definisi untuk ketiga skrip lapis Docker."""
+def add_progress_args(ap, append=False):
+    """Flag log kemajuan — satu definisi untuk ketiga skrip lapis Docker. `append` menambah
+    `--progress-append` (Lapis 2/5; ps-e2e-run mendefinisikan miliknya sendiri)."""
+    if append:
+        ap.add_argument("--progress-append", action="store_true",
+                        help="Jangan kosongkan log kemajuan: ps-run-layer sudah menulis baris "
+                             "pembukanya (`SHARDS` saat Lapis 5 dibagi ke beberapa container)")
     ap.add_argument("--progress-file",
                     help="Tulis log kemajuan bertimestamp ke file ini (START/ALIVE/SLOW/END/DONE; "
                          "format di komentar 'log kemajuan' skrip ini). ps-run-layer.py mengisinya "
@@ -2551,7 +2557,11 @@ def main():
                          "tests/scenarios/*.json (restore snapshot per skenario). Output Lapis 5 "
                          "(bentuk ps-scenario-run.py -o, tak berubah) ditulis ke PATH; output "
                          "Lapis 2 tetap ke -o. Diset ps-run-layer.py --layer flashlight,scenario.")
-    add_progress_args(ap)
+    ap.add_argument(SCENARIO_SHARD_FLAG, metavar="K/N",
+                    help=f"Dengan {WITH_SCENARIOS_FLAG}: container ini menjalankan HANYA skenario "
+                         "shard K dari N (ps-scenario-run.select_shard); shard lain jalan di "
+                         "container ps-scenario-run.py --shard terpisah. Diset ps-run-layer.py.")
+    add_progress_args(ap, append=True)
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     if args.config:
@@ -2598,13 +2608,22 @@ def main():
         print(f"error: {WITH_SCENARIOS_FLAG} butuh -o (output Lapis 2 dan Lapis 5 terpisah)",
               file=sys.stderr)
         return 2
-    progress_init(args.progress_file, args.slow_after)
+    progress_init(args.progress_file, args.slow_after, truncate=not args.progress_append)
     if not job_start(args, mod_name, "fl-scenario" if with_scen else "flashlight"):
         return 2
     scen = scenarios = sresult = None
+    shard_raw = getattr(args, "scenario_shard", None)
+    if shard_raw is not None and with_scen is None:
+        print(f"error: {SCENARIO_SHARD_FLAG} hanya bersama {WITH_SCENARIOS_FLAG}", file=sys.stderr)
+        return 2
     if with_scen is not None:
         scen = scenario_module()
         scenarios, notes = scen.discover_scenarios(module_dir)
+        try:
+            shard = scen.parse_shard(shard_raw) if shard_raw is not None else None
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
 
     if not docker_available():
         result = {"module": mod_name, "docker_available": False, "status": "skipped",
@@ -2621,6 +2640,8 @@ def main():
               "orchestrator": args.orchestrator, "versions": {}}
     if scen is not None:
         sresult = scen.result_shell(module_dir, scenarios, notes, True)
+        if shard is not None:
+            scenarios = scen.select_shard(scenarios, *shard)
     overall_pass = True
     for full_ver in [v.strip() for v in args.versions.split(",")]:
         tag = resolve_tag(tag_map, full_ver)

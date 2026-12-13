@@ -17,8 +17,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 # skrip membangun DB+flashlight berpasangan otomatis)
 docker info && docker compose version
 
-# Browser Playwright — sekali; terpasang ke ~/.cache/ms-playwright (dipakai lintas-env uv)
-uv run --with playwright playwright install chromium firefox
+# Browser Playwright — sekali per host; terpasang ke ~/.cache/ms-playwright
+uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox
 
 # (opsional, hemat waktu first-run) pra-tarik image
 docker pull mariadb:lts
@@ -27,9 +27,11 @@ for t in 1.7.8.11 8.1.6-nginx 9.1.4-nginx; do
 done
 ```
 
-Catatan versi browser: `ps-e2e-run.py` memprovisi paket `playwright` via header PEP723
-(versi terbaru). Jalankan `playwright install` dengan playwright yang sama (`uv run --with
-playwright ...` di atas sudah begitu) agar build browser cocok dengan yang di-drive skrip.
+Catatan versi browser: `ps-e2e-run.py` mengunci `playwright` di header PEP723
+(`PLAYWRIGHT_VERSION`), dan `--install-browsers` memasang build browser lewat env skrip itu
+sendiri — jadi build-nya pasti cocok. Tanpa kunci, env uv yang dibangun ulang menarik playwright
+terbaru yang menuntut build lain, dan semua sel jatuh `browser-unavailable` dalam hitungan detik.
+Menaikkan versi = ubah header + konstanta bersamaan, lalu `--install-browsers` sekali per host.
 
 ## 2. Verifikasi toolchain sebelum menyentuh module
 
@@ -46,7 +48,7 @@ uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium,firefox
 Baca `e2e-probe.json`:
 
 - `browsers_available: ["chromium","firefox"]` → browser siap. Firefox absen → `browser_notes`
-  menyuruh `playwright install firefox`; versi jalan dgn chromium saja (coverage tak lengkap, jujur dicatat).
+  menyebut perintah `--install-browsers firefox`; versi jalan dgn chromium saja (coverage tak lengkap, jujur dicatat).
 - top-level `status: "skipped"` + reason Docker → Docker belum aktif.
 - per-versi `skipped_image` → image belum ada lokal; tambah `--allow-image-pull` **sekali**
   (interaktif) untuk menariknya, atau pra-tarik seperti langkah 1.

@@ -1233,7 +1233,8 @@ def test_progress_log():
             for name in ("ps-flashlight-run.py", "ps-e2e-run.py", "ps-scenario-run.py"):
                 sp = (MOD_PATH.parent / name).read_text(encoding="utf-8")
                 ok &= check(f"{name}: --progress-file terdaftar & DONE dibungkus",
-                            "add_progress_args(ap)" in sp and "run_main_with_progress(main)" in sp
+                            re.search(r"add_progress_args\(ap(, append=True)?\)", sp)
+                            and "run_main_with_progress(main)" in sp
                             and "progress_init(args.progress_file" in sp)
     finally:
         mod.PROGRESS_HEARTBEAT, mod.PROGRESS_SLOW_AFTER = saved[0], saved[1]

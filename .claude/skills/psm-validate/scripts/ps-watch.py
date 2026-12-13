@@ -23,6 +23,8 @@ Yang dicetak (format log & token: ps-flashlight-run.py > log kemajuan):
     Sekali per episode; `RESUMED` begitu baris baru datang. Log yang belum punya baris run ini
     (versi masih antre di `--jobs`) hanya STALL bila SEMUA log yang dipantau sunyi;
   - `DONE rc=…` per log, lalu satu baris `ALL-DONE <log>=<rc> …` dan exit 0.
+  - `SHARDS <n> <log>,…` — Lapis 5 versi itu dibagi ke n container (ps-run-layer
+    `--scenario-shards`): log shard yang disebut ikut dipantau sampai DONE.
 
 Baris mana milik run ini: dengan `--job <id>` hanya baris `job=<id>` (Job ID unik per
 pemanggilan; dicetak `JOB <id>` di stderr awal run) — boleh dimulai kapan pun. Tanpa
@@ -238,6 +240,16 @@ class Watcher:
         elif tok == "DONE":
             st.done = rec["detail"] or "rc=?"
             st.open_phases.clear()
+            self.emit(st, rec)
+        elif tok == "SHARDS":
+            # Lapis 5 dibagi ke beberapa container: ps-run-layer menyebut log tiap shard di baris
+            # pembuka log versi. Ikuti juga — ALL-DONE baru keluar sesudah tiap shard DONE.
+            # Job dikunci ke job baris ini, jadi isi lama log shard (run lain) tak terhitung.
+            known = {str(x.path) for x in self.logs}
+            for path in [x for x in rec["detail"].split(",") if x]:
+                if path not in known:
+                    self.logs.append(LogState(path, label_of(path), st.job))
+                    known.add(path)
             self.emit(st, rec)
         # ALIVE (dan token tak dikenal): diam — hanya menyegarkan last_seen.
 
