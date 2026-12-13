@@ -1,0 +1,14 @@
+# When callers run it
+
+For skills that produce a plan and may hand it to this loop (psm-plan, psm-develop, psm-cross-version, psm-optimize). Read this file, not the loop's SKILL.md, to decide whether to run the loop: the skill itself is loaded only when the loop actually runs.
+
+psm-plan, psm-develop, psm-cross-version and psm-optimize call this loop only for a risky plan. Measured on bankwire and iqitelementor, the loop took a quarter to half of the agent's working time, rarely ended clean, and did not stop Layer 3 and the runtime layers from finding problems after implementation; validation catches most of what it would. A plan is risky when its new or changed items do any of these:
+
+- **Existing data**: add or change a table, column, index or the `$definition` of an ObjectModel already in use, or ship an upgrade/uninstall step that rewrites, moves or deletes rows, configuration values or files a shop already has.
+- **Multistore**: change shop or shop-group scoping, or the plan's `Multistore:` decision.
+
+Also run it when Budi asks (in words, or with `--review-loop`). Otherwise the caller skips it and logs one line, `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type event --text "<doc_tag> review-loop skipped: low risk — <one-line reason>"`, and names the skip at its approval gate. `--no-review-loop` always skips. A redesign after a `desain`-class failure follows the same test.
+
+When the loop would run, the caller first runs `uv run <skills-dir>/psm-review-loop/scripts/review-round.py reviewed --doc <doc> --memlog <memlog>` itself (one script call, without loading psm-review-loop's SKILL.md). `clean` true (`status` `clean`, or `approved`: Budi approved exactly this content after the latest loop result) → skip the loop as `selesai` and name it at the gate; otherwise, or when Budi asks for a fresh review (`--force`), invoke this skill. At its approval gate, a caller that records approvals appends `review-round.py approve --doc <doc>`'s `event` with `--type event` once Budi approves.
+
+**Wording-only revisions.** A revision that changes only wording (no file, hook, table, data, behavior or scope, as the caller defines it) does not send the plan back through the loop. So that the next `reviewed`, in this run or on a later resume, does not count it as a change either: run `reviewed` before writing the revision. If its `status` is `clean` or `approved`, write the revision, run `reviewed` again and append `review-loop result: selesai (carried over) for <doc> sha256=<sha256 of the second run>` (`selesai (carried over approval)` when the first status was `approved`) with `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type event`. Otherwise nothing is carried, and the loop runs as usual whenever it would. An approval is never carried: a revised plan goes back through the approval gate, which logs a new approval.
