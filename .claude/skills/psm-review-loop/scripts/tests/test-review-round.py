@@ -32,6 +32,15 @@ def finding(loc, issue="x"):
     return {"location": loc, "issue": issue, "implementation_impact": "i", "suggestion": "s"}
 
 
+def doc_hash(text):
+    """Independent re-statement of the normalized document hash (review-round.py docstring)."""
+    import re
+    keep = [ln for ln in text.splitlines()
+            if not re.match(r"^\s*(?:[-*+]\s+)?(?:Status\s*:\s*\S+|verify_attempts\s*:\s*\d+)\s*$",
+                            re.sub(r"[*`]", "", ln), re.IGNORECASE)]
+    return hashlib.sha256("\n".join(keep).encode("utf-8")).hexdigest()
+
+
 def write(path, data):
     path.write_text(json.dumps(data) if not isinstance(data, str) else data, encoding="utf-8")
 
@@ -228,7 +237,7 @@ def case_close_scoped(td):
     doc = td / "mod" / ".psm-develop-plan.md"
     doc.parent.mkdir()
     write(doc, "# plan\n")
-    h = hashlib.sha256(doc.read_bytes()).hexdigest()
+    h = doc_hash("# plan\n")
     other = "- (escalated) [doc:.psm-cross-plan.md] round 1: [20261122-090000.r1-q1] other doc?\n"
     _, c, _ = close_case(td, "s1", [(1, 1, [], []), (0, 0, [], [finding("§1")])], memlog=other, doc=doc)
     check("other doc's pending escalation does not block clean", c["clean"] and c["escalations"] == 0)
@@ -307,24 +316,108 @@ def case_reviewed(td):
     d.mkdir()
     doc, mem = d / "1-2-story.md", d / ".memlog.md"
     write(doc, "story v1\n")
-    h = hashlib.sha256(doc.read_bytes()).hexdigest()
+    h, raw = doc_hash("story v1\n"), hashlib.sha256(b"story v1\n").hexdigest()
     res = f"review-loop result: selesai (clean) for docs/stories/1-2-story.md sha256={h}"
     write(mem, f"- (decision) caller note\n- (event) review-loop result: butuh intervensi (cap) for 1-2-story.md sha256={'0' * 64}\n"
                f"- (event) {res}\n- (event) review-loop result: butuh intervensi (cap) for docs/stories/1-3-story.md sha256={h}\n")
     code, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
     check("clean and unchanged (other doc's later result ignored)",
-          code == 0 and r == {"clean": True, "sha256": h, "last_result": res})
+          code == 0 and r == {"clean": True, "status": "clean", "sha256": h, "raw_sha256": raw,
+                              "last_result": res, "approval": None})
     write(doc, "story v2\n")
     _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
-    check("changed doc is not clean", not r["clean"] and r["sha256"] != h and r["last_result"] == res)
+    check("changed doc is not clean", not r["clean"] and r["status"] == "changed" and r["sha256"] != h
+          and r["last_result"] == res)
     write(doc, "story v1\n")
     write(mem, f"- (event) {res}\n- (event) review-loop result: butuh intervensi (awaiting_decision) for 1-2-story.md sha256={h}\n")
     _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
-    check("latest result not selesai is not clean", not r["clean"] and "awaiting_decision" in r["last_result"])
+    check("latest result not selesai is not clean",
+          not r["clean"] and r["status"] == "not_clean" and "awaiting_decision" in r["last_result"])
     code, r, _ = run("reviewed", "--doc", doc, "--memlog", d / "absent.md")
-    check("missing memlog: not clean, no last result", code == 0 and r == {"clean": False, "sha256": h, "last_result": None})
+    check("missing memlog: not clean, no last result",
+          code == 0 and not r["clean"] and r["status"] == "unreviewed" and r["sha256"] == h and r["last_result"] is None)
     code, r, _ = run("reviewed", "--doc", d / "gone.md", "--memlog", mem)
-    check("missing doc: not clean, null hash", code == 0 and not r["clean"] and r["sha256"] is None)
+    check("missing doc: not clean, null hash", code == 0 and not r["clean"] and r["status"] == "missing"
+          and r["sha256"] is None)
+    write(mem, f"- (event) review-loop result: selesai (clean) for 1-2-story.md sha256={raw}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("an old selesai line carrying the raw file hash still counts", r["clean"] and r["status"] == "clean")
+
+
+def case_normalized_hash(td):
+    print("reviewed: normalized hash")
+    d = td / "nh"
+    d.mkdir()
+    doc, mem = d / ".psm-develop-plan.md", d / ".memlog.md"
+    base = ("Multistore: tidak (source: keputusan)\n\nverify_attempts: 0\n\n## Diskon\nStatus: direncanakan\n"
+            "Hook displayHeader.\n\n## Stok\n- **Status:** direncanakan\nTabel ps_stok.\n")
+    write(doc, base)
+    h = doc_hash(base)
+    write(mem, f"- (event) [doc:.psm-develop-plan.md] review-loop round 1: x\n"
+               f"- (event) review-loop result: selesai (clean) for mod/.psm-develop-plan.md sha256={h}\n")
+    applied = (base.replace("Status: direncanakan", "Status: diterapkan")
+               .replace("**Status:** direncanakan", "**Status:** diterapkan")
+               .replace("verify_attempts: 0", "`verify_attempts: 2`").replace("\n", "\r\n"))
+    write(doc, applied)
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("Status, verify_attempts and line-ending edits keep the hash", r["clean"] and r["sha256"] == h)
+    for label, edited in (("the Multistore line", base.replace("tidak (source", "ya (source")),
+                          ("prose that merely starts with Status:", base.replace(
+                              "Hook displayHeader.", "Status: belum final, tunggu Budi")),
+                          ("a section body", base.replace("Tabel ps_stok.", "Tabel ps_stok_baru."))):
+        write(doc, edited)
+        _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+        check(f"a change to {label} changes the hash", not r["clean"] and r["status"] == "changed")
+    write(doc, base)
+    _, c, _ = close_case(td, "nh-close", [(0, 0, [], [])], doc=doc)
+    check("close emits the normalized hash", c["clean"] and c["result"].endswith(f"sha256={h}"))
+
+
+def case_approve(td):
+    print("approve + reviewed approved")
+    d = td / "ap"
+    d.mkdir()
+    doc, mem = d / ".psm-develop-plan.md", d / ".memlog.md"
+    write(doc, "## Diskon\nStatus: direncanakan\nbody\n")
+    h = doc_hash("## Diskon\nStatus: direncanakan\nbody\n")
+    code, a, _ = run("approve", "--doc", doc, "--date", "2026-12-01")
+    line = f"[doc:.psm-develop-plan.md] plan approved 2026-12-01 sha256={h}"
+    check("approve emits the tagged, dated approval line", code == 0 and a == {"sha256": h, "event": line})
+    code, a, _ = run("approve", "--doc", doc)
+    check("approve defaults to today", code == 0 and __import__("re").search(r" plan approved \d{4}-\d{2}-\d{2} ", a["event"]))
+    code, _, err = run("approve", "--doc", doc, "--date", "1-12-2026")
+    check("approve rejects a malformed date (exit 2)", code == 2 and "YYYY-MM-DD" in err)
+    code, _, _ = run("approve", "--doc", d / "gone.md")
+    check("approve on a missing doc is an error (exit 2)", code == 2)
+    blocked = f"- (event) review-loop result: butuh intervensi (awaiting_decision) for mod/.psm-develop-plan.md sha256={h}\n"
+    write(mem, blocked + f"- (event) {line}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("approval after the latest result at the same hash: approved, clean-equivalent",
+          r["clean"] and r["status"] == "approved" and r["approval"] == line)
+    write(doc, "## Diskon\nStatus: diterapkan\nbody\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("approval survives the Status edit of apply", r["status"] == "approved")
+    write(mem, f"- (event) {line}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("approval with no loop result at all (loop skipped or opted out) counts", r["status"] == "approved")
+    write(mem, f"- (event) {line}\n" + blocked)
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("a loop result after the approval resets it", not r["clean"] and r["status"] == "not_clean"
+          and r["approval"] is None)
+    write(mem, f"- (event) plan approved sha256={h}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("an untagged, undated approval line counts", r["status"] == "approved")
+    write(mem, f"- (event) [doc:.psm-cross-plan.md] plan approved 2026-12-01 sha256={h}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("another doc's approval is ignored", r["status"] == "unreviewed" and r["approval"] is None)
+    write(mem, f"- (event) [doc:.psm-develop-plan.md] plan approved 2026-12-01 sha256={'1' * 64}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("an approval of other content does not count", not r["clean"] and r["status"] == "unreviewed")
+    clean = f"- (event) review-loop result: selesai (clean) for .psm-develop-plan.md sha256={h}\n"
+    write(mem, clean + f"- (event) {line}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("clean result plus later approval: status clean, approval reported",
+          r["status"] == "clean" and r["approval"] == line)
 
 
 def case_bundled_lenses():
@@ -364,6 +457,8 @@ def run_all(td):
     case_close(td)
     case_close_scoped(td)
     case_reviewed(td)
+    case_normalized_hash(td)
+    case_approve(td)
     case_cap(td)
 
 
