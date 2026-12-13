@@ -16,6 +16,7 @@ bukti ke himpunan bukti module lain, dan agregat mengkreditkan vonisnya ke sana.
 | 3 adversarial | — (4 subagent per lensa) | **tidak**: satu review lintas-versi di Fase 0 (review dini), diulang di awal Fase 2 hanya bila isi module berubah sejak itu |
 | 4 e2e | `ps-run-layer.py --layer e2e --cells <e2e_cells_arg> --tier <e2e_tier>` | **tidak**: histori append-only per sel `<module>-e2e-<ver>-<browser>.jsonl` (`--per-version` = exit 2); `<module>-e2e.json` dari `--merge-only` cuma tampilan laporan, bukan bukti |
 | 5 scenario | `ps-run-layer.py --layer scenario --per-version` | ya |
+| 2 + 5 | `ps-run-layer.py --layer flashlight,scenario --per-version` — **satu container per versi** untuk keduanya (Fase 1, di bawah); tiap lapis tetap menulis file per-versinya sendiri, bentuk sama dgn run terpisah | ya |
 
 `<cfg>` = `<psm_reports_dir>/psm-config.json` (headless: salinan config, `headless.md`).
 Teruskan `--config <cfg>` ke Lapis 1, plan, agregat, dan `ps-run-layer.py` sebagai flag-nya
@@ -109,7 +110,9 @@ File dikosongkan tiap run baru.
 
 Fase: `wait-slots` (Lapis 4, lihat di bawah), `pull`, `bring-up`, `wait-healthy`, `install+phpstan`
 (Lapis 2), `install`, `wait-http`, `warmup-bo`, `browser:<engine>` (Lapis 4), `snapshot-db`
-(Lapis 5; Lapis 4 bila versi men-drive > 1 browser), `scenario` (Lapis 5), `teardown`; Lapis 4
+(Lapis 5; Lapis 4 mode `shared` bila versi men-drive > 1 browser), `scenario` (Lapis 5), `teardown`;
+run gabungan Lapis 2+5 (log `<module>-flashlight-<versi>.progress.log`): `install`,
+`snapshot-db`, `phpstan`, `phpstan-residue`, lalu `scenario` per skenario; Lapis 4
 dua browser juga `lock-wait:<engine>`, `barrier-wait:<engine>`, `rerun-seq:<engine>`,
 `reset-db`, `reset-files`, `reset-opcache` (di bawah); run `--warm` juga `keeper-wait` (log versi),
 `baseline` dan `idle` (log keeper), dan `reset-*` di awal iterasi warm (Container warm, di bawah).
@@ -431,9 +434,13 @@ uv run scripts/ps-plan-layers.py <module-path> --reports-dir <psm_reports_dir> \
 
 1. Jalankan lapis di `per_version[V].rerun` selain `adversarial` dan `e2e` (Lapis 1:
    `ps-static-scan.py <module-path> --versions V --reports-dir <psm_reports_dir> --per-version
-   --session <t> --config <cfg>`; Lapis 2/5: `ps-run-layer.py --layer <flashlight|scenario>
+   --session <t> --config <cfg>`; Lapis 2/5: `ps-run-layer.py --layer <lapis>
    --module <module-path> --versions V --reports-dir <psm_reports_dir> --per-version
-   --session <t> --config <cfg>`).
+   --session <t> --config <cfg>`, dengan `<lapis>` = **`flashlight,scenario`** bila keduanya di
+   `rerun` — jalur default: satu boot + install per versi untuk Lapis 2 dan 5, snapshot DB Lapis 5
+   diambil sesudah install dan sebelum phpstan, sisa phpstan di folder module dipulihkan sebelum
+   skenario, jadi yang diuji sama dengan dua run terpisah; module tanpa `tests/scenarios/*.json`
+   = Lapis 2 saja — lalu `flashlight` atau `scenario` bila hanya satu yang basi).
 2. V tak bersih → patch temuan pemblokir (atau stop konvergensi), ulangi dari plan.
 3. Hanya loop tuan rumah, begitu V bersih: plan cakupan-run; langkah tier 0 (`focus`,
    `cold-version`, `cold-canary`) dengan `e2e_cells_arg` tak null →

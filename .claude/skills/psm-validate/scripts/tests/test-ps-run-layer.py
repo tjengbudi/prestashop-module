@@ -803,6 +803,155 @@ def test_per_version_persist():
     return ok
 
 
+
+class CombinedChild:
+    """Anak ps-flashlight-run palsu untuk `--layer flashlight,scenario`: payload Lapis 2 ke -o,
+    payload Lapis 5 ke path `--with-scenarios` (bila ada di argv)."""
+
+    def __init__(self, fl_pass=True, scen_pass=True, scen_missing=(), code=None):
+        self.cmds = []
+        self.fl_pass, self.scen_pass = fl_pass, scen_pass
+        self.scen_missing, self.code = set(scen_missing), code
+
+    def __call__(self, cmd):
+        self.cmds.append(list(cmd))
+        ver = _ver_of(cmd)
+        flm = mod.flashlight()
+        tag = flm.resolve_tag(flm.parse_tag_map("", ""), ver)
+        Path(_out_of(cmd)).write_text(json.dumps({
+            "module": "mymod", "docker_available": True, "status": "ran", "pass": self.fl_pass,
+            "versions": {ver: {"pass": self.fl_pass, "tag": tag, "install": {"ok": True},
+                               "coding_standard": {"available": True, "errors": 0}}}}),
+            encoding="utf-8")
+        if "--with-scenarios" in cmd and ver not in self.scen_missing:
+            spath = cmd[cmd.index("--with-scenarios") + 1]
+            step = {"phase": "then", "ok": self.scen_pass, "detail": "d"}
+            Path(spath).write_text(json.dumps({
+                "module": "mymod", "layer": "scenario", "docker_available": True,
+                "status": "ran", "scenario_sources": ["a.json"], "scenario_notes": [],
+                "pass": self.scen_pass,
+                "versions": {ver: {"pass": self.scen_pass, "conclusive": True, "tag": tag,
+                                   "install": {"ok": True, "no_console": False},
+                                   "scenarios": [{"name": "a", "ok": self.scen_pass,
+                                                  "conclusive": True, "steps": [step]}],
+                                   "errors": [], "inconclusive": []}}}), encoding="utf-8")
+        if self.code is not None:
+            return self.code
+        return 0 if (self.fl_pass and self.scen_pass) else 1
+
+
+def _scen_mod(tmp):
+    m = _mod_dir(tmp)
+    d = Path(m) / "tests" / "scenarios"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "a.json").write_text('{"name": "a", "then": [{"query": "SELECT 1", "expect": "1"}]}',
+                              encoding="utf-8")
+    return m
+
+
+def test_combined_flashlight_scenario():
+    """`--layer flashlight,scenario`: SATU anak ps-flashlight-run per versi dgn
+    `--with-scenarios`, lalu tiap lapis menulis file buktinya sendiri (bentuk & cap sama dgn run
+    mandiri). Tanpa tests/scenarios/*.json -> Lapis 2 saja, Lapis 5 dilewati bersih."""
+    ok = True
+    pl = mod.plan_layers()
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod(tmp)
+        fake = CombinedChild()
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m,
+                             "--versions", "9.1,8.1", "--reports-dir", rep, "--per-version",
+                             "--session", SESSION], fake)
+        ok &= check("gabungan: exit 0, SATU anak per versi (bukan dua boot)",
+                    rc == 0 and sorted(_ver_of(c) for c in fake.cmds) == ["8.1", "9.1"])
+        ok &= check("gabungan: anak = ps-flashlight-run.py + --with-scenarios, -o terpisah",
+                    all("ps-flashlight-run.py" in c[2] and "--with-scenarios" in c
+                        and c[c.index("--with-scenarios") + 1] != _out_of(c) for c in fake.cmds))
+        ok &= check("gabungan: log kemajuan Lapis 2 per versi",
+                    all(c[c.index("--progress-file") + 1].endswith(
+                        f"mymod-flashlight-{_ver_of(c)}.progress.log") for c in fake.cmds))
+        fp = pl.source_fingerprint(m, rep, scope="layers")
+        for layer in ("flashlight", "scenario"):
+            files = [Path(rep) / f"mymod-{layer}-{v}.json" for v in ("9.1", "8.1")]
+            ok &= check(f"gabungan: file per-versi {layer} ditulis, versinya persis, dicap evidence",
+                        all(f.is_file() for f in files)
+                        and all(set(json.loads(f.read_text())["versions"]) == {v}
+                                and json.loads(f.read_text())["versions"][v]["evidence"]
+                                == {"source_fingerprint": fp, "session": SESSION}
+                                for f, v in zip(files, ("9.1", "8.1"))))
+        sp = json.loads((Path(rep) / "mymod-scenario-9.1.json").read_text())
+        ok &= check("gabungan: file Lapis 5 berbentuk ps-scenario-run (layer, scenario_sources, "
+                    "scenarios)", sp.get("layer") == "scenario"
+                    and sp.get("scenario_sources") == ["a.json"]
+                    and sp["versions"]["9.1"]["scenarios"][0]["name"] == "a")
+        ok &= check("gabungan: pesan satu container per versi di stderr",
+                    "SATU container per versi" in err)
+        # Plan membaca keduanya segar: tak ada rerun flashlight/scenario untuk 9.1
+        r = subprocess.run(["uv", "run", str(SCRIPTS / "ps-plan-layers.py"), m,
+                            "--reports-dir", rep, "--versions", "9.1", "--per-version",
+                            "--session", SESSION], capture_output=True, text=True)
+        plan = json.loads(r.stdout) if r.returncode == 0 else {}
+        rerun = ((plan.get("per_version") or {}).get("9.1") or {}).get("rerun") or []
+        ok &= check("gabungan: plan membaca bukti Lapis 2 & 5 segar (tak di rerun 9.1)",
+                    r.returncode == 0 and "flashlight" not in rerun and "scenario" not in rerun)
+    # Lapis 5 gagal: kedua file tetap ditulis, exit 1
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod(tmp)
+        fake = CombinedChild(scen_pass=False)
+        rc, _err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                              "9.1", "--reports-dir", rep], fake)
+        fl_k = Path(rep) / "mymod-flashlight.json"
+        sc_k = Path(rep) / "mymod-scenario.json"
+        ok &= check("gabungan kanonik: skenario gagal -> exit 1, kedua file kanonik ditulis, "
+                    "Lapis 2 tetap pass", rc == 1 and fl_k.is_file() and sc_k.is_file()
+                    and json.loads(fl_k.read_text())["pass"] is True
+                    and json.loads(sc_k.read_text())["pass"] is False)
+    # Satu versi tanpa bukti Lapis 5 (anak tak menulisnya): Lapis 5 versi itu missing -> exit 1
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod(tmp)
+        fake = CombinedChild(scen_missing={"8.1"})
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                             "9.1,8.1", "--reports-dir", rep, "--per-version"], fake)
+        ok &= check("gabungan: Lapis 5 8.1 tanpa bukti -> exit 1, file scenario 8.1 tak ditulis, "
+                    "flashlight 8.1 tetap ditulis",
+                    rc == 1 and "8.1" in err
+                    and not (Path(rep) / "mymod-scenario-8.1.json").exists()
+                    and (Path(rep) / "mymod-flashlight-8.1.json").is_file())
+    # Tanpa tests/scenarios: Lapis 2 saja, tanpa --with-scenarios, tanpa file Lapis 5
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _mod_dir(tmp)
+        fake = CombinedChild()
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                             "9.1", "--reports-dir", rep, "--per-version"], fake)
+        ok &= check("tanpa skenario: exit 0, anak tanpa --with-scenarios, Lapis 5 dilewati "
+                    "bersih (tak ada file), alasan di stderr",
+                    rc == 0 and len(fake.cmds) == 1 and "--with-scenarios" not in fake.cmds[0]
+                    and (Path(rep) / "mymod-flashlight-9.1.json").is_file()
+                    and not list(Path(rep).glob("mymod-scenario*.json"))
+                    and "lapis scenario dilewati" in err)
+    # Input: --with-scenarios di passthrough, --merge-only gabungan, lapis tak dikenal
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod(tmp)
+        fake = CombinedChild()
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                             "9.1", "--reports-dir", rep, "--", "--with-scenarios", "/x.json"],
+                            fake)
+        ok &= check("--with-scenarios di passthrough -> exit 2 (milik ps-run-layer)",
+                    rc == 2 and fake.cmds == [] and "--with-scenarios" in err)
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions",
+                             "9.1", "--reports-dir", rep, "--merge-only"], fake)
+        ok &= check("--merge-only gabungan -> exit 2 menyebut merge per lapis",
+                    rc == 2 and "--merge-only" in err)
+        rc, err = _run_main(["--layer", "scenario,flashlight", "--module", m, "--versions",
+                             "9.1", "--reports-dir", rep], fake)
+        ok &= check("urutan lain (scenario,flashlight) -> exit 2 lapis tak dikenal",
+                    rc == 2 and fake.cmds == [])
+    return ok
+
 def _write_pv(rep, layer, ver, mtime, top=None):
     """Tulis satu file lapis per-versi persisten (bentuk seperti keluaran --per-version)."""
     p = Path(rep) / f"mymod-{layer}-{ver}.json"
@@ -5351,6 +5500,7 @@ def main():
                      ("test_shot_dirs_survive_separate_invocations",
                       test_shot_dirs_survive_separate_invocations),
                      ("test_per_version_persist", test_per_version_persist),
+                     ("test_combined_flashlight_scenario", test_combined_flashlight_scenario),
                      ("test_shadow_events", test_shadow_events),
                      ("test_merge_only", test_merge_only),
                      ("test_modes_exclusive_and_passthrough", test_modes_exclusive_and_passthrough),

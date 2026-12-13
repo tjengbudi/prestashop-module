@@ -870,6 +870,7 @@ def main():
     ok &= test_registry_hygiene()
     ok &= test_compose_dir_and_sigterm()
     ok &= test_script_token()
+    ok &= test_combined_with_scenarios()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
@@ -1888,6 +1889,171 @@ def test_registry_hygiene():
         mod.JOB_REGISTRY, mod.subprocess.run, mod.docker_available, mod.WARM_DIR = saved
     return ok
 
+
+
+def test_combined_with_scenarios():
+    """Lapis 2 + 5 dalam satu container (`--with-scenarios`, run_one_version_with_scenarios):
+    urutan install -> snapshot-db L5 -> phpstan -> residu -> skenario; hasil Lapis 2 sama dgn run
+    mandiri atas output shell yang sama; penjaga & jalur galat tak menilai skenario di atas
+    keadaan yang berbeda dari run Lapis 5 mandiri."""
+    import subprocess as _sp
+    ok = True
+    ok &= check("INNER_SH = INSTALL_BLOCK_SH + bagian phpstan (pemisahan tak mengubah run mandiri)",
+                mod.INNER_SH == mod.INSTALL_BLOCK_SH + mod._PHPSTAN_BODY
+                and mod.PHPSTAN_SH.startswith("cd /var/www/html")
+                and mod.PHPSTAN_SH.endswith(mod._PHPSTAN_BODY))
+    ok &= check("penjaga residu: canary basename tersulih, baseline dipulihkan dari source",
+                mod.CANARY_BASENAME in mod.PHPSTAN_RESIDUE_SH
+                and "__PSM_CANARY_BASENAME__" not in mod.PHPSTAN_RESIDUE_SH
+                and "phpstan-baseline.neon" in mod.PHPSTAN_RESIDUE_SH)
+    scen = mod.scenario_module()
+    ok &= check("scenario_module: fl ps-scenario-run = modul INI (fase/RUN_ID/log yang sama)",
+                scen.fl.RUN_ID == mod.RUN_ID and scen.fl._exec is mod._exec
+                and scen.fl.phase is mod.phase)
+    spec_ok = {"name": "a", "given": [], "when": "none",
+               "then": [{"query": "SELECT 1", "expect": "1"}], "source": "a.json"}
+    install_out = "PSM_INSTALL_OK\n"
+    phpstan_out = ("PSM_PHPSTAN_GEN=1\nPSM_PHPSTAN_JSON_START\n" + PHPSTAN_JSON
+                   + "\nPSM_PHPSTAN_JSON_END\n")
+    names = ("compose_available", "image_present", "wait_healthy", "_exec", "_teardown",
+             "_bring_up_compose", "_bring_up_manual", "_logs")
+    saved = {n: getattr(mod, n) for n in names}
+
+    def run(*, install=install_out, residue="PSM_RESIDUE_OK", phpstan_timeout=False,
+            scenarios=(spec_ok,), healthy=True, bring_err=None, snap_ok=True):
+        calls = []
+
+        def fake_exec(session, env, inner, timeout):
+            if inner == mod.INSTALL_BLOCK_SH:
+                calls.append("install")
+                return _sp.CompletedProcess([], 0, install, "")
+            if inner == mod.PHPSTAN_SH:
+                calls.append("phpstan")
+                if phpstan_timeout:
+                    raise _sp.TimeoutExpired("x", timeout)
+                return _sp.CompletedProcess([], 0, phpstan_out, "")
+            if inner == mod.INNER_SH:
+                calls.append("inner")
+                return _sp.CompletedProcess([], 0, install_out + phpstan_out, "")
+            if inner == mod.PHPSTAN_RESIDUE_SH:
+                calls.append("residue")
+                return _sp.CompletedProcess([], 0, residue + "\n", "")
+            if "$MYSQLDUMP --single-transaction" in inner:
+                calls.append("snapshot")
+                return _sp.CompletedProcess([], 0 if snap_ok else 1, "", "")
+            if 'printf "%s" "$DBX"' in inner:
+                return _sp.CompletedProcess([], 0, "ps_", "")
+            if "$MYSQL -N -B" in inner:
+                calls.append("then")
+                return _sp.CompletedProcess([], 0, "1\n", "")
+            if "$MYSQL <" in inner:
+                calls.append("restore")
+            return _sp.CompletedProcess([], 0, "", "")
+        mod.compose_available = lambda: True
+        mod.image_present = lambda ref: True
+        mod.wait_healthy = lambda c, t, poll=3.0: (healthy, "healthy" if healthy else "unhealthy")
+        mod._exec = fake_exec
+        mod._teardown = lambda sess: calls.append("teardown")
+        mod._logs = lambda c: "log"
+        sess = {"mode": "compose", "ps_container": "c", "compose_file": "/x", "project": "p"}
+        mod._bring_up_compose = lambda *a, **k: (None if bring_err else sess, bring_err)
+        kw = dict(orchestrator="compose", db_image="db", ps_domain="localhost:8000",
+                  startup_timeout=1, op_timeout=5, allow_pull=False)
+        with tempfile.TemporaryDirectory() as td:
+            res, sres = mod.run_one_version_with_scenarios(Path(td), "m", "9.1", "9.1.4-nginx",
+                                                           scen, list(scenarios), **kw)
+            calls.append("|")
+            solo = mod.run_one_version(Path(td), "m", "9.1", "9.1.4-nginx", **kw)
+        return res, sres, solo, calls
+
+    try:
+        res, sres, solo, calls = run()
+        order = calls[:calls.index("|")]
+        ok &= check("gabungan: urutan install -> snapshot -> phpstan -> residu -> restore+then "
+                    "-> teardown", [c for c in order if c != "restore"][:4]
+                    == ["install", "snapshot", "phpstan", "residue"]
+                    and order.index("restore") > order.index("residue")
+                    and order[-1] == "teardown" and order.count("teardown") == 1)
+        ok &= check("gabungan: hasil Lapis 2 = run mandiri atas output shell yang sama",
+                    {k: v for k, v in res.items()} == {k: v for k, v in solo.items()})
+        ok &= check("gabungan: hasil Lapis 5 berbentuk run mandiri (pass, konklusif, install "
+                    "ok/no_console, db_prefix, satu skenario)",
+                    sres["pass"] is True and sres["conclusive"] is True
+                    and sres["install"] == {"ok": True, "no_console": False}
+                    and sres["db_prefix"] == "ps_" and len(sres["scenarios"]) == 1
+                    and sres["errors"] == [] and sres["orchestrator"] == "compose")
+        res, sres, _solo, calls = run(scenarios=())
+        ok &= check("tanpa skenario: Lapis 2 lewat jalur mandiri (INNER_SH), Lapis 5 = galat "
+                    "'tak punya tests/scenarios'",
+                    calls[0] == "inner" and "snapshot" not in calls
+                    and sres["errors"] == [scen.NO_SCENARIOS_ERROR] and sres["conclusive"] is False)
+        res, sres, _solo, calls = run(install="PSM_INSTALL_FAIL\n")
+        order = calls[:calls.index("|")]
+        ok &= check("install gagal: phpstan tetap jalan (Lapis 2 seperti mandiri), tanpa snapshot "
+                    "& skenario, Lapis 5 galat install",
+                    "phpstan" in order and "snapshot" not in order and "then" not in order
+                    and res["install"]["ok"] is False and sres["install"]["ok"] is False
+                    and "install module gagal — skenario tak bisa dinilai" in sres["errors"])
+        res, sres, _solo, calls = run(residue="PSM_RESIDUE_FAIL")
+        ok &= check("penjaga residu gagal: skenario TAK dijalankan, Lapis 5 galat (tak konklusif)",
+                    "then" not in calls[:calls.index("|")] and sres["conclusive"] is False
+                    and any("sisa phpstan" in e for e in sres["errors"]))
+        res, sres, _solo, calls = run(phpstan_timeout=True)
+        ok &= check("phpstan timeout: Lapis 2 galat timeout, skenario tak jalan di container itu",
+                    "then" not in calls[:calls.index("|")]
+                    and any("timeout" in e for e in res["errors"])
+                    and any("phpstan melewati batas waktu" in e for e in sres["errors"]))
+        res, sres, _solo, calls = run(snap_ok=False)
+        ok &= check("snapshot gagal: phpstan tetap jalan, skenario tidak, galat snapshot di Lapis 5",
+                    "phpstan" in calls and "then" not in calls[:calls.index("|")]
+                    and any("tanpa snapshot" in e for e in sres["errors"]))
+        res, sres, _solo, _calls = run(healthy=False)
+        ok &= check("tak healthy: galat di kedua lapis, tanpa install",
+                    "install" not in _calls and res["errors"] and sres["errors"]
+                    and "degrade jujur" in sres["errors"][0])
+        res, sres, _solo, _calls = run(bring_err="bring-up boom")
+        ok &= check("bring-up gagal: galat yang sama di kedua lapis",
+                    res["errors"] == ["bring-up boom"] and sres["errors"] == ["bring-up boom"])
+    finally:
+        for n, v in saved.items():
+            setattr(mod, n, v)
+
+    # CLI: --with-scenarios tanpa -o = exit 2; Docker absen = payload skip Lapis 5 ditulis juga
+    import contextlib as _cl
+    import io as _io
+    import signal as _sig
+    saved2 = (sys.argv[:], mod.docker_available, mod.JOB_REGISTRY, dict(mod._JOB))
+    with tempfile.TemporaryDirectory() as td:
+        m = Path(td) / "m"
+        (m / "tests" / "scenarios").mkdir(parents=True)
+        (m / "tests" / "scenarios" / "a.json").write_text(
+            json.dumps({k: v for k, v in spec_ok.items() if k != "source"}), encoding="utf-8")
+        try:
+            mod.JOB_REGISTRY = Path(td) / "jobs"
+            mod.docker_available = lambda: False
+            sys.argv = ["ps-flashlight-run.py", str(m), "--versions", "9.1",
+                        "--with-scenarios", str(Path(td) / "s.json")]
+            with _cl.redirect_stderr(_io.StringIO()) as err, _cl.redirect_stdout(_io.StringIO()):
+                rc = mod.main()
+            ok &= check("--with-scenarios tanpa -o -> exit 2", rc == 2
+                        and "--with-scenarios" in err.getvalue())
+            sys.argv = ["ps-flashlight-run.py", str(m), "--versions", "9.1", "-o",
+                        str(Path(td) / "f.json"), "--with-scenarios", str(Path(td) / "s.json")]
+            with _cl.redirect_stderr(_io.StringIO()), _cl.redirect_stdout(_io.StringIO()):
+                rc = mod.main()
+            sp = json.loads((Path(td) / "s.json").read_text())
+            fp = json.loads((Path(td) / "f.json").read_text())
+            ok &= check("Docker absen: exit 0, kedua payload skip — Lapis 5 berbentuk "
+                        "ps-scenario-run (layer, scenario_sources, reason)",
+                        rc == 0 and fp["status"] == "skipped" and sp["status"] == "skipped"
+                        and sp["layer"] == "scenario" and sp["scenario_sources"] == ["a.json"]
+                        and sp["reason"] == "Docker tidak tersedia" and sp["versions"] == {})
+        finally:
+            sys.argv[:], mod.docker_available, mod.JOB_REGISTRY = saved2[0], saved2[1], saved2[2]
+            mod._JOB.clear()
+            mod._JOB.update(saved2[3])
+            _sig.signal(_sig.SIGTERM, _sig.SIG_DFL)
+    return ok
 
 if __name__ == "__main__":
     sys.exit(main())

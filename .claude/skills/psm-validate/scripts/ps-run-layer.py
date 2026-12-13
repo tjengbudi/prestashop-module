@@ -27,6 +27,14 @@ ini memegang keempatnya by construction:
   - ISOLASI — file per-versi hidup di direktori temp dan ikut terhapus, jadi tak ada artefak
     setengah jadi yang menetap di folder laporan dengan nama yang mirip bukti sah.
 
+GABUNGAN `--layer flashlight,scenario`: Lapis 2 + 5 dalam SATU container per versi — tiap anak
+`ps-flashlight-run.py --versions V -o <L2> --with-scenarios <L5>` (install, snapshot DB Lapis 5,
+phpstan, penjaga residu, skenario), lalu gerbang bentuk/cap/bayangan/persist dijalankan PER LAPIS:
+tiap lapis menulis file buktinya sendiri (kanonik atau `--per-version`) dgn bentuk yang sama
+persis dgn `--layer flashlight` / `--layer scenario`. Module tanpa `tests/scenarios/*.json` =
+Lapis 2 saja (Lapis 5 dilewati bersih, tak ada file buktinya). `--merge-only` tetap per lapis.
+Exit: 2 bila salah satu lapis 2, else 1 bila salah satu 1, else 0.
+
 Skrip lapisnya sendiri TIDAK disentuh: tiap anak adalah `ps-<lapis>-run.py <module>
 --versions <satu>` persis di mode single-versi yang sudah teruji. Flag lapis diteruskan apa
 adanya sesudah `--`, jadi flag baru di skrip lapis tak perlu didaftarkan ulang di sini.
@@ -190,6 +198,14 @@ _HERE = Path(__file__).resolve().parent
 # bukan optimasi, dan file-nya tak berbentuk {versi: {...}} yang bisa disatukan.
 PARALLEL_LAYERS = {"flashlight": "ps-flashlight-run.py", "e2e": "ps-e2e-run.py",
                    "scenario": "ps-scenario-run.py"}
+# Lapis 2 + Lapis 5 dalam SATU container per versi (anak ps-flashlight-run `--with-scenarios`):
+# keduanya boot & install module yang sama dan basi bersama (fingerprint "layers" yang sama),
+# jadi menggabungkannya menghemat satu boot + install per versi. Tiap lapis tetap menulis file
+# buktinya sendiri dgn bentuk tak berubah. Module tanpa tests/scenarios/*.json -> Lapis 2 saja.
+COMBINED_LAYER = "flashlight,scenario"
+COMBINED_LAYERS = ("flashlight", "scenario")
+COMBINED_JOB_LABEL = "fl-scenario"   # segmen lapis Job ID (<= 12 karakter, make_job_id)
+WITH_SCENARIOS_FLAG = "--with-scenarios"
 SERIAL_LAYERS = {
     "static": "lapis static murah dan dijalankan sekali di orkestrator untuk semua versi",
     "adversarial": "lapis adversarial adalah satu reviewer atas seluruh cakupan, bukan per versi",
@@ -219,7 +235,8 @@ RESERVED_PASSTHROUGH = ("--versions", "-o", "--output", "--cleanup-orphans", "--
                         "--job-id", "--stop-job", "--list-jobs", "--config", "--browsers",
                         "--engines", "--run-id", "--slot-cost", "--progress-append",
                         "--sequential-browsers", "--engine-worker", "--tier", "--scenarios",
-                        "--keep-warm", "--use-warm", "--warm-owner", "--warm-ttl")
+                        "--keep-warm", "--use-warm", "--warm-owner", "--warm-ttl",
+                        WITH_SCENARIOS_FLAG)
 # Panjang singkatan awalan MINIMUM per flag reserved (default 4, mis. `--co`). `--tier` baru
 # tertangkap mulai `--tie`: `--ti` adalah singkatan `--timeout` milik anak yang sah dan harus
 # tetap sampai ke anak. `--scenarios` baru mulai `--sce`, supaya `--scr…` tetap sampai ke
@@ -2922,42 +2939,44 @@ def shadow_verdict(layer, payload, ver):
 
 
 def record_shadow_events(pl, args, mod_name, pairs, canonical_out, layers_fp, layers_manifest,
-                         classes, run_seconds, log):
+                         classes, run_seconds, log, layer=None):
     """Satu event per versi yang bayangannya would_reuse: hasil run penuh ini vs bukti lama.
 
     outcome: `match` (vonis sama — reuse akan aman), `miss` (beda — reuse akan
     menyembunyikannya), `inconclusive` (salah satu sisi tak konklusif; tak dihitung).
-    Ditulis ke `<module>-shadow.jsonl` (run-phases.md > Mode bayangan).
+    Ditulis ke `<module>-shadow.jsonl` (run-phases.md > Mode bayangan). `layer` = lapis bukti
+    (default `args.layer`; run gabungan flashlight,scenario memanggilnya per lapis).
     """
-    if args.layer not in pl.SHADOW_LAYERS:
+    layer = layer or args.layer
+    if layer not in pl.SHADOW_LAYERS:
         return
     for ver, payload in pairs:
         if not (payload.get("versions") or {}):
             continue
-        old_path = (per_version_file(args.reports_dir, args.module, args.layer, ver)
+        old_path = (per_version_file(args.reports_dir, args.module, layer, ver)
                     if args.per_version else canonical_out)
         try:
             old = json.loads(Path(old_path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        sh = pl.shadow_for_payload(old, [ver], args.layer, layers_fp, layers_manifest,
+        sh = pl.shadow_for_payload(old, [ver], layer, layers_fp, layers_manifest,
                                    args.reports_dir, mod_name, classes)
         if not (sh and sh["would_reuse"]):
             continue
-        before, after = shadow_verdict(args.layer, old, ver), shadow_verdict(args.layer,
+        before, after = shadow_verdict(layer, old, ver), shadow_verdict(layer,
                                                                              payload, ver)
         if not (before["conclusive"] and after["conclusive"]):
             outcome = "inconclusive"
         else:
             outcome = "match" if before == after else "miss"
         event = {"at": datetime.now(timezone.utc).isoformat(), "session": args.session,
-                 "layer": args.layer, "version": ver, "classes": sh["classes"],
+                 "layer": layer, "version": ver, "classes": sh["classes"],
                  "changed": sh["changed"], "changed_count": sh["changed_count"],
                  "from_fingerprint": sh["from_fingerprint"], "to_fingerprint": layers_fp,
                  "outcome": outcome, "before": before, "after": after,
                  "run_seconds": round(run_seconds, 1)}
         pl.append_record(pl.shadow_log_path(args.reports_dir, mod_name), event)
-        log(f"bayangan {args.layer} {ver}: {outcome} (kelas {', '.join(sh['classes'])})")
+        log(f"bayangan {layer} {ver}: {outcome} (kelas {', '.join(sh['classes'])})")
 
 
 def main(argv=None):
@@ -2969,7 +2988,9 @@ def main(argv=None):
                     "(Lapis 2/5) atau histori per sel (Lapis 4).",
         epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     ap.add_argument("--layer", required=True,
-                    help="Lapis yang dijalankan per versi: " + "|".join(PARALLEL_LAYERS))
+                    help="Lapis yang dijalankan per versi: " + "|".join(PARALLEL_LAYERS)
+                         + f", atau `{COMBINED_LAYER}` (Lapis 2 + 5 dalam satu container per "
+                         "versi; tiap lapis tetap menulis file buktinya sendiri)")
     ap.add_argument("--module", required=True, help="Path folder module PrestaShop")
     ap.add_argument("--versions", help="Versi target, dipisah koma (wajib kecuali lapis e2e; "
                                        "e2e: versi itu x semua browser terkonfigurasi)")
@@ -3034,8 +3055,13 @@ def main(argv=None):
         log(f"error: lapis '{args.layer}' tak dijalankan per versi — {SERIAL_LAYERS[args.layer]}")
         log("jalankan skrip lapisnya langsung dengan seluruh daftar versi")
         return 2
-    if args.layer not in PARALLEL_LAYERS:
-        log(f"error: lapis '{args.layer}' tak dikenal; pilih: {', '.join(PARALLEL_LAYERS)}")
+    if args.layer not in PARALLEL_LAYERS and args.layer != COMBINED_LAYER:
+        log(f"error: lapis '{args.layer}' tak dikenal; pilih: {', '.join(PARALLEL_LAYERS)} "
+            f"atau {COMBINED_LAYER}")
+        return 2
+    if args.layer == COMBINED_LAYER and args.merge_only:
+        log(f"error: --merge-only tak berlaku untuk {COMBINED_LAYER} — satukan tiap lapis "
+            "sendiri (--layer flashlight --merge-only, lalu --layer scenario --merge-only)")
         return 2
     if args.layer != "e2e":
         for flag, val in (("--cells", args.cells),
@@ -3136,25 +3162,49 @@ def main(argv=None):
     if args.config:
         extra = [*extra, "--config", args.config]  # diteruskan apa adanya, tak divalidasi di sini
 
-    script = _HERE / PARALLEL_LAYERS[args.layer]
+    return run_layers(args, versions, extra, log)
+
+
+def has_scenario_specs(module):
+    """True bila module mengapalkan `tests/scenarios/*.json` (apa pun isinya — spec cacat tetap
+    dilaporkan Lapis 5 lewat `scenario_notes`, seperti run mandiri)."""
+    d = Path(module) / "tests" / "scenarios"
+    return d.is_dir() and any(d.glob("*.json"))
+
+
+def run_layers(args, versions, extra, log):
+    """Lapis 2/5, atau gabungan `flashlight,scenario` (SATU container per versi: anak
+    ps-flashlight-run `--with-scenarios`), lalu gerbang + cap + bayangan + persist PER LAPIS —
+    tiap lapis menulis file buktinya sendiri dgn bentuk yang sama persis dgn run mandiri.
+    Return exit code (2 menang atas 1 atas 0)."""
+    combined = args.layer == COMBINED_LAYER
+    layers = list(COMBINED_LAYERS) if combined else [args.layer]
+    if combined and not has_scenario_specs(args.module):
+        # Lapis 5 menggerbang hanya bila module mengapalkan skenario: tanpanya ia dilewati
+        # bersih (tak ada file bukti Lapis 5 yang ditulis), persis seperti orkestrator yang
+        # tak menjalankan `--layer scenario` untuk module itu.
+        log("lapis scenario dilewati: module tak punya tests/scenarios/*.json — hanya Lapis 2 "
+            "(file bukti Lapis 5 tak ditulis)")
+        layers = ["flashlight"]
+    script = _HERE / PARALLEL_LAYERS[layers[0]]
     if not script.is_file():
         log(f"error: skrip lapis tak ada: {script}")
         return 2
 
     fl = flashlight()
-    job_id = args.job_id or fl.make_job_id(Path(args.module).resolve().name, args.layer)
+    label = COMBINED_JOB_LABEL if len(layers) > 1 else layers[0]
+    job_id = args.job_id or fl.make_job_id(Path(args.module).resolve().name, label)
     if not fl.valid_job_id(job_id):
         log(f"error: --job-id tak valid: {job_id!r} — huruf kecil/angka/'-', 3-63 karakter")
         return 2
     # Orkestrator ikut terdaftar di job: --stop-job menyinyal anak DAN pemanggil ini.
-    fl.job_register(job_id, module=Path(args.module).resolve().name, layer=args.layer,
+    fl.job_register(job_id, module=Path(args.module).resolve().name, layer=label,
                     versions=",".join(versions))
-
-    output = layer_file(args.reports_dir, args.module, args.layer)
 
     # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
     # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
     pl = plan_layers()
+    agg = aggregate()
     mod_name = Path(args.module).resolve().name
     try:
         layers_fp, layers_manifest = pl.file_manifest(args.module, args.reports_dir,
@@ -3174,108 +3224,130 @@ def main(argv=None):
     keep = False
     try:
         plan = plan_children(script, args.module, versions, tmp, extra,
-                             progress=(args.reports_dir, args.layer), job_id=job_id)
-        log(f"log kemajuan: {progress_file(args.reports_dir, args.module, args.layer, '<versi>')}")
+                             progress=(args.reports_dir, layers[0]), job_id=job_id)
+        plans = {layers[0]: plan}
+        if len(layers) > 1:
+            sdir = Path(tmp) / "scenario"
+            sdir.mkdir()
+            outs = {ver: str(sdir / f"{ver}.json") for ver, _c, _o in plan}
+            plan = [(ver, [*cmd, WITH_SCENARIOS_FLAG, outs[ver]], out) for ver, cmd, out in plan]
+            plans = {"flashlight": plan,
+                     "scenario": [(ver, cmd, outs[ver]) for ver, cmd, _o in plan]}
+            log("lapis flashlight+scenario: SATU container per versi — install, snapshot DB "
+                "Lapis 5, phpstan, lalu skenario; tiap lapis menulis file buktinya sendiri")
+        log(f"log kemajuan: {progress_file(args.reports_dir, args.module, layers[0], '<versi>')}")
         if args.verbose:
-            log(f"lapis {args.layer}: {len(plan)} versi, {min(args.jobs, len(plan))} serentak")
+            log(f"lapis {'+'.join(layers)}: {len(plan)} versi, {min(args.jobs, len(plan))} "
+                "serentak")
         codes = execute(plan, args.jobs, log=log if args.verbose else None)
-        pairs, missing, rejected = collect(plan, codes)
-
-        for ver, why in rejected:
-            log(f"error: versi {ver}: {why}")
-        if rejected:
-            keep = True
-            return 2
-
-        # Gerbang bentuk SEBELUM merge: anak yang di-kill saat menulis meninggalkan file
-        # terpotong, dan itu tak boleh menyelinap jadi file kanonik lalu meledak di agregat.
-        for ver, payload in pairs:
-            notes = agg.validate_layer_shape(payload, ())
-            if notes:
-                log(f"error: bukti versi {ver} tak lolos gerbang bentuk:")
-                for n in notes:
-                    log(f"  - {n}")
-                keep = True
-                return 2
-
-        for _v, payload in pairs:
-            pl.stamp_versions(payload, layers_fp, args.session)
-        # Mode bayangan: SEBELUM bukti lama ditimpa, bandingkan dgn bukti yang plan akan pakai
-        # ulang seandainya kelas perubahannya dinyalakan. Gagal tulis log tak fatal.
-        try:
-            record_shadow_events(pl, args, mod_name, pairs, output, layers_fp, layers_manifest,
-                                 change_classes, time.time() - started, log)
-        except pl.PlanInputError as e:
-            log(f"peringatan: log bayangan tak tertulis ({e})")
-        payloads = [p for _v, p in pairs]
-        try:
-            result = merge_toplevel(payloads, merge_versions_field(payloads))
-        except ValueError as e:
-            log(f"error: {e}")
-            keep = True
-            return 2
-
-        # mtime = SAAT RUN MULAI, bukan saat tulis. Gerbang kesegaran ps-plan-layers memakai
-        # mtime file lapis sebagai proksi "kapan bukti ini diproduksi"; run multi-versi bisa
-        # berjalan puluhan menit, jadi stempel waktu-tulis membuat source yang diedit DI
-        # TENGAH run terbaca lebih tua dari buktinya. Berlaku sama untuk file per-versi.
-        if args.per_version:
-            # Persist tiap bukti versi ke file per-versi (nama DITURUNKAN); TAK menulis kanonik.
-            # Bukti tiap versi menetap sendiri, jadi menjalankan versi lain tak menimpanya — itulah
-            # yang memungkinkan konvergensi per-versi. `result` tetap dihitung di atas, hanya untuk
-            # keputusan exit/degrade di bawah, tak ditulis ke disk di mode ini.
-            for ver, payload in pairs:
-                # Payload skip (versions {}) TAK dipersist: versi ini tak berbukti, sudah masuk
-                # `missing` & dilaporkan di bawah. Menuliskannya membuat file per-versi kosong yang
-                # kelak dibaca merge-only sebagai "ada tapi hampa" — kelas yang justru dijaga di
-                # sana; jangan produksi sumbernya. Versi tanpa file = tak berbukti, konsisten.
-                if not (payload.get("versions") or {}):
-                    continue
-                pvf = per_version_file(args.reports_dir, args.module, args.layer, ver)
-                try:
-                    Path(pvf).write_text(json.dumps(payload, indent=2, ensure_ascii=False),
-                                         encoding="utf-8")
-                except OSError as e:
-                    log(f"error: gagal menulis {pvf}: {e}")
-                    keep = True
-                    return 2
-                try:
-                    os.utime(pvf, (started, started))
-                except OSError:
-                    pass
-                log(f"ditulis: {pvf}")
-        else:
-            try:
-                Path(output).write_text(json.dumps(result, indent=2, ensure_ascii=False),
-                                        encoding="utf-8")
-            except OSError as e:
-                log(f"error: gagal menulis {output}: {e}")
-                keep = True
-                return 2
-            try:
-                os.utime(output, (started, started))
-            except OSError:
-                pass
-            log(f"ditulis: {output}")
-
-        # Lapis tak tersedia sama sekali (Docker/browser absen di mesin ini): TIAP anak
-        # melewatkannya dan tak satu pun mengeluarkan vonis. Bentuk dan exit code harus
-        # mengikuti run serial — runner tanpa Docker bukan module yang gagal. Dibedakan dari
-        # "sebagian versi tak berbukti", yang justru harus jatuh.
-        if "pass" not in result and len(missing) == len(versions):
-            log(f"lapis {args.layer} tak dijalankan: {result.get('reason') or 'tak tersedia'}")
-            return 0
-        for ver in missing:
-            log(f"versi {ver}: tak menghasilkan bukti per-versi — dihilangkan dari file lapis "
-                "(agregat menandainya tak konklusif, ready jatuh)")
-        if missing:
-            return 1
-        return 0 if result.get("pass") else 1
+        rcs = []
+        for layer in layers:
+            rc, kept = settle_layer(args, layer, plans[layer], codes, versions, agg=agg, pl=pl,
+                                    mod_name=mod_name, layers_fp=layers_fp,
+                                    layers_manifest=layers_manifest,
+                                    change_classes=change_classes, started=started, log=log)
+            keep = keep or kept
+            rcs.append(rc)
+        return 2 if 2 in rcs else (1 if 1 in rcs else 0)
     finally:
         if keep:
             log(f"bukti per-versi DIPERTAHANKAN untuk diagnosis: {tmp}")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def settle_layer(args, layer, plan, codes, versions, *, agg, pl, mod_name, layers_fp,
+                 layers_manifest, change_classes, started, log):
+    """Bukti SATU lapis dari anak yang sudah selesai: tolak/gerbang bentuk, cap `evidence`,
+    bayangan, gabung, persist (kanonik atau per-versi), keputusan exit. Return (rc, keep?)."""
+    output = layer_file(args.reports_dir, args.module, layer)
+    pairs, missing, rejected = collect(plan, codes)
+
+    for ver, why in rejected:
+        log(f"error: versi {ver}: {why}")
+    if rejected:
+        return 2, True
+
+    # Gerbang bentuk SEBELUM merge: anak yang di-kill saat menulis meninggalkan file
+    # terpotong, dan itu tak boleh menyelinap jadi file kanonik lalu meledak di agregat.
+    for ver, payload in pairs:
+        notes = agg.validate_layer_shape(payload, ())
+        if notes:
+            log(f"error: bukti {layer} versi {ver} tak lolos gerbang bentuk:")
+            for n in notes:
+                log(f"  - {n}")
+            return 2, True
+
+    for _v, payload in pairs:
+        pl.stamp_versions(payload, layers_fp, args.session)
+    # Mode bayangan: SEBELUM bukti lama ditimpa, bandingkan dgn bukti yang plan akan pakai
+    # ulang seandainya kelas perubahannya dinyalakan. Gagal tulis log tak fatal.
+    try:
+        record_shadow_events(pl, args, mod_name, pairs, output, layers_fp, layers_manifest,
+                             change_classes, time.time() - started, log, layer=layer)
+    except pl.PlanInputError as e:
+        log(f"peringatan: log bayangan tak tertulis ({e})")
+    payloads = [p for _v, p in pairs]
+    try:
+        result = merge_toplevel(payloads, merge_versions_field(payloads))
+    except ValueError as e:
+        log(f"error: {e}")
+        return 2, True
+
+    # mtime = SAAT RUN MULAI, bukan saat tulis. Gerbang kesegaran ps-plan-layers memakai
+    # mtime file lapis sebagai proksi "kapan bukti ini diproduksi"; run multi-versi bisa
+    # berjalan puluhan menit, jadi stempel waktu-tulis membuat source yang diedit DI
+    # TENGAH run terbaca lebih tua dari buktinya. Berlaku sama untuk file per-versi.
+    if args.per_version:
+        # Persist tiap bukti versi ke file per-versi (nama DITURUNKAN); TAK menulis kanonik.
+        # Bukti tiap versi menetap sendiri, jadi menjalankan versi lain tak menimpanya — itulah
+        # yang memungkinkan konvergensi per-versi. `result` tetap dihitung di atas, hanya untuk
+        # keputusan exit/degrade di bawah, tak ditulis ke disk di mode ini.
+        for ver, payload in pairs:
+            # Payload skip (versions {}) TAK dipersist: versi ini tak berbukti, sudah masuk
+            # `missing` & dilaporkan di bawah. Menuliskannya membuat file per-versi kosong yang
+            # kelak dibaca merge-only sebagai "ada tapi hampa" — kelas yang justru dijaga di
+            # sana; jangan produksi sumbernya. Versi tanpa file = tak berbukti, konsisten.
+            if not (payload.get("versions") or {}):
+                continue
+            pvf = per_version_file(args.reports_dir, args.module, layer, ver)
+            try:
+                Path(pvf).write_text(json.dumps(payload, indent=2, ensure_ascii=False),
+                                     encoding="utf-8")
+            except OSError as e:
+                log(f"error: gagal menulis {pvf}: {e}")
+                return 2, True
+            try:
+                os.utime(pvf, (started, started))
+            except OSError:
+                pass
+            log(f"ditulis: {pvf}")
+    else:
+        try:
+            Path(output).write_text(json.dumps(result, indent=2, ensure_ascii=False),
+                                    encoding="utf-8")
+        except OSError as e:
+            log(f"error: gagal menulis {output}: {e}")
+            return 2, True
+        try:
+            os.utime(output, (started, started))
+        except OSError:
+            pass
+        log(f"ditulis: {output}")
+
+    # Lapis tak tersedia sama sekali (Docker/browser absen di mesin ini): TIAP anak
+    # melewatkannya dan tak satu pun mengeluarkan vonis. Bentuk dan exit code harus
+    # mengikuti run serial — runner tanpa Docker bukan module yang gagal. Dibedakan dari
+    # "sebagian versi tak berbukti", yang justru harus jatuh.
+    if "pass" not in result and len(missing) == len(versions):
+        log(f"lapis {layer} tak dijalankan: {result.get('reason') or 'tak tersedia'}")
+        return 0, False
+    for ver in missing:
+        log(f"versi {ver}: tak menghasilkan bukti {layer} per-versi — dihilangkan dari file "
+            "lapis (agregat menandainya tak konklusif, ready jatuh)")
+    if missing:
+        return 1, False
+    return (0 if result.get("pass") else 1), False
 
 
 def _run():
