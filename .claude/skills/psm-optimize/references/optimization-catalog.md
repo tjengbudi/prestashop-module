@@ -36,7 +36,9 @@ optimasi spekulatif yang menambah kompleksitas tanpa bukti.
 
 ## Bukti performa per kelas (dipakai gerbang Verifikasi)
 
-Bukti harus semetode dengan baseline — angka runtime dari `scripts/ps-profile-summary.py`, patokan statis dari `scripts/ps-hotspot-scan.py` — dan dibandingkan dengan blok baseline di `<module-path>/.psm-optimize-plan.md`, bukan dari ingatan.
+Bukti harus semetode dengan baseline — angka runtime dari `ps-perf-probe.py` (file probe dan versi yang sama) atau `scripts/ps-profile-summary.py`, patokan statis dari `scripts/ps-hotspot-scan.py` — dan dibandingkan dengan blok baseline di `<module-path>/.psm-optimize-plan.md`, bukan dari ingatan.
+
+- **Baseline punya angka perf-probe** — jalankan ulang `ps-perf-probe.py` dengan `.psm-perf-probes.json` yang sama di versi yang sama, bandingkan per op dan per alur. Syarat lolos: guard tetap lolos (target masih bekerja), median cold ms atau query op yang dioptimasi turun melewati sebaran min–max baseline-nya, dan tak ada op/alur lain yang naik melewati sebarannya. Selisih di dalam sebaran = tak terbukti membaik, bukan membaik.
 
 - **Baseline punya angka profiler** — ukur ulang dengan profiler yang sama, ringkas via `ps-profile-summary.py` yang sama, bandingkan JSON-nya dengan baseline. Syarat lolos: metrik membaik.
 - **Statis, kelas N+1 / hook berat** — jalankan ulang `ps-hotspot-scan.py`. Syarat lolos: jumlah kandidat (query-in-loop / hook berat) turun terhadap baseline.
