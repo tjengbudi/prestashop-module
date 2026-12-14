@@ -68,7 +68,7 @@ psm_e2e_browser_mode:
 psm_e2e_extra_modules:
   description: "Folder module pendamping Lapis 4 (mis. bankwire), dipisah koma; relatif terhadap root project."
 psm_incremental_classes:
-  description: "Kelas perubahan (css-js, tpl) yang boleh melewati rerun Lapis 2/5 di mode harian."
+  description: "Kelas perubahan (css-js, tpl, scenario-spec) yang boleh melewati rerun lapis di mode harian."
 psm_language_guard_words:
   description: "Kata penanda bahasa/dialek yang tak diminta (penjaga bahasa omp); biasanya di config.user.yaml."
 

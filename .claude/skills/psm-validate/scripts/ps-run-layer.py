@@ -225,6 +225,12 @@ SCENARIO_SHARDS_FLAG = "--scenario-shards"
 SCENARIO_SHARD_FLAG = "--scenario-shard"   # = ps-flashlight-run SCENARIO_SHARD_FLAG (shard 0)
 SCENARIO_CHILD_SHARD_FLAG = "--shard"      # = ps-scenario-run --shard (shard 1..N-1)
 SCENARIO_SHARD_MIN = 40  # skenario minimum per shard: di bawahnya boot tambahan tak sepadan
+# Run Lapis 5 sebagian (run-phases.md > Pakai ulang per skenario): bila sejak bukti lama hanya spec
+# tests/scenarios/*.json yang berubah, hanya spec berubah/baru + yang dulu tak lulus dijalankan;
+# hasil lama lainnya digabung ke bukti baru (ps-scenario-run.merge_reused) sebelum dicap.
+SCENARIO_REUSE_FLAG = "--scenario-reuse"
+SCENARIO_ONLY_FLAG = "--scenario-only-file"   # = ps-flashlight-run (anak gabungan)
+SCENARIO_CHILD_ONLY_FLAG = "--only-file"      # = ps-scenario-run
 # Run gabungan: container shard 0 juga menjalankan phpstan (bankwire 9.1 ~25 dtk ≈ 1-2 skenario),
 # jadi ia melewati sekian putaran pertama pembagian (ps-scenario-run.shard_of) — semua shard
 # selesai berdekatan alih-alih shard 0 tertinggal ~1 menit.
@@ -266,14 +272,17 @@ RESERVED_PASSTHROUGH = ("--versions", "-o", "--output", "--cleanup-orphans", "--
                         "--engines", "--run-id", "--slot-cost", "--progress-append",
                         "--sequential-browsers", "--engine-worker", "--tier", "--scenarios",
                         "--keep-warm", "--use-warm", "--warm-owner", "--warm-ttl",
-                        WITH_SCENARIOS_FLAG, SCENARIO_SHARD_FLAG, SCENARIO_CHILD_SHARD_FLAG)
+                        WITH_SCENARIOS_FLAG, SCENARIO_SHARD_FLAG, SCENARIO_CHILD_SHARD_FLAG,
+                        SCENARIO_ONLY_FLAG, SCENARIO_CHILD_ONLY_FLAG, SCENARIO_REUSE_FLAG)
 # Panjang singkatan awalan MINIMUM per flag reserved (default 4, mis. `--co`). `--tier` baru
 # tertangkap mulai `--tie`: `--ti` adalah singkatan `--timeout` milik anak yang sah dan harus
 # tetap sampai ke anak. `--scenarios` baru mulai `--sce`, supaya `--scr…` tetap sampai ke
 # `--screenshot-dir` anak.
 RESERVED_MIN_PREFIX = {"--tier": len("--tie"), "--scenarios": len("--sce"),
                        SCENARIO_CHILD_SHARD_FLAG: len("--sha"),
-                       SCENARIO_SHARD_FLAG: len("--scenario-")}
+                       SCENARIO_SHARD_FLAG: len("--scenario-"),
+                       SCENARIO_ONLY_FLAG: len("--scenario-"),
+                       SCENARIO_REUSE_FLAG: len("--scenario-")}
 
 DEFAULT_JOBS = 3  # Lapis 2/5: tiap job mem-boot container PS + DB
 # Lapis 4: admisi per SLOT sedaemon (cell-contract.md > Config keys > psm_e2e_slots), bukan
@@ -846,7 +855,7 @@ RECORD_KEYS = (
     "bo_authed", "findings", "inconclusive", "authored_assertions", "scenario_notes",
     "browser_notes", "parallel_only", "console_errors", "screenshots", "scenario_spans",
     "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "extra_modules",
-    "skipped_scenarios", "boot_wall_clock", "boot_log")
+    "skipped_scenarios", "boot_wall_clock", "boot_log", "code_fingerprint")
 # Field level-versi anak, disalin ke SETIAP rekaman versi itu (browser-unavailable termasuk).
 VERSION_KEYS = ("run_id", "boot", "boot_id", "boot_phases", "boot_wall_clock", "boot_log",
                 "image_tag", "browser_mode", "errors", "install", "scenario_notes",
@@ -1109,7 +1118,8 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
         for k in CELL_KEYS:
             rec[k] = cell.get(k)
     rec.update(version=ver, browser=engine, session=ctx["session"],
-               source_fingerprint=ctx["fingerprint"], job_id=ctx["job_id"],
+               source_fingerprint=ctx["fingerprint"],
+               code_fingerprint=ctx.get("code_fingerprint"), job_id=ctx["job_id"],
                tier=ctx["tier"], keeper_boot=keeper_boot)
     child_set = cell is not None and (
         cell.get("state") == "not-run"
@@ -1264,6 +1274,9 @@ def _e2e_input(args, extra, fl, log):
         raise InputError("module pendamping ditolak ps-e2e-run (lihat pesan di atas)") from None
     try:
         fingerprint = pl.e2e_fingerprint(args.module, args.reports_dir, extras)
+        # Sidik tanpa file kelas inert-E2E (scenario-spec): plan/agregat memakai ulang rekaman
+        # ini lintas perubahan spec skenario saja bila kelasnya dinyalakan.
+        code_fingerprint = pl.e2e_code_fingerprint(args.module, args.reports_dir, extras)
     except pl.PlanInputError as e:
         raise InputError(str(e)) from None
     requested = None
@@ -1282,7 +1295,8 @@ def _e2e_input(args, extra, fl, log):
         except Exception as e:  # noqa: BLE001 — config tak terbaca dsb. = error input
             raise InputError(f"--warm: nilai yang diminta keeper tak bisa dihitung: {e}") from None
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
-            "fingerprint": fingerprint, "slots": slots, "startup_timeout": startup_timeout,
+            "fingerprint": fingerprint, "code_fingerprint": code_fingerprint,
+            "slots": slots, "startup_timeout": startup_timeout,
             "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
             "warm_requested": requested, "browser_mode": cfg["browser_mode"]}
 
@@ -1563,6 +1577,7 @@ class _SlotRun:
         self.slots = inp["slots"]
         self.limit = max(0, inp["startup_timeout"])
         self.ctx = {"session": args.session, "fingerprint": inp["fingerprint"],
+                    "code_fingerprint": inp.get("code_fingerprint"),
                     "job_id": job_id, "run_id": fl.RUN_ID, "tags": inp["tags"],
                     "tier": inp["tier"]}
         self.claim_of = {u: uuid.uuid4().hex[:12] for u in self.units}
@@ -3059,6 +3074,13 @@ def main(argv=None):
                          "`auto` (default: anggaran psm_e2e_slots dibagi versi run ini, >= "
                          f"{SCENARIO_SHARD_MIN} skenario per container) atau bilangan bulat >= 1 "
                          "(1 = tanpa pembagian). Bukti digabung jadi satu file per versi.")
+    ap.add_argument(SCENARIO_REUSE_FLAG, action="store_true",
+                    help="Lapis scenario / flashlight,scenario saja (bukan --merge-only; plan "
+                         "`scenario_reuse`): bila sejak bukti Lapis 5 lama hanya spec "
+                         "tests/scenarios/*.json yang berubah, jalankan hanya spec berubah/baru + "
+                         "yang dulu tak lulus, lalu gabungkan hasil lama yang lain ke bukti baru. "
+                         "Versi yang tak memenuhi syarat jalan penuh (alasan di stderr). Jangan "
+                         "dipakai di mode rilis.")
     ap.add_argument("--reports-dir", required=True,
                     help="Folder laporan (psm_reports_dir). Nama file lapis DITURUNKAN dari "
                          "module & lapis — tak bisa diketik, supaya bukti tak bisa mendarat "
@@ -3099,6 +3121,11 @@ def main(argv=None):
     if args.scenario_shards is not None and (args.merge_only or args.layer not in
                                              ("scenario", COMBINED_LAYER)):
         log(f"error: {SCENARIO_SHARDS_FLAG} hanya untuk --layer scenario atau {COMBINED_LAYER} "
+            "(bukan --merge-only)")
+        return 2
+    if args.scenario_reuse and (args.merge_only or args.layer not in
+                                ("scenario", COMBINED_LAYER)):
+        log(f"error: {SCENARIO_REUSE_FLAG} hanya untuk --layer scenario atau {COMBINED_LAYER} "
             "(bukan --merge-only)")
         return 2
     if args.layer == COMBINED_LAYER and args.merge_only:
@@ -3266,19 +3293,23 @@ def shard_arg(k, shards, skip0=0):
 
 
 def plan_scenario_shards(script, module_path, versions, out_dir, extra, shards, reports_dir,
-                         job_id, skip0=0):
+                         job_id, skip0=0, only_files=None):
     """Anak shard 1..N-1 tiap versi: [(kunci, cmd, out)], kunci `<ver>#s<k>`, plus
     {ver: [(kunci, out, log)]}. Murni. Shard 0 = anak utama versi itu (flashlight gabungan atau
-    ps-scenario-run), dgn log kemajuan versi yang biasa."""
+    ps-scenario-run), dgn log kemajuan versi yang biasa. `shards` = int (semua versi) atau
+    {ver: int}; `only_files` = {ver: path JSON list} untuk versi yang dijalankan sebagian."""
     plan, per_ver = [], {}
     for ver in versions:
         per_ver[ver] = []
-        for k in range(1, shards):
+        n = shards.get(ver, 1) if isinstance(shards, dict) else shards
+        only = ([SCENARIO_CHILD_ONLY_FLAG, only_files[ver]]
+                if only_files and ver in only_files else [])
+        for k in range(1, n):
             key = f"{ver}#s{k}"
             out = str(Path(out_dir) / f"{ver}.s{k}.json")
             log_k = progress_file(reports_dir, module_path, "scenario", f"{ver}-s{k}")
             cmd = ["uv", "run", str(script), str(module_path), "--versions", ver, "-o", out,
-                   *extra, SCENARIO_CHILD_SHARD_FLAG, shard_arg(k, shards, skip0),
+                   *extra, *only, SCENARIO_CHILD_SHARD_FLAG, shard_arg(k, n, skip0),
                    "--progress-file", log_k,
                    "--job-id", job_id]
             plan.append((key, cmd, out))
@@ -3325,6 +3356,62 @@ def merge_scenario_shards(scen, plan, per_ver, codes, log):
     return scodes
 
 
+def scenario_reuse_plan(pl, scen, args, versions, manifest, mod_name, scenarios, log):
+    """{ver: subset} versi yang Lapis 5-nya dijalankan sebagian (pl.scenario_reuse_for atas bukti
+    lama yang AKAN ditimpa run ini). subset + `tag` (image bukti lama, dicek merge_reused) +
+    `count` (skenario yang benar-benar terpilih). Versi lain jalan penuh; alasannya ke log."""
+    out, cache = {}, {}
+    for ver in versions:
+        path = (per_version_file(args.reports_dir, args.module, "scenario", ver)
+                if args.per_version else layer_file(args.reports_dir, args.module, "scenario"))
+        if path not in cache:
+            try:
+                cache[path] = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                cache[path] = None
+        payload = cache[path]
+        if not isinstance(payload, dict):
+            log(f"versi {ver}: Lapis 5 penuh (bukti lama tak ada/tak terbaca)")
+            continue
+        sub, why = pl.scenario_reuse_for(payload, [ver], manifest, args.reports_dir,
+                                         mod_name)[ver]
+        runnable = scen.select_only(scenarios, sub["only"]) if sub is not None else []
+        if sub is not None and not runnable:
+            sub, why = None, "tak satu pun spec yang perlu dijalankan lolos discover"
+        if sub is None:
+            log(f"versi {ver}: Lapis 5 penuh ({why})")
+            continue
+        sub.update(tag=((payload.get("versions") or {}).get(ver) or {}).get("tag"),
+                   count=len(runnable))
+        out[ver] = sub
+        log(f"versi {ver}: Lapis 5 sebagian — {len(runnable)} skenario dijalankan, "
+            f"{len(sub['reuse'])} dipakai ulang dari bukti {sub['from_fingerprint'][:12]} "
+            f"(spec berubah/baru/dihapus: {len(sub['changed'])})")
+    return out
+
+
+def merge_scenario_reuse(scen, plan, subsets, codes, log):
+    """Gabungkan hasil lama ke bukti Lapis 5 tiap versi sebagian (file anak utama, sesudah shard
+    digabung) sebelum settle_layer mencapnya. Gagal gabung (run sebagian tak bersih, image lain)
+    -> file versi itu DIHAPUS: versi `missing`, bukan bukti separuh yang tampak lengkap."""
+    for ver, _cmd, out in plan:
+        sub = subsets.get(ver)
+        if sub is None or codes.get(ver) == 2:
+            continue
+        try:
+            payload = json.loads(Path(out).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        why = scen.merge_reused(payload, ver, sub) if isinstance(payload, dict) else "bukan objek"
+        if why:
+            log(f"versi {ver}: hasil lama Lapis 5 tak digabung ({why}) — versi ini tak berbukti; "
+                f"ulangi tanpa {SCENARIO_REUSE_FLAG}")
+            with contextlib.suppress(OSError):
+                Path(out).unlink()
+            continue
+        Path(out).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def has_scenario_specs(module):
     """True bila module mengapalkan `tests/scenarios/*.json` (apa pun isinya — spec cacat tetap
     dilaporkan Lapis 5 lewat `scenario_notes`, seperti run mandiri)."""
@@ -3352,7 +3439,7 @@ def run_layers(args, versions, extra, log):
         return 2
 
     fl = flashlight()
-    shards = 1
+    scen = scenarios = requested = None
     if "scenario" in layers:
         try:
             requested = parse_scenario_shards(args.scenario_shards)
@@ -3360,9 +3447,7 @@ def run_layers(args, versions, extra, log):
             log(f"error: {e}")
             return 2
         scen = _sibling("ps-scenario-run.py", "ps_scenario_run")
-        n_scen = len(scen.discover_scenarios(Path(args.module).resolve())[0])
-        slots = config_slots(args.config, fl)
-        shards = scenario_shards(n_scen, len(versions), slots, requested)
+        scenarios = scen.discover_scenarios(Path(args.module).resolve())[0]
     label = COMBINED_JOB_LABEL if len(layers) > 1 else layers[0]
     job_id = args.job_id or fl.make_job_id(Path(args.module).resolve().name, label)
     if not fl.valid_job_id(job_id):
@@ -3386,6 +3471,22 @@ def run_layers(args, versions, extra, log):
         return 2
     pl.save_manifest(args.reports_dir, mod_name, layers_fp, layers_manifest)
 
+    # Run Lapis 5 sebagian: dihitung SEBELUM bukti lama ditimpa (settle_layer), dgn fungsi plan
+    # yang sama (pl.scenario_reuse_for) — jadi runner tak bergantung pada daftar yang diketik.
+    subsets = (scenario_reuse_plan(pl, scen, args, versions, layers_manifest, mod_name,
+                                   scenarios, log)
+               if scen is not None and args.scenario_reuse else {})
+    # Container Lapis 5 per versi: versi sebagian dihitung atas subset-nya, versi penuh atas
+    # semua skenario — satu versi penuh tak boleh terjepit ke 1 container karena versi lain kecil.
+    shard_by_ver = {}
+    if scen is not None:
+        slots = config_slots(args.config, fl)
+        for ver in versions:
+            n_ver = subsets[ver]["count"] if ver in subsets else len(scenarios)
+            shard_by_ver[ver] = scenario_shards(n_ver, len(versions), slots, requested)
+    shards = max(shard_by_ver.values(), default=1)
+    n_scen = len(scenarios) if scenarios is not None else 0
+
     # Direktori bukti dibuat manual, bukan lewat context manager: pada kegagalan pasca-spawn
     # ia SENGAJA dipertahankan. Run empat lapis bisa berarti puluhan menit boot Docker, dan
     # membuang seluruhnya karena satu anak menulis payload cacat membuat kegagalan itu tak
@@ -3407,11 +3508,26 @@ def run_layers(args, versions, extra, log):
             log("lapis flashlight+scenario: SATU container per versi — install, snapshot DB "
                 "Lapis 5, phpstan, lalu skenario; tiap lapis menulis file buktinya sendiri")
         log(f"log kemajuan: {progress_file(args.reports_dir, args.module, layers[0], '<versi>')}")
+        only_files = {}
+        if subsets:
+            # Anak utama tiap versi sebagian menerima daftar skenarionya (gabungan: lewat
+            # ps-flashlight-run; mandiri: ps-scenario-run). Shard 1..N-1 menerimanya di bawah.
+            only_flag = SCENARIO_ONLY_FLAG if len(layers) > 1 else SCENARIO_CHILD_ONLY_FLAG
+            for ver, sub in subsets.items():
+                only_files[ver] = str(Path(tmp) / f"only-{ver}.json")
+                Path(only_files[ver]).write_text(json.dumps(sub["only"]), encoding="utf-8")
+            plan = [(ver, [*cmd, only_flag, only_files[ver]] if ver in only_files else cmd, out)
+                    for ver, cmd, out in plan]
+            plans = {**plans, layers[0]: plan}
+            if len(layers) > 1:
+                plans["scenario"] = [(ver, cmd, plans["scenario"][i][2])
+                                     for i, (ver, cmd, _o) in enumerate(plan)]
         shard_plan, per_ver = [], {}
         if shards > 1:
             flag0 = ([SCENARIO_SHARD_FLAG] if len(layers) > 1 else [SCENARIO_CHILD_SHARD_FLAG])
             skip0 = COMBINED_SHARD0_SKIP if len(layers) > 1 else 0
-            plan = [(ver, [*cmd, *flag0, shard_arg(0, shards, skip0), "--progress-append"], out)
+            plan = [(ver, [*cmd, *flag0, shard_arg(0, shard_by_ver[ver], skip0),
+                           "--progress-append"] if shard_by_ver[ver] > 1 else cmd, out)
                     for ver, cmd, out in plan]
             plans = {**plans, layers[0]: plan}
             if len(layers) > 1:
@@ -3421,15 +3537,19 @@ def run_layers(args, versions, extra, log):
             sdir.mkdir()
             shard_plan, per_ver = plan_scenario_shards(
                 _HERE / PARALLEL_LAYERS["scenario"], args.module, versions, sdir,
-                scenario_passthrough(extra) if len(layers) > 1 else extra, shards,
-                args.reports_dir, job_id, skip0)
+                scenario_passthrough(extra) if len(layers) > 1 else extra, shard_by_ver,
+                args.reports_dir, job_id, skip0, only_files=only_files)
             for ver in versions:
+                if shard_by_ver[ver] < 2:
+                    continue
                 # Baris pembuka log versi: ps-watch ikut memantau log shard yang disebut di sini
                 # (anak utama memakai --progress-append, jadi baris ini bertahan).
                 fl.progress_to(progress_file(args.reports_dir, args.module, layers[0], ver), ver,
-                               "SHARDS", str(shards),
+                               "SHARDS", str(shard_by_ver[ver]),
                                ",".join(lg for _k, _o, lg in per_ver[ver]), truncate=True)
-            log(f"lapis scenario: {n_scen} skenario dibagi {shards} container per versi "
+            split = (str(shards) if len(set(shard_by_ver.values())) == 1 else
+                     ", ".join(f"{v}={n}" for v, n in shard_by_ver.items()))
+            log(f"lapis scenario: {n_scen} skenario dibagi {split} container per versi "
                 f"(anggaran slot {slots} / {len(versions)} versi, >= {SCENARIO_SHARD_MIN} "
                 f"skenario per shard); log shard: "
                 f"{progress_file(args.reports_dir, args.module, 'scenario', '<versi>-s<k>')}")
@@ -3442,6 +3562,8 @@ def run_layers(args, versions, extra, log):
         if shards > 1:
             layer_codes["scenario"] = merge_scenario_shards(
                 scen, plans["scenario"], per_ver, codes, log)
+        if subsets:
+            merge_scenario_reuse(scen, plans["scenario"], subsets, layer_codes["scenario"], log)
         rcs = []
         for layer in layers:
             rc, kept = settle_layer(args, layer, plans[layer], layer_codes[layer], versions,

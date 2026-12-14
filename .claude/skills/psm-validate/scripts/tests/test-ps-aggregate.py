@@ -1645,6 +1645,29 @@ def main():
         ok &= check("canary ' 8.1 : Firefox ' sah -> diterima, ready True",
                     rc == 0 and out is not None and out["ready"] is True)
 
+    # Kelas scenario-spec: rekaman E2E ber-code_fingerprint sama tetap sah sesudah spec skenario
+    # berubah — HANYA bila kelasnya menyala dan bukan mode rilis (sama dgn plan).
+    with tempfile.TemporaryDirectory() as td:
+        env = Env(td, versions="9.1")
+        sd = env.m / "tests" / "scenarios"
+        sd.mkdir(parents=True)
+        (sd / "a.json").write_text('{"name": "a"}', encoding="utf-8")
+        fp0 = pl.e2e_fingerprint(env.m, env.rep)
+        cfp = pl.e2e_code_fingerprint(env.m, env.rep)
+        for b in BR:
+            env.add("9.1", b, _rec("9.1", b, fp0, code_fingerprint=cfp))
+        (sd / "a.json").write_text('{"name": "a", "note": "fix"}', encoding="utf-8")
+        rc, err, off = env.run()
+        on_cfg = _write_cfg(env.root / "on.json", "9.1", psm_incremental_classes="scenario-spec")
+        rc2, err2, on = env.run("--config", on_cfg, config=False)
+        rc3, err3, rel = env.run("--config", on_cfg, "--release", "--session", SESSION,
+                                 config=False)
+        ok &= check("scenario-spec: kelas mati -> E2E basi (ready False); menyala -> ready True; "
+                    "--release -> tetap basi",
+                    off is not None and off["ready"] is False
+                    and on is not None and on["ready"] is True
+                    and rel is not None and rel["ready"] is False)
+
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

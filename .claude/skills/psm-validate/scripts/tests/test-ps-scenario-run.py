@@ -440,6 +440,60 @@ def test_shards():
     mm = mod.merge_shards([_shard_payload("9.1", ["a"], srcs), skipped])
     ok &= check("merge_shards: versi yang tak dimuat SEMUA shard dijatuhkan (bukti separuh)",
                 mm["versions"] == {})
+
+    # --- run sebagian: select_only, read_only_file, merge_reused ---
+    scs = [dict(_scen(name=n), source=f"{n}.json") for n in ("a", "b", "c", "d")]
+    ok &= check("select_only: urutan discover dipertahankan, source tak dikenal diabaikan",
+                [x["name"] for x in mod.select_only(scs, ["d.json", "b.json", "zz.json"])]
+                == ["b", "d"])
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "only.json"
+        f.write_text('["a.json"]', encoding="utf-8")
+        ok &= check("read_only_file: list nama terbaca", mod.read_only_file(f) == ["a.json"])
+        bad = []
+        for raw in ("[]", '{"a": 1}', "[1]", "nope"):
+            f.write_text(raw, encoding="utf-8")
+            try:
+                mod.read_only_file(f)
+            except ValueError:
+                bad.append(raw)
+        ok &= check("read_only_file: kosong / bukan list / bukan string / JSON rusak -> ValueError",
+                    len(bad) == 4)
+    res = lambda n, ok_=True: {"name": n, "source": f"{n}.json", "ok": ok_,  # noqa: E731
+                               "conclusive": True, "steps": []}
+
+    def _partial(**kw):
+        v = {"tag": "9.1.4-nginx", "install": {"ok": True}, "errors": [], "inconclusive": [],
+             "pass": True, "conclusive": True, "scenarios": [res("b"), res("d")]}
+        v.update(kw)
+        return {"scenario_sources": ["a.json", "b.json", "c.json", "d.json"],
+                "versions": {"9.1": v}}
+    sub = {"reuse": [res("a"), dict(res("c"), reused_from={"source_fingerprint": "f0",
+                                                            "session": "s0"})],
+           "from_fingerprint": "f1", "from_session": "s1", "tag": "9.1.4-nginx"}
+    pay = _partial()
+    why = mod.merge_reused(pay, "9.1", sub)
+    v = pay["versions"]["9.1"]
+    ok &= check("merge_reused: hasil lama tergabung urut scenario_sources; reused_from lama "
+                "dipertahankan (rantai)",
+                why is None and [x["name"] for x in v["scenarios"]] == ["a", "b", "c", "d"]
+                and v["scenarios"][0]["reused_from"] == {"source_fingerprint": "f1",
+                                                         "session": "s1"}
+                and v["scenarios"][2]["reused_from"]["source_fingerprint"] == "f0"
+                and "reused_from" not in v["scenarios"][1])
+    ok &= check("merge_reused: scenario_reuse {ran 2, reused 2, sesi asal}, pass tak berubah",
+                v["scenario_reuse"] == {"ran": 2, "reused": 2, "from_fingerprint": "f1",
+                                        "sessions": ["s0", "s1"]}
+                and v["pass"] is True)
+    for name, kw in (("image lain", {"tag": "9.1.5-nginx"}),
+                     ("install gagal", {"install": {"ok": False}}),
+                     ("error run", {"errors": ["snapshot gagal"]})):
+        pay = _partial(**kw)
+        why = mod.merge_reused(pay, "9.1", sub)
+        ok &= check(f"merge_reused: {name} -> tak digabung, beralasan",
+                    bool(why) and len(pay["versions"]["9.1"]["scenarios"]) == 2)
+    ok &= check("merge_reused: versi absen -> beralasan",
+                bool(mod.merge_reused({"versions": {}}, "9.1", sub)))
     return ok
 
 

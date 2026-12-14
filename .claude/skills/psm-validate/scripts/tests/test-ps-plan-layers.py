@@ -1373,9 +1373,14 @@ def test_shadow_plan():
     print("\n== mode bayangan (plan) ==")
     ok = True
     classes = mod.load_change_classes()
-    ok &= check("kelas bawaan: css-js & tpl, stale memuat static",
-                [c["id"] for c in classes] == ["css-js", "tpl"]
+    ok &= check("kelas bawaan: css-js, tpl, scenario-spec; stale memuat static",
+                [c["id"] for c in classes] == ["css-js", "tpl", "scenario-spec"]
                 and all("static" in c["stale"] for c in classes))
+    ok &= check("kelas bawaan: css-js/tpl tetap membasikan Lapis 3 & E2E; scenario-spec hanya "
+                "static + scenario",
+                all({"adversarial", "e2e"} <= set(c["stale"]) for c in classes[:2])
+                and classes[2]["stale"] == ["static", "scenario"]
+                and mod.e2e_inert_classes(classes) == {"scenario-spec"})
     ok &= check("classify: css/js/tpl masuk kelasnya; php di views/templates & tpl di luar "
                 "views -> di luar kelas",
                 mod.classify_file("views/css/front.css", classes) == "css-js"
@@ -1488,6 +1493,180 @@ def test_shadow_plan():
         ok &= check("CLI: PHP ikut berubah -> rerun walau tpl menyala, shadow blocking PHP",
                     e.get("reuse") is False and e["shadow"]["would_reuse"] is False
                     and "mymod.php" in e["shadow"]["blocking"])
+    return ok
+
+
+def test_scenario_spec_reuse():
+    """Run Lapis 5 sebagian + kelas scenario-spec (Lapis 2 bayangan, Lapis 3 & E2E ikut saklar)."""
+    print("\n== spec skenario: run sebagian & kelas scenario-spec ==")
+    ok = True
+    ok &= check("is_scenario_spec: hanya tests/scenarios/<nama>.json (tak rekursif)",
+                mod.is_scenario_spec("tests/scenarios/a.json")
+                and not mod.is_scenario_spec("tests/scenarios/fx/a.json")
+                and not mod.is_scenario_spec("tests/scenarios/a.sql")
+                and not mod.is_scenario_spec("tests/e2e/a.json"))
+    S = "tests/scenarios/"
+    old = {"mymod.php": "f:1", S + "a.json": "f:a", S + "b.json": "f:b", S + "c.json": "f:c",
+           S + "d.json": "f:d"}
+    res = lambda n, ok_=True, c=True: {"name": n, "source": f"{n}.json", "ok": ok_,  # noqa: E731
+                                       "conclusive": c, "steps": []}
+    entry = {"install": {"ok": True}, "errors": [],
+             "scenarios": [res("a"), res("b"), res("c", ok_=False), res("d", c=False)]}
+    new = dict(old, **{S + "b.json": "f:b2", S + "e.json": "f:e"})
+    sub, why = mod.scenario_subset(entry, old, new)
+    ok &= check("subset: spec b berubah + e baru + c gagal + d tak konklusif -> dijalankan; a "
+                "dipakai ulang",
+                why is None and sub["only"] == ["b.json", "c.json", "d.json", "e.json"]
+                and [x["name"] for x in sub["reuse"]] == ["a"]
+                and sub["changed"] == ["b.json", "e.json"])
+    gone = {k: v for k, v in new.items() if k != S + "a.json"}
+    sub, _w = mod.scenario_subset(entry, old, gone)
+    ok &= check("subset: spec yang dihapus tak dipakai ulang & tercatat changed",
+                sub is None or ("a.json" in sub["changed"]
+                                and all(x["source"] != "a.json" for x in sub["reuse"])))
+    for name, nw, ent in (
+            ("PHP ikut berubah", dict(new, **{"mymod.php": "f:2"}), entry),
+            ("fixture sub-folder berubah", dict(old, **{S + "fx/x.json": "f:x"}), entry),
+            ("install lama gagal", new, dict(entry, install={"ok": False})),
+            ("bukti lama ber-error", new, dict(entry, errors=["snapshot gagal"])),
+            ("tak ada yang lulus", new, dict(entry, scenarios=[res("a", ok_=False)])),
+            ("hanya spec dihapus", {k: v for k, v in old.items() if k != S + "c.json"},
+             dict(entry, scenarios=[res("a"), res("b"), res("d")]))):
+        sub, why = mod.scenario_subset(ent, old, nw)
+        ok &= check(f"subset: {name} -> penuh ({why})", sub is None and bool(why))
+    dup = dict(entry, scenarios=[res("a"), res("a"), res("b"), res("c")])
+    sub, _w = mod.scenario_subset(dup, old, dict(old, **{S + "b.json": "f:b2"}))
+    ok &= check("subset: source dgn dua hasil (nama ganda) tak dipakai ulang",
+                sub is not None and "a.json" in sub["only"])
+    ok &= check("gerbang rilis: entri ber-scenario_reuse ditolak",
+                "dipakai ulang" in (mod.release_gate_reason(
+                    {"versions": {"9.1": {"evidence": {"session": SESSION,
+                                                       "source_fingerprint": "x"},
+                                          "scenario_reuse": {"reused": 1}}}},
+                    ["9.1"], SESSION, "x") or ""))
+
+    # E2E: code_fingerprint abai spec skenario, tidak abai PHP; view
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        (m / "tests" / "scenarios").mkdir(parents=True)
+        spec = m / "tests" / "scenarios" / "a.json"
+        spec.write_text('{"name": "a"}', encoding="utf-8")
+        reports = root / "reports"
+        reports.mkdir()
+        cfp0, fp0 = mod.e2e_code_fingerprint(m, reports), mod.e2e_fingerprint(m, reports)
+        spec.write_text('{"name": "a", "note": "x"}', encoding="utf-8")
+        cfp1, fp1 = mod.e2e_code_fingerprint(m, reports), mod.e2e_fingerprint(m, reports)
+        (m / "mymod.php").write_text("<?php // 2", encoding="utf-8")
+        ok &= check("e2e_code_fingerprint: spec skenario berubah -> sama (source_fp berubah); "
+                    "PHP berubah -> beda",
+                    cfp0 == cfp1 and fp0 != fp1
+                    and mod.e2e_code_fingerprint(m, reports) != cfp1)
+        hist = {"9.1:chromium": [_rec("9.1", "chromium", fp0, code_fingerprint=cfp0),
+                                 _rec("9.1", "chromium", fp0)]}
+        view = mod.incremental_e2e_view(hist, fp1, cfp1)["9.1:chromium"][0]
+        ok &= check("incremental_e2e_view: rekaman ber-code_fingerprint sama dibaca bercap "
+                    "sekarang (incremental_from), rekaman lama tanpa field tak tersentuh",
+                    view[0]["source_fingerprint"] == fp1 and view[0]["incremental_from"] == fp0
+                    and view[1]["source_fingerprint"] == fp0)
+        ok &= check("e2e_incremental_active: hanya bila semua kelas inert menyala & bukan rilis",
+                    mod.e2e_incremental_active(mod.load_change_classes(), {"scenario-spec"})
+                    and not mod.e2e_incremental_active(mod.load_change_classes(), {"tpl"})
+                    and not mod.e2e_incremental_active(mod.load_change_classes(),
+                                                       {"scenario-spec"}, release=True))
+
+    # CLI: bukti Lapis 2/3/5 + E2E atas isi lama; lalu HANYA spec skenario yang berubah
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        sd = m / "tests" / "scenarios"
+        sd.mkdir(parents=True)
+        for n in ("a", "b", "c"):
+            (sd / f"{n}.json").write_text(json.dumps({"name": n}), encoding="utf-8")
+        reports = root / "reports"
+        reports.mkdir()
+        fp0, man0 = mod.file_manifest(m, reports)
+        mod.save_manifest(reports, "mymod", fp0, man0)
+        tag = mod.fl.resolve_tag(mod.fl.parse_tag_map(None, None), "9.1")
+        fl_ = {"versions": {"9.1": {"pass": True, "tag": tag}}}
+        mod.stamp_versions(fl_, fp0, SESSION)
+        (reports / "mymod-flashlight-9.1.json").write_text(json.dumps(fl_), encoding="utf-8")
+        sc = {"layer": "scenario", "scenario_sources": ["a.json", "b.json", "c.json"],
+              "versions": {"9.1": {"pass": False, "conclusive": True, "tag": tag,
+                                   "install": {"ok": True}, "errors": [], "inconclusive": [],
+                                   "scenarios": [res("a"), res("b"), res("c", ok_=False)]}}}
+        mod.stamp_versions(sc, fp0, SESSION)
+        (reports / "mymod-scenario-9.1.json").write_text(json.dumps(sc), encoding="utf-8")
+        (reports / "mymod-adversarial.json").write_text(json.dumps(
+            {"versions": ["9.1"], "findings": [],
+             "reviewed": {"session": SESSION, "layers_fingerprint": fp0}}), encoding="utf-8")
+        cfp0 = mod.e2e_code_fingerprint(m, reports)
+        _seed(reports, m, mod.e2e_fingerprint(m, reports), [("9.1", "chromium")],
+              code_fingerprint=cfp0)
+        (sd / "b.json").write_text(json.dumps({"name": "b", "note": "fix"}), encoding="utf-8")
+
+        def _run(*extra, classes=""):
+            c = root / "pcfg.json"
+            c.write_text(json.dumps({"psm_target_versions": "9.1", "psm_e2e_browsers": "chromium",
+                                     "psm_incremental_classes": classes}), encoding="utf-8")
+            r, plan = _plan(m, reports, "--versions", "9.1", "--per-version", "--config",
+                            str(c), *extra)
+            pv = (plan or {}).get("per_version", {}).get("9.1", {})
+            return r, plan, pv.get("layers", {}), pv.get("rerun", [])
+
+        r, plan, lay, rerun = _run()
+        sr = lay.get("scenario", {})
+        ok &= check("CLI: hanya spec b berubah -> Lapis 5 rerun dgn scenario_reuse {run 2 (b, c "
+                    "gagal), reuse 1}",
+                    r.returncode == 0 and sr.get("reuse") is False
+                    and sr.get("scenario_reuse", {}).get("9.1", {}).get("run") == 2
+                    and sr["scenario_reuse"]["9.1"]["reuse"] == 1
+                    and sr["scenario_reuse"]["9.1"]["changed"] == ["b.json"])
+        rc_, canon = _plan(m, reports, "--versions", "9.1", "--config", str(root / "pcfg.json"))
+        ok &= check("CLI kanonik: layers.scenario membawa scenario_reuse (file kanonik tak ada -> "
+                    "tak ada rencana; file per-versi bukan sumbernya)",
+                    rc_.returncode == 0
+                    and "scenario_reuse" not in canon["layers"]["scenario"])
+        cmds = [x["cmd"] for x in plan["next_commands"]["host_layers"]]
+        ok &= check("CLI: next_commands Lapis 5 membawa --scenario-reuse",
+                    any("--scenario-reuse" in c and "flashlight,scenario" in c for c in cmds))
+        ok &= check("CLI: kelas mati -> Lapis 2 bayangan would_reuse [scenario-spec], Lapis 3 "
+                    "bayangan, sel E2E bayangan; semuanya tetap rerun",
+                    lay["flashlight"]["shadow"]["would_reuse"] is True
+                    and lay["flashlight"]["shadow"]["classes"] == ["scenario-spec"]
+                    and plan["adversarial"]["reuse"] is False
+                    and plan["adversarial"]["shadow"]["would_reuse"] is True
+                    and "e2e" in rerun
+                    and (lay["e2e"]["chromium"].get("shadow") or {}).get("would_reuse") is True)
+        r, plan, lay, rerun = _run(classes="scenario-spec")
+        ok &= check("CLI: scenario-spec menyala -> Lapis 2, 3, E2E dipakai ulang; Lapis 5 tetap "
+                    "sebagian; static rerun",
+                    lay["flashlight"].get("incremental") is True
+                    and plan["adversarial"]["reuse"] is True
+                    and plan["adversarial"].get("incremental") is True
+                    and plan["adversarial"]["spawn"] is False
+                    and lay["e2e"]["chromium"]["reuse"] is True
+                    and rerun == ["static", "adversarial", "scenario"]
+                    and "scenario_reuse" in lay["scenario"])
+        cmds = [x["cmd"] for x in plan["next_commands"]["host_layers"]]
+        ok &= check("CLI: Lapis 2 dipakai ulang -> perintah --layer scenario saja + "
+                    "--scenario-reuse",
+                    len(cmds) == 1 and "--layer scenario" in cmds[0]
+                    and "--scenario-reuse" in cmds[0])
+        r, plan, lay, rerun = _run("--release", classes="scenario-spec")
+        ok &= check("CLI --release: tanpa scenario_reuse, tanpa incremental Lapis 2/3/E2E",
+                    "scenario_reuse" not in lay["scenario"]
+                    and lay["flashlight"]["reuse"] is False
+                    and plan["adversarial"]["reuse"] is False
+                    and lay["e2e"]["chromium"]["reuse"] is False)
+        (m / "mymod.php").write_text("<?php // 2", encoding="utf-8")
+        r, plan, lay, rerun = _run(classes="scenario-spec")
+        ok &= check("CLI: PHP ikut berubah -> semua rerun, tanpa scenario_reuse",
+                    "scenario_reuse" not in lay["scenario"]
+                    and "ada file selain spec" in lay["scenario"]["scenario_reuse_skipped"]["9.1"]
+                    and lay["flashlight"]["reuse"] is False
+                    and plan["adversarial"]["reuse"] is False
+                    and lay["e2e"]["chromium"]["reuse"] is False)
     return ok
 
 
@@ -1901,6 +2080,7 @@ def main():
     ok &= test_require_config_cli()
     ok &= test_evidence_and_release()
     ok &= test_shadow_plan()
+    ok &= test_scenario_spec_reuse()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

@@ -462,12 +462,14 @@ def _missing_cell():
 
 
 def evaluate_e2e_cells(reports_dir, module_name, versions, browsers, fingerprint, tag_map,
-                       current_notes, release_session=None):
+                       current_notes, release_session=None, code_fp=None):
     """Semua sel terkonfigurasi -> {ver: {browser: info evaluate_cell}}.
 
     Tanpa `reports_dir` (tanpa --reports-dir + --module) tiap sel `missing`. Error OS saat
     membaca histori -> pl.PlanInputError (CLI: exit 2 menyebut path-nya). `release_session`
-    (gerbang rilis): hanya record sesi itu yang dinilai (pl.release_view).
+    (gerbang rilis): hanya record sesi itu yang dinilai (pl.release_view). `code_fp` (kelas
+    inert-E2E menyala, bukan rilis): rekaman ber-code_fingerprint itu dibaca segar
+    (pl.incremental_e2e_view — titik yang sama dgn plan).
     """
     out = {}
     for ver in versions:
@@ -482,6 +484,9 @@ def evaluate_e2e_cells(reports_dir, module_name, versions, browsers, fingerprint
             if release_session:
                 records, corrupt = pl.release_view({"c": (records, corrupt)},
                                                    release_session)["c"]
+            elif code_fp:
+                records, corrupt = pl.incremental_e2e_view({"c": (records, corrupt)},
+                                                           fingerprint, code_fp)["c"]
             row[b] = evaluate_cell(records, corrupt, fingerprint, tag, current_notes)
         out[ver] = row
     return out
@@ -1106,12 +1111,17 @@ def main():
             layers_fp = pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
             current_notes = pl._e2e_scenario_notes(module_dir)
             shadow_events = pl.read_shadow_log(args.reports_dir, module_dir.name)
-            enabled_classes = (pl.configured_incremental_classes(args.config,
-                                                                 pl.load_change_classes())
-                               if shadow_events else set())
+            change_classes = pl.load_change_classes()
+            enabled_classes = pl.configured_incremental_classes(args.config, change_classes)
+            code_fp = (pl.e2e_code_fingerprint(module_dir, args.reports_dir,
+                                               pl.config_extra_modules(args.config),
+                                               change_classes)
+                       if pl.e2e_incremental_active(change_classes, enabled_classes,
+                                                    release=args.release) else None)
             cells = evaluate_e2e_cells(args.reports_dir, module_dir.name, target_versions,
                                        cfg_browsers, fingerprint, tag_map, current_notes,
-                                       release_session=args.session if args.release else None)
+                                       release_session=args.session if args.release else None,
+                                       code_fp=code_fp)
         else:
             shadow_events, enabled_classes = [], set()
             fingerprint = layers_fp = None

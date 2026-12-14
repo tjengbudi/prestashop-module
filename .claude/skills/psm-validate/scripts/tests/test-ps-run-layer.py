@@ -958,7 +958,7 @@ class ShardChild:
     berisi HANYA skenario shard-nya (round-robin seperti select_shard)."""
 
     def __init__(self, names, fail=(), lost=(), reject=()):
-        self.cmds, self.names = [], list(names)
+        self.cmds, self.names, self.only_seen = [], list(names), []
         self.fail, self.lost, self.reject = set(fail), set(lost), set(reject)
 
     def _shard(self, cmd, flag):
@@ -988,7 +988,13 @@ class ShardChild:
         if (ver, k) in self.lost:
             return 1
         scen = mod._sibling("ps-scenario-run.py", "ps_scenario_run")
-        mine = [x for i, x in enumerate(self.names) if scen.shard_of(i, n, h) == k]
+        names = self.names
+        for flag in ("--only-file", "--scenario-only-file"):
+            if flag in cmd:  # run sebagian: subset dipilih SEBELUM shard (select_only)
+                only = set(json.loads(Path(cmd[cmd.index(flag) + 1]).read_text()))
+                self.only_seen.append((flag, sorted(only)))
+                names = [x for x in names if f"{x}.json" in only]
+        mine = [x for i, x in enumerate(names) if scen.shard_of(i, n, h) == k]
         bad = any(x in self.fail for x in mine)
         Path(spath).write_text(json.dumps({
             "module": "mymod", "layer": "scenario", "docker_available": True, "status": "ran",
@@ -1012,6 +1018,93 @@ def _scen_mod_n(tmp, n):
             json.dumps({"name": f"s{i:02d}", "then": [{"query": "SELECT 1", "expect": "1"}]}),
             encoding="utf-8")
     return m
+
+
+def test_scenario_reuse():
+    """--scenario-reuse: hanya spec berubah/baru + yang dulu gagal dijalankan; hasil lama lain
+    digabung ke bukti baru bercap isi sekarang; perubahan selain spec / image lain -> penuh."""
+    ok = True
+    names = [f"s{i:02d}" for i in range(7)]
+    tags = ["--", "--tag-map", "9.1=9.1.4-nginx,8.1=8.1.6-nginx"]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 7)
+        (Path(m) / "mymod.php").write_text("<?php // v1\n", encoding="utf-8")
+        base = ["--layer", "flashlight,scenario", "--module", m, "--versions", "9.1,8.1",
+                "--reports-dir", rep, "--per-version", "--session", SESSION]
+        rc, _e = _run_main(base + tags, ShardChild(names, fail={"s05"}))
+        old = json.loads((Path(rep) / "mymod-scenario-9.1.json").read_text())
+        old_fp = old["versions"]["9.1"]["evidence"]["source_fingerprint"]
+        ok &= check("reuse: run penuh awal exit 1 (s05 gagal)", rc == 1)
+        d = Path(m) / "tests" / "scenarios"
+        (d / "s02.json").write_text(json.dumps({"name": "s02", "note": "diperbaiki",
+                                                "then": [{"query": "SELECT 2", "expect": "2"}]}),
+                                    encoding="utf-8")
+        (d / "s07.json").write_text(json.dumps({"name": "s07", "then": [
+            {"query": "SELECT 1", "expect": "1"}]}), encoding="utf-8")
+        fake = ShardChild(names + ["s07"])
+        rc, err = _run_main(base + ["--scenario-reuse"] + tags, fake)
+        fls = [c for c in fake.cmds if "ps-flashlight-run.py" in c[2]]
+        only = [o for f, o in fake.only_seen if f == "--scenario-only-file"]
+        ok &= check("reuse: anak gabungan menerima --scenario-only-file = spec berubah/baru + "
+                    "yang dulu gagal (s02, s05, s07), tanpa shard tambahan",
+                    rc == 0 and len(fls) == 2 and len(fake.cmds) == 2
+                    and only == [["s02.json", "s05.json", "s07.json"]] * 2)
+        sp = json.loads((Path(rep) / "mymod-scenario-9.1.json").read_text())
+        v = sp["versions"]["9.1"]
+        reused = [x["name"] for x in v["scenarios"] if x.get("reused_from")]
+        ok &= check("reuse: file Lapis 5 memuat SEMUA skenario urut sumber; 5 dipakai ulang "
+                    "dgn reused_from cap lama",
+                    [x["name"] for x in v["scenarios"]] == names + ["s07"]
+                    and reused == ["s00", "s01", "s03", "s04", "s06"]
+                    and all(x["reused_from"] == {"source_fingerprint": old_fp, "session": SESSION}
+                            for x in v["scenarios"] if x.get("reused_from")))
+        ok &= check("reuse: scenario_reuse {ran 3, reused 5}, evidence = isi sekarang, pass",
+                    v["scenario_reuse"]["ran"] == 3 and v["scenario_reuse"]["reused"] == 5
+                    and v["evidence"]["source_fingerprint"] != old_fp
+                    and v["pass"] is True and sp["pass"] is True)
+        ok &= check("reuse: stderr menyebut run sebagian per versi",
+                    "Lapis 5 sebagian — 3 skenario dijalankan, 5 dipakai ulang" in err)
+        # Kode module berubah -> penuh, tanpa daftar
+        (Path(m) / "mymod.php").write_text("<?php // v2\n", encoding="utf-8")
+        fake = ShardChild(names + ["s07"])
+        rc, err = _run_main(base + ["--scenario-reuse"] + tags, fake)
+        v = json.loads((Path(rep) / "mymod-scenario-9.1.json").read_text())["versions"]["9.1"]
+        ok &= check("reuse: PHP berubah -> Lapis 5 penuh (tanpa only-file), alasan di stderr",
+                    rc == 0 and not any("--scenario-only-file" in c for c in fake.cmds)
+                    and "Lapis 5 penuh (ada file selain spec" in err
+                    and len(v["scenarios"]) == 8 and "scenario_reuse" not in v)
+        # Spec berubah, tapi image berbeda dari bukti lama -> hasil lama tak digabung
+        (d / "s03.json").write_text(json.dumps({"name": "s03", "then": [
+            {"query": "SELECT 3", "expect": "3"}]}), encoding="utf-8")
+        f91 = Path(rep) / "mymod-scenario-9.1.json"
+        prev = json.loads(f91.read_text())
+        prev["versions"]["9.1"]["tag"] = "9.1.3-nginx"  # bukti lama dari image lain
+        f91.write_text(json.dumps(prev), encoding="utf-8")
+        rc, err = _run_main(base + ["--scenario-reuse"] + tags, ShardChild(names + ["s07"]))
+        ok &= check("reuse: image lain -> versi itu tak berbukti (file lama tak ditimpa, "
+                    "exit 1), versi lain tergabung",
+                    rc == 1 and "image berbeda dari bukti lama" in err
+                    and json.loads(f91.read_text())["versions"]["9.1"]["tag"] == "9.1.3-nginx"
+                    and "scenario_reuse" in json.loads((Path(rep) / "mymod-scenario-8.1.json")
+                                                       .read_text())["versions"]["8.1"])
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 3)
+        fake = ShardChild(names[:3])
+        rc, err = _run_main(["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--scenario-reuse"], fake)
+        rc2, _e = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--", "--only-file", "x.json"], fake)
+        ok &= check("reuse: --scenario-reuse di lapis flashlight / --only-file di passthrough -> "
+                    "exit 2 tanpa anak", rc == 2 and rc2 == 2 and not fake.cmds)
+        # Tanpa bukti lama: penuh, mandiri
+        rc, err = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--scenario-reuse"], fake)
+        ok &= check("reuse: bukti lama tak ada -> penuh, exit 0",
+                    rc == 0 and "Lapis 5 penuh (bukti lama tak ada" in err
+                    and not any("--only-file" in c for c in fake.cmds))
+    return ok
 
 
 def test_scenario_shards():
@@ -1313,7 +1406,7 @@ CONTRACT_FIELDS = (
     "browser_notes", "parallel_only", "console_errors", "screenshots", "scenario_spans",
     "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "extra_modules",
     "skipped_scenarios")
-RECORD_FIELDS = set(CONTRACT_FIELDS) | {"boot_wall_clock", "boot_log"}
+RECORD_FIELDS = set(CONTRACT_FIELDS) | {"boot_wall_clock", "boot_log", "code_fingerprint"}
 PL = mod.plan_layers()
 
 
@@ -5677,6 +5770,7 @@ def main():
                      ("test_per_version_persist", test_per_version_persist),
                      ("test_combined_flashlight_scenario", test_combined_flashlight_scenario),
                      ("test_scenario_shards", test_scenario_shards),
+                     ("test_scenario_reuse", test_scenario_reuse),
                      ("test_shadow_events", test_shadow_events),
                      ("test_merge_only", test_merge_only),
                      ("test_modes_exclusive_and_passthrough", test_modes_exclusive_and_passthrough),
