@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "description": "Change classes for psm-validate shadow mode (run-phases.md > Shadow mode). A changed file belongs to a class only when its path starts with one of the class prefixes AND ends with one of its suffixes (case-insensitive). Any changed file outside every class makes every layer rerun. `stale` = the layers a change of this class always reruns; Layers 2 (flashlight) and 5 (scenario) left out of `stale` are the reuse candidates the shadow tests. Layer 1 (static) must always be in `stale` (cheap, and its smarty/JS rules read these files). Layer 4 (E2E) always reruns: its fingerprint covers every non-doc file. A class only skips a rerun after Budi enables it in psm_incremental_classes; until then the plan only prints what it would have reused and the run stays full.",
+    "description": "Change classes for psm-validate shadow mode (run-phases.md > Shadow mode). A changed file belongs to a class only when its path starts with one of the class prefixes AND ends with one of its suffixes (case-insensitive). Any changed file outside every class makes every layer rerun. `stale` = the layers a change of this class always reruns; layers left out of `stale` are the reuse candidates. Layer 1 (static) must always be in `stale` (cheap, and its smarty/JS rules read these files). Shadow events (match/miss) are measured on Layers 2 (flashlight) and 5 (scenario); Layer 3 (adversarial) and Layer 4 (e2e) follow the same class switch without their own measurement, so a class leaves them out of `stale` only when none of their inputs can read its files. Layer 4 reuse goes through the record field `code_fingerprint` (the e2e fingerprint minus the files of every class that leaves e2e out of `stale`), so it applies only when every such class is enabled. A class only skips a rerun after Budi enables it in psm_incremental_classes; until then the plan only prints what it would have reused and the run stays full.",
     "schema": {
-      "classes": "list of {id: [a-z0-9-]+, description, prefixes: [path prefix ending in '/'], suffixes: ['.ext'], stale: subset of static|flashlight|scenario, must include static}"
+      "classes": "list of {id: [a-z0-9-]+, description, prefixes: [path prefix ending in '/'], suffixes: ['.ext'], stale: subset of static|flashlight|adversarial|scenario|e2e, must include static}"
     }
   },
   "classes": [
@@ -11,14 +11,21 @@
       "description": "Front/back-office stylesheets, scripts and images under views/. Never loaded by PHP, the module installer, phpstan or the broken-state scenarios.",
       "prefixes": ["views/css/", "views/js/", "views/img/"],
       "suffixes": [".css", ".js", ".mjs", ".map", ".scss", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"],
-      "stale": ["static"]
+      "stale": ["static", "adversarial", "e2e"]
     },
     {
       "id": "tpl",
       "description": "Smarty templates under views/templates/. Rendered by hooks and controllers (Layer 4), scanned by the smarty rules (Layer 1). Riskier than css-js: an installer that copies templates, or a scenario that overrides a core template, can depend on them — which is what the shadow measures.",
       "prefixes": ["views/templates/"],
       "suffixes": [".tpl"],
-      "stale": ["static"]
+      "stale": ["static", "adversarial", "e2e"]
+    },
+    {
+      "id": "scenario-spec",
+      "description": "Layer 5 broken-state specs under tests/scenarios/ (JSON only; fixtures of other types stay outside every class). Read only by ps-scenario-run and ps-spec-lint: never loaded by PHP, phpstan, the installer's behaviour, the Layer 3 reviewers' subject (the module code) or the Layer 4 browser specs. Layer 5 itself always reruns, but only the changed specs plus the ones not passing before (run-phases.md > Per-scenario reuse).",
+      "prefixes": ["tests/scenarios/"],
+      "suffixes": [".json"],
+      "stale": ["static", "scenario"]
     }
   ]
 }

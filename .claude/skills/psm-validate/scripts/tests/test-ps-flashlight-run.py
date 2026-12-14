@@ -2049,6 +2049,22 @@ def test_combined_with_scenarios():
                         rc == 0 and fp["status"] == "skipped" and sp["status"] == "skipped"
                         and sp["layer"] == "scenario" and sp["scenario_sources"] == ["a.json"]
                         and sp["reason"] == "Docker tidak tersedia" and sp["versions"] == {})
+            only = Path(td) / "only.json"
+            only.write_text('["a.json"]', encoding="utf-8")
+            sys.argv = ["ps-flashlight-run.py", str(m), "--versions", "9.1", "-o",
+                        str(Path(td) / "f.json"), "--scenario-only-file", str(only)]
+            with _cl.redirect_stderr(_io.StringIO()) as err, _cl.redirect_stdout(_io.StringIO()):
+                rc = mod.main()
+            ok &= check("--scenario-only-file tanpa --with-scenarios -> exit 2", rc == 2
+                        and "--scenario-only-file" in err.getvalue())
+            only.write_text("[]", encoding="utf-8")
+            sys.argv = ["ps-flashlight-run.py", str(m), "--versions", "9.1", "-o",
+                        str(Path(td) / "f.json"), "--with-scenarios", str(Path(td) / "s.json"),
+                        "--scenario-only-file", str(only)]
+            with _cl.redirect_stderr(_io.StringIO()) as err, _cl.redirect_stdout(_io.StringIO()):
+                rc = mod.main()
+            ok &= check("--scenario-only-file list kosong -> exit 2", rc == 2
+                        and "only-file" in err.getvalue())
         finally:
             sys.argv[:], mod.docker_available, mod.JOB_REGISTRY = saved2[0], saved2[1], saved2[2]
             mod._JOB.clear()

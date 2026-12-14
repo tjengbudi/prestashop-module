@@ -57,6 +57,10 @@ skenario ke-k dari tiap n (round-robin urutan nama file) — karena isolasi per 
 versi boleh dibagi ke n container. `scenario_sources` tetap daftar lengkap; ps-run-layer
 menyatukan payload shard (merge_shards) jadi satu file bukti berbentuk run tanpa shard.
 
+RUN SEBAGIAN (`--only-file`, diset `ps-run-layer.py --scenario-reuse`): hanya skenario yang
+disebut yang dijalankan (dipilih sebelum shard); ps-run-layer lalu menggabung hasil lama skenario
+lain (merge_reused) sehingga file bukti tetap berbentuk run penuh.
+
 Exit: 0 = jalan (atau degrade jujur: Docker/image absen), 1 = ada skenario gagal,
 2 = error input (skenario cacat bentuk, module bukan folder, versi tak dikenal).
 
@@ -652,6 +656,58 @@ def merge_shards(payloads):
     return out
 
 
+# --- Run sebagian: hanya skenario tertentu (ps-run-layer --scenario-reuse) -----------------
+# ps-plan-layers.scenario_subset memutuskan source mana yang dijalankan; sisanya = hasil lama
+# yang digabung lagi (merge_reused) sesudah run, jadi file bukti tetap berbentuk run penuh.
+def read_only_file(path):
+    """Daftar source (`<nama>.json`) dari JSON list di `path`. Bentuk lain -> ValueError."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise ValueError(f"--only-file {path}: tak terbaca ({e})") from None
+    if not (isinstance(data, list) and data and all(isinstance(x, str) and x for x in data)):
+        raise ValueError(f"--only-file {path}: harus list nama file spec yang tak kosong")
+    return data
+
+
+def select_only(scenarios, only):
+    """Skenario yang `source`-nya ada di `only` (urutan discover_scenarios dipertahankan, jadi
+    shard tetap deterministik). Source di `only` yang tak lolos discover (spec cacat) cukup tak
+    terpilih — catatannya sudah ada di scenario_notes."""
+    want = set(only)
+    return [s for s in scenarios if s.get("source", "") in want]
+
+
+def merge_reused(payload, ver, subset):
+    """Gabungkan hasil skenario lama (`subset["reuse"]`, ps-plan-layers.scenario_subset) ke entri
+    versi `ver` payload run sebagian (in place). Return None bila tergabung, else alasan.
+
+    Hanya bila run sebagian versi itu bersih (install ok, tanpa error) dan memakai image yang sama
+    dgn bukti lama (`tag`): selain itu entri dibiarkan apa adanya dan pemanggil membuangnya —
+    bukti separuh tak boleh tampil seolah semua skenario dinilai. Tiap hasil lama ditandai
+    `reused_from` {source_fingerprint, session} (yang sudah ada dipertahankan — rantai reuse tetap
+    menunjuk run aslinya); entri versi dapat `scenario_reuse` {ran, reused, from_fingerprint,
+    sessions}. Hasil lama selalu konklusif & lulus, jadi `pass`/`inconclusive` tak berubah."""
+    entry = (payload.get("versions") or {}).get(ver)
+    if not isinstance(entry, dict):
+        return "run sebagian tak menghasilkan entri versi ini"
+    if not (entry.get("install") or {}).get("ok") or entry.get("errors"):
+        return "run sebagian tak bersih (install gagal / error) — hasil lama tak digabung"
+    old_tag = subset.get("tag")
+    if old_tag and entry.get("tag") != old_tag:
+        return f"image berbeda dari bukti lama ({entry.get('tag')} vs {old_tag})"
+    stamp = {"source_fingerprint": subset.get("from_fingerprint"),
+             "session": subset.get("from_session")}
+    reused = [dict(s, reused_from=s.get("reused_from") or stamp) for s in subset["reuse"]]
+    ran = list(entry.get("scenarios") or [])
+    entry["scenarios"] = sorted(ran + reused, key=_scenario_order(payload.get("scenario_sources")))
+    entry["conclusive"] = any(s.get("conclusive") for s in entry["scenarios"])
+    entry["scenario_reuse"] = {
+        "ran": len(ran), "reused": len(reused), "from_fingerprint": stamp["source_fingerprint"],
+        "sessions": sorted({str(s["reused_from"].get("session")) for s in reused})}
+    return None
+
+
 def result_shell(module_dir, scenarios, notes, docker_available):
     """Payload top-level Lapis 5 (bentuk file lapis) sebelum versi mana pun diisi."""
     result = {"module": Path(module_dir).name, "layer": "scenario",
@@ -758,10 +814,15 @@ def main():
                          "shard 0 melewati H putaran pertama; "
                          "diset ps-run-layer.py --scenario-shards). scenario_sources tetap daftar "
                          "lengkap; ps-run-layer menyatukan payload shard jadi satu file bukti")
+    ap.add_argument("--only-file", metavar="PATH",
+                    help="JSON list nama file spec (`<nama>.json`): jalankan HANYA skenario itu "
+                         "(sebelum --shard). scenario_sources tetap daftar lengkap. Diset "
+                         "ps-run-layer.py --scenario-reuse, yang lalu menggabung hasil lama")
     fl.add_progress_args(ap, append=True)
     args = ap.parse_args()
     try:
         shard = parse_shard(args.shard) if args.shard is not None else None
+        only = read_only_file(args.only_file) if args.only_file else None
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -780,6 +841,8 @@ def main():
     scenarios, notes = discover_scenarios(module_dir)
 
     result = result_shell(module_dir, scenarios, notes, fl.docker_available())
+    if only is not None:
+        scenarios = select_only(scenarios, only)
     if shard is not None:
         scenarios = select_shard(scenarios, *shard)
 

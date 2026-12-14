@@ -2240,6 +2240,7 @@ def scenario_module():
 
 WITH_SCENARIOS_FLAG = "--with-scenarios"
 SCENARIO_SHARD_FLAG = "--scenario-shard"
+SCENARIO_ONLY_FLAG = "--scenario-only-file"
 
 # Peta key config resolved -> dest argparse. Satu definisi, dipakai ketiga skrip yang
 # menerima setelan keluarga (flashlight, e2e, plan).
@@ -2561,6 +2562,10 @@ def main():
                     help=f"Dengan {WITH_SCENARIOS_FLAG}: container ini menjalankan HANYA skenario "
                          "shard K dari N (ps-scenario-run.select_shard); shard lain jalan di "
                          "container ps-scenario-run.py --shard terpisah. Diset ps-run-layer.py.")
+    ap.add_argument(SCENARIO_ONLY_FLAG, metavar="PATH",
+                    help=f"Dengan {WITH_SCENARIOS_FLAG}: jalankan HANYA skenario yang disebut JSON "
+                         "list ini (ps-scenario-run --only-file; sebelum shard). Diset "
+                         "ps-run-layer.py --scenario-reuse.")
     add_progress_args(ap, append=True)
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
@@ -2613,14 +2618,20 @@ def main():
         return 2
     scen = scenarios = sresult = None
     shard_raw = getattr(args, "scenario_shard", None)
+    only_raw = getattr(args, "scenario_only_file", None)
     if shard_raw is not None and with_scen is None:
         print(f"error: {SCENARIO_SHARD_FLAG} hanya bersama {WITH_SCENARIOS_FLAG}", file=sys.stderr)
         return 2
+    if only_raw is not None and with_scen is None:
+        print(f"error: {SCENARIO_ONLY_FLAG} hanya bersama {WITH_SCENARIOS_FLAG}", file=sys.stderr)
+        return 2
+    only = None
     if with_scen is not None:
         scen = scenario_module()
         scenarios, notes = scen.discover_scenarios(module_dir)
         try:
             shard = scen.parse_shard(shard_raw) if shard_raw is not None else None
+            only = scen.read_only_file(only_raw) if only_raw is not None else None
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -2640,6 +2651,8 @@ def main():
               "orchestrator": args.orchestrator, "versions": {}}
     if scen is not None:
         sresult = scen.result_shell(module_dir, scenarios, notes, True)
+        if only is not None:
+            scenarios = scen.select_only(scenarios, only)
         if shard is not None:
             scenarios = scen.select_shard(scenarios, *shard)
     overall_pass = True

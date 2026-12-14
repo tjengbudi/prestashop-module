@@ -51,7 +51,8 @@ bukti. Dua cakupan fingerprint, sama-sama tanpa dokumentasi (`.md`/`.markdown`/`
 | --- | --- | --- |
 | Dokumentasi (`README.md`, `docs/*.md`, …) | segar | segar |
 | Spec `tests/e2e/*.json` | segar | **basi** |
-| File lain (PHP, template, aset, `config.xml`, `tests/scenarios/`, `vendor/`…) | **basi** | **basi** |
+| Spec `tests/scenarios/*.json` | Lapis 1/5 **basi** (Lapis 5 sebagian); Lapis 2/3 basi selama kelas `scenario-spec` mati | **basi** selama kelas `scenario-spec` mati |
+| File lain (PHP, template, aset, `config.xml`, fixture `tests/scenarios/**` non-spec, `vendor/`…) | **basi** | **basi** |
 
 Lapis 4 juga menghitung module pendamping (`psm_e2e_extra_modules`): source pendamping yang
 berubah membasikan bukti E2E, dan keeper warm dengan set pendamping lain tak dipakai ulang. Lapis
@@ -69,15 +70,42 @@ mengklaim `release_grade`.
 ### Mode bayangan (kelas perubahan)
 
 Kelas di `assets/change-classes.json` (`css-js`: `views/css|js|img/`; `tpl`:
-`views/templates/**/*.tpl`) kemungkinan besar tak mengubah hasil Lapis 2/5 — diuji dulu sebelum
-boleh melewati rerun: entri Lapis 2/5 plan yang rerun karena isi berubah membawa `shadow`
-(`would_reuse`, `classes`, `changed`, `blocking`); ps-run-layer membandingkan vonis run penuh
-dengan bukti lama dan mencatat `match`/`miss`/`inconclusive` ke `<module>-shadow.jsonl`; agregat
-memancarkan `shadow_summary` per kelas (`ready_to_enable` = ≥ 10 event konklusif, nol `miss`;
-tak pernah menggerbang `ready`). Kelas baru melewati rerun sesudah Budi menyalakannya
-(`psm_incremental_classes: tpl`, dipisah koma) — plan lalu memakai ulang Lapis 2/5 bila **semua**
-file berubah ada di kelas yang menyala (`incremental: true`). Mode rilis tak pernah memakainya.
-Satu `miss` sesudah menyala → laporkan dan tawarkan mematikan kelas itu.
+`views/templates/**/*.tpl`; `scenario-spec`: `tests/scenarios/**/*.json`) kemungkinan besar tak
+mengubah hasil lapis yang tak disebut `stale`-nya — diuji dulu sebelum boleh melewati rerun: entri
+Lapis 2/5 plan yang rerun karena isi berubah membawa `shadow` (`would_reuse`, `classes`,
+`changed`, `blocking`); ps-run-layer membandingkan vonis run penuh dengan bukti lama dan mencatat
+`match`/`miss`/`inconclusive` ke `<module>-shadow.jsonl`; agregat memancarkan `shadow_summary` per
+kelas (`ready_to_enable` = ≥ 10 event konklusif, nol `miss`; tak pernah menggerbang `ready`).
+Kelas baru melewati rerun sesudah Budi menyalakannya (`psm_incremental_classes: tpl`, dipisah
+koma) — plan lalu memakai ulang lapis itu bila **semua** file berubah ada di kelas yang menyala
+(`incremental: true`). Mode rilis tak pernah memakainya. Satu `miss` sesudah menyala → laporkan
+dan tawarkan mematikan kelas itu.
+
+Lapis 3 & 4 ikut saklar yang sama tanpa ukuran sendiri (review model tak punya vonis yang bisa
+dibandingkan; ukurannya event Lapis 2 kelas itu), jadi hanya kelas yang file-nya tak pernah dibaca
+input lapis itu yang boleh melepasnya dari `stale` — kini hanya `scenario-spec` (spec Lapis 5:
+tak dimuat PHP/phpstan, indeks lensa melewati `tests/`, spec E2E tak membacanya). Lapis 3:
+`adversarial.shadow` di plan, reuse `incremental: true` (tanpa spawn lensa; wrap-up memakai
+keputusan yang sama). Lapis 4: tiap rekaman sel mencatat `code_fingerprint` (fingerprint E2E
+**minus** file kelas yang tak membasikan E2E); bila semua kelas itu menyala, plan & agregat membaca
+rekaman ber-`code_fingerprint` sama sebagai segar (`incremental_from` = cap aslinya), selain itu
+sel plan membawa `shadow.would_reuse`. Rekaman lama tanpa `code_fingerprint` tak ikut.
+
+### Pakai ulang per skenario (Lapis 5)
+
+Skenario saling terisolasi (restore snapshot + kuras cache tiap skenario — dasar shard), jadi
+vonisnya hanya bergantung pada kode module, spec-nya sendiri, dan image. Bila sejak bukti Lapis 5
+lama yang berubah **hanya** spec `tests/scenarios/*.json` (tak rekursif; fixture lain = penuh),
+entri `scenario` plan membawa `scenario_reuse` per versi (`run`, `reuse`, `changed`,
+`from_fingerprint`; versi yang tak bisa → `scenario_reuse_skipped` beralasan) dan perintah Lapis 5
+di `next_commands` membawa `--scenario-reuse`: run hanya menjalankan spec yang berubah/baru + yang
+dulu tak lulus/tak konklusif, lalu menggabung hasil lama lainnya (`reused_from` per skenario,
+`scenario_reuse` per versi) ke bukti yang dicap isi sekarang. Jadi **perbaikan spec skenario
+cukup satu run Lapis 5 sebagian — jangan buat recheck ad-hoc di luar plan** (folder salinan,
+`ps-scenario-run` langsung): hasilnya tak dicap, tak dihitung `ready`, dan memaksa run penuh lagi.
+Image lain dari bukti lama, run sebagian yang tak bersih, atau kode module yang ikut berubah →
+versi itu jalan penuh (atau tak berbukti, dgn pesan untuk mengulang tanpa flag). Mode rilis tak
+pernah memakainya (gerbang rilis menolak entri ber-`scenario_reuse`).
 
 ## Pantau run Docker
 

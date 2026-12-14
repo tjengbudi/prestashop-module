@@ -331,7 +331,12 @@ def main(argv=None):
     try:
         source_fp = pl.e2e_fingerprint(module_dir, args.reports_dir,
                                        pl.config_extra_modules(args.config))
-        layers_fp = pl.source_fingerprint(module_dir, args.reports_dir, scope="layers")
+        layers_fp, layers_manifest = pl.file_manifest(module_dir, args.reports_dir,
+                                                      scope="layers")
+        # Saklar kelas Lapis 3 (pl.apply_adversarial_shadow) — sama dgn plan, supaya review yang
+        # plan pakai ulang tak ditolak di sini.
+        shadow_ctx = pl.incremental_context(module_dir, args.reports_dir, args.config,
+                                            layers=(layers_fp, layers_manifest))
     except pl.PlanInputError as e:
         log(f"error: {e}")
         return 2
@@ -354,7 +359,8 @@ def main(argv=None):
         rel = str(src_path.relative_to(module_dir)) if src_path else None
         release_session = args.session if args.release else None
         adv = pl.adversarial_status(reports, name, scope, src_mtime, rel, layers_fp, args.session,
-                                    release_session=release_session, multistore=args.multistore)
+                                    release_session=release_session, multistore=args.multistore,
+                                    shadow_ctx=shadow_ctx)
         if not adv["reuse"]:
             raise WrapError(f"Lapis 3 tak segar untuk isi module sekarang ({adv['reason']}) — "
                             "spawn keempat lensa, tulis kembaliannya ke adversarial.lens_files "
