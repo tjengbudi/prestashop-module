@@ -214,7 +214,10 @@ ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
    `adversarial.spawn` true → jalankan `next_commands.lens_index` (detik; indeks per lensa), lalu
    spawn keempat lensa dalam satu giliran (`adversarial-lens.md` > Delegasi; tiap prompt menyebut
    `adversarial.lens_index_files[<lensa>]`; belum ada hasil lapis apa pun yang boleh diteruskan).
-   Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]`.
+   Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]`. `adversarial.mode`
+   `delta` (sudah ada review penuh sesi ini, perubahannya kecil) → prompt menyebut
+   `adversarial.delta.diff_path` dan lensa meninjau diff-nya saja (`adversarial-lens.md` >
+   Delegasi, Gabung 6); sebutkan mode-nya di ringkasan.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan
    `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan.
 3. **Gabung segera**: `next_commands.lenses_merge` (aturan Gabung ditegakkan skrip). Stdout-nya
@@ -225,6 +228,7 @@ ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
    = `desain`); validate langsung → tawarkan ke Budi. Ulangi cek sampai exit 0 atau Budi memilih
    lanjut (spec yang dilewati tetap menjatuhkan `ready`). Perbaikan spec tak membasikan Lapis 3.
    Headless: tanpa patch, catatannya ikut kembalian. Lalu temuan Lapis 3 (`errors` > 0):
+   Warning Lapis 3 tak dirute dan tak memicu putaran ulang (`failure-routing.md` > Warning).
    - **Interaktif**: sebutkan tiap error beserta saran perbaikannya. Dipanggil skill produsen →
      rute `failure-routing.md` (kelas `kode`/`desain`); validate langsung → Budi memilih. Sesudah
      patch ulangi Fase 0 dari langkah 1 (plan `adversarial.spawn` lagi). Paling banyak **3

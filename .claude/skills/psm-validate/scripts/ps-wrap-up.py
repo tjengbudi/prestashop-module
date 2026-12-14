@@ -113,11 +113,15 @@ def _union(*lists):
     return out
 
 
-def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore):
-    """Aturan Gabung 1-5 (adversarial-lens.md) — MURNI. `lenses` = [payload lensa tervalidasi].
-    Return payload adversarial baru."""
+def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore, delta=None,
+                 remap=None, module_name=""):
+    """Aturan Gabung 1-6 (adversarial-lens.md) — MURNI. `lenses` = [payload lensa tervalidasi].
+    `delta` (meta pl.read_delta) + `remap` (pl.remap_location) = ronde delta: temuan review
+    dasar (sesi ini, `layers_fingerprint` == dasar delta) di luar hunk dibawa dengan lokasi
+    digeser; yang di dalam hunk dibuang (lensa delta menilai ulang). Return payload baru."""
     existing = existing or {}
     kept, kept_visual, kept_review = [], False, False
+    base_fp = (delta or {}).get("base_layers_fingerprint")
     for f in existing.get("findings") or []:
         if not isinstance(f, dict):
             continue
@@ -132,6 +136,12 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore)
         if same_review:                                           # aturan 1
             kept.append(f)
             kept_review = True
+        elif delta and remap and f.get("session") == session and f.get("layers_fingerprint") == base_fp:
+            action, where = remap(f.get("location"), module_name, delta.get("files") or {})
+            if action == "keep":                                  # aturan 6
+                kept.append({**f, "location": where, "source_fingerprint": source_fp,
+                             "layers_fingerprint": layers_fp, "carried_by_delta": True})
+                kept_review = True
     added = []
     for lens in lenses:                                           # aturan 3
         for f in lens.get("findings") or []:
@@ -143,7 +153,9 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore)
     out = {k: v for k, v in existing.items() if k not in ("findings", "versions", "reviewed")}
     out.update(versions=scope, findings=kept + added,
                reviewed={"session": session, "source_fingerprint": source_fp,  # aturan 5
-                         "layers_fingerprint": layers_fp, "multistore": multistore})
+                         "layers_fingerprint": layers_fp, "multistore": multistore,
+                         "mode": "delta" if delta else "full",
+                         **({"base_layers_fingerprint": base_fp} if delta else {})})
     return out
 
 
@@ -170,7 +182,7 @@ def merge_visual(existing, pending, *, session, source_fp):
 
 
 def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, multistore,
-              cfg_versions, inline, log):
+              cfg_versions, inline, log, module_dir=None):
     """Langkah 1. Return (merged_lenses, discarded_files)."""
     adv_path = Path(reports) / f"{module_name}-adversarial.json"
     discarded = []
@@ -209,15 +221,24 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
                             + "; ".join(notes) + " — ulangi lensa itu sekali")
         payloads.append(data)
     existing = read_json_obj(adv_path, "file adversarial")
+    delta = pl.read_delta(reports, module_name, layers_fp)
     result = merge_lenses(existing, payloads, session=session, source_fp=source_fp,
-                          layers_fp=layers_fp, multistore=multistore)
+                          layers_fp=layers_fp, multistore=multistore, delta=delta,
+                          remap=pl.remap_location, module_name=module_name)
     notes = agg.validate_adversarial(result, cfg_versions)
     if notes:
         raise WrapError("hasil gabung Lapis 3 tak lolos validasi: " + "; ".join(notes))
     write_json_atomic(adv_path, result)
     for lens in present:
         pl.lens_path(reports, module_name, lens, layers_fp, session).unlink(missing_ok=True)
-    log(f"Lapis 3 digabung: {', '.join(present)} -> {adv_path}")
+    log(f"Lapis 3 digabung ({'delta' if delta else 'penuh'}): {', '.join(present)} -> {adv_path}")
+    if module_dir is not None:
+        # Dasar ronde delta berikutnya: salinan isi yang BARU SAJA ditinjau (aturan Gabung 6).
+        try:
+            if pl.save_review_snapshot(module_dir, reports, module_name, layers_fp, session) is None:
+                log("snapshot review dilewati: isi module berubah sejak lensa di-spawn")
+        except (OSError, pl.PlanInputError) as e:
+            log(f"snapshot review gagal (ronde berikutnya penuh): {e}")
     return present, discarded
 
 
@@ -319,7 +340,7 @@ def main(argv=None):
         merged, discarded = lens_step(pl, agg, reports, name, session=args.session,
                                       source_fp=source_fp, layers_fp=layers_fp,
                                       multistore=args.multistore, cfg_versions=cfg_versions,
-                                      inline=args.inline, log=log)
+                                      inline=args.inline, log=log, module_dir=module_dir)
         if args.lenses_only:
             adv = read_json_obj(Path(reports) / f"{name}-adversarial.json", "file adversarial")
             fs = [f for f in (adv or {}).get("findings") or [] if isinstance(f, dict)]

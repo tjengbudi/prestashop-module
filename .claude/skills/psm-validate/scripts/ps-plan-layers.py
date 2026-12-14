@@ -47,7 +47,9 @@ canary berbukti lulus (atau not-gradeable) dan tak ada sel gagal, jadi tier 1 = 
 
 Orkestrator (additif, mode `--per-version`): `adversarial` = reuse Lapis 3 kanonik (+ cek
 `reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `lens_index_files`
-(indeks per lensa, ps-lens-index.py; dibuat lewat `next_commands.lens_index` bila spawn), `spawn`; dan
+(indeks per lensa, ps-lens-index.py; dibuat lewat `next_commands.lens_index` bila spawn), `spawn`,
+`mode` (`delta` = tinjau diff sejak review penuh sesi ini, `delta.diff_path` + hunk; `full` +
+`delta_reason`); dan
 `next_commands` = baris perintah persis langkah berikutnya (plan ulang dgn `--host`, Lapis 1
 satu pass, Lapis 2/5 versi tuan rumah & versi lain + `ps-watch.py`, langkah E2E, gabung lensa,
 wrap-up). `--headless` membuang flag interaktif-saja dari perintah itu. Satu panggilan plan
@@ -1714,15 +1716,198 @@ def pending_lenses(reports_dir, module_name, layers_fp, session):
             if lens_path(reports_dir, module_name, lens, layers_fp, session).is_file()]
 
 
+# ---------------------------------------------------------------------------
+# Lapis 3 delta: sesudah tambalan, tinjau ulang DIFF-nya, bukan seluruh module
+# ---------------------------------------------------------------------------
+# Bukti bankwire 1.0.37 (2026-12-14): tiap tambalan mengubah fingerprint, keempat lensa meninjau
+# ulang SELURUH module (17k baris), 4 ronde penuh ±3j40m. Sekarang: review penuh sekali per sesi;
+# sesudah itu, bila isi berubah dan snapshot review sesi yang sama ada, lensa meninjau diff-nya
+# (hunk yang berubah + pemanggil/yang-dipanggil). Temuan lama di luar hunk dibawa dengan baris
+# digeser; yang di dalam hunk dinilai ulang lensa delta (aturan Gabung 6, adversarial-lens.md).
+SNAPSHOT_DIR = "psm-adversarial-base"
+SNAPSHOT_SUFFIXES = (".php", ".tpl", ".twig", ".js", ".css", ".yml", ".yaml", ".xml", ".json",
+                     ".sql", ".html", ".neon", ".ini", ".txt", ".csv")
+SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
+DELTA_MAX_LINES = 600        # baris +/- di atas ini -> review penuh
+DELTA_MAX_RATIO = 0.25       # atau > 25% baris source teks berubah -> review penuh
+
+
+def snapshot_root(reports_dir, module_name):
+    return Path(reports_dir) / SNAPSHOT_DIR / module_name
+
+
+def _snapshotable(rel):
+    parts = rel.split("/")
+    return (rel.lower().endswith(SNAPSHOT_SUFFIXES)
+            and not any(p in ("vendor", "node_modules") for p in parts[:-1]))
+
+
+def save_review_snapshot(module_dir, reports_dir, module_name, layers_fp, session):
+    """Simpan salinan source teks yang BARU SAJA ditinjau (dipanggil ps-wrap-up sesudah gabung).
+    Ditulis ke folder sementara lalu di-rename: snapshot setengah jadi tak pernah terbaca."""
+    import shutil
+    fp, manifest = file_manifest(module_dir, reports_dir, scope="layers")
+    if fp != layers_fp:
+        return None  # isi berubah sejak lensa di-spawn: tak ada snapshot yang jujur
+    root = snapshot_root(reports_dir, module_name)
+    tmp = root.with_name(root.name + f".tmp-{os.getpid()}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "files").mkdir(parents=True)
+    kept = {}
+    for rel, entry in manifest.items():
+        src = Path(module_dir) / rel
+        if not _snapshotable(rel) or not entry.startswith("f:"):
+            continue
+        try:
+            if src.stat().st_size > SNAPSHOT_MAX_BYTES:
+                continue
+            dst = tmp / "files" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            kept[rel] = entry
+        except OSError:
+            continue
+    (tmp / "snapshot.json").write_text(json.dumps(
+        {"layers_fingerprint": layers_fp, "session": session, "manifest": manifest,
+         "files": sorted(kept)}, indent=1), encoding="utf-8")
+    shutil.rmtree(root, ignore_errors=True)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(tmp, root)
+    return root
+
+
+def read_snapshot(reports_dir, module_name):
+    root = snapshot_root(reports_dir, module_name)
+    try:
+        meta = json.loads((root / "snapshot.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return meta if isinstance(meta, dict) and isinstance(meta.get("manifest"), dict) else None
+
+
+def delta_paths(reports_dir, module_name, layers_fp):
+    base = Path(reports_dir) / f"{module_name}-adversarial-delta-{layers_fp[:16]}"
+    return base.with_suffix(".diff"), base.with_suffix(".json")
+
+
+def _hunks(old_lines, new_lines):
+    """[[old_start, old_len, new_start, new_len], ...] (1-based) dari difflib, tanpa konteks."""
+    import difflib
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag != "equal":
+            out.append([i1 + 1, i2 - i1, j1 + 1, j2 - j1])
+    return out
+
+
+def _read_lines(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed):
+    """(delta_info, None) bila review ulang cukup atas diff; (None, alasan) bila harus penuh.
+    Menulis `<module>-adversarial-delta-<fp16>.diff` (unified, konteks 3) dan `.json` (hunk)."""
+    import difflib
+    if not isinstance(reviewed, dict) or reviewed.get("session") != session:
+        return None, "tak ada review penuh sesi ini"
+    snap = read_snapshot(reports_dir, module_name)
+    if not snap or snap.get("layers_fingerprint") != reviewed.get("layers_fingerprint") \
+            or snap.get("session") != session:
+        return None, "snapshot review terakhir tak ada/tak cocok"
+    fp, manifest = file_manifest(module_dir, reports_dir, scope="layers")
+    if fp != layers_fp:
+        return None, "isi module berubah selama perencanaan"
+    old_manifest = snap["manifest"]
+    changed = changed_files(old_manifest, manifest)
+    if not changed:
+        return None, "tak ada file berubah"
+    files, diff_parts, changed_lines, total = {}, [], 0, 0
+    snap_files = set(snap.get("files") or [])
+    for rel in snap_files:
+        total += len(_read_lines(snapshot_root(reports_dir, module_name) / "files" / rel))
+    for rel in changed:
+        in_old, in_new = rel in old_manifest, rel in manifest
+        if in_old and rel not in snap_files or in_new and not _snapshotable(rel):
+            return None, f"file berubah tanpa snapshot teks: {rel}"
+        old = _read_lines(snapshot_root(reports_dir, module_name) / "files" / rel) if in_old else []
+        new = _read_lines(Path(module_dir) / rel) if in_new else []
+        hunks = _hunks(old, new)
+        status = "added" if not in_old else "deleted" if not in_new else "modified"
+        files[rel] = {"status": status, "hunks": hunks}
+        changed_lines += sum(h[1] + h[3] for h in hunks)
+        diff_parts += difflib.unified_diff(old, new, f"a/{rel}", f"b/{rel}", lineterm="", n=3)
+    if changed_lines > DELTA_MAX_LINES or (total and changed_lines > DELTA_MAX_RATIO * total):
+        return None, f"diff terlalu besar ({changed_lines} baris berubah dari {total})"
+    diff_path, meta_path = delta_paths(reports_dir, module_name, layers_fp)
+    for old_file in Path(reports_dir).glob(f"{module_name}-adversarial-delta-*"):
+        if old_file not in (diff_path, meta_path):
+            old_file.unlink(missing_ok=True)   # hanya delta isi sekarang yang bermakna
+    diff_path.write_text("\n".join(diff_parts) + "\n", encoding="utf-8")
+    info = {"base_layers_fingerprint": reviewed.get("layers_fingerprint"), "base_session": session,
+            "layers_fingerprint": layers_fp, "changed_lines": changed_lines, "files": files,
+            "diff_path": str(diff_path)}
+    meta_path.write_text(json.dumps(info, indent=1), encoding="utf-8")
+    return info, None
+
+
+def read_delta(reports_dir, module_name, layers_fp):
+    """Meta delta untuk isi sekarang (ditulis plan_delta), atau None = review penuh."""
+    _diff, meta = delta_paths(reports_dir, module_name, layers_fp)
+    try:
+        info = json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return info if isinstance(info, dict) and info.get("layers_fingerprint") == layers_fp else None
+
+
+LOCATION_RE = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+)(?P<rest>(?:-\d+)?.*)$")
+
+
+def remap_location(location, module_name, files):
+    """Geser lokasi temuan lama ke penomoran baru. Return (aksi, lokasi):
+    ("keep", lokasi-baru) — di luar hunk; ("drop", alasan) — di dalam hunk / file dihapus
+    (lensa delta yang menilai ulang); lokasi tanpa `path:line` atau file tak berubah -> keep apa adanya."""
+    m = LOCATION_RE.match(str(location or "").strip())
+    if not m:
+        return "keep", location
+    path = m.group("path")
+    marker = f"{module_name}/"
+    rel = path.split(marker, 1)[1] if marker in path else path
+    info = files.get(rel)
+    if info is None:
+        return "keep", location
+    if info["status"] == "deleted":
+        return "drop", f"file {rel} dihapus"
+    line, shift = int(m.group("line")), 0
+    end_m = re.match(r"^-(\d+)", m.group("rest") or "")
+    end = max(line, int(end_m.group(1))) if end_m else line
+    for o_start, o_len, _n_start, n_len in sorted(info["hunks"]):
+        if o_len and o_start <= end and line < o_start + o_len:
+            return "drop", f"baris {line}{f'-{end}' if end != line else ''} bersinggungan dengan hunk yang berubah"
+        if line >= o_start + o_len:      # hunk seluruhnya sebelum baris ini (sisipan murni: o_len 0)
+            shift += n_len - o_len
+    return "keep", f"{path}:{line + shift}{_shift_range(m.group('rest'), shift)}"
+
+
+def _shift_range(rest, shift):
+    m = re.match(r"^-(\d+)(.*)$", rest or "")
+    return f"-{int(m.group(1)) + shift}{m.group(2)}" if m else (rest or "")
+
+
 def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, layers_fp, session,
-                       *, release_session=None, multistore=None):
+                       *, release_session=None, multistore=None, module_dir=None):
     """Reuse Lapis 3 kanonik (= `layers.adversarial` mode kanonik) + cek multistore.
 
     `multistore` (ya|tidak|none, keputusan efektif) diberi -> reuse juga menuntut
     `reviewed.multistore` file adversarial sama (key absen = file pra-fitur, tak pernah sama);
     None -> tak dicek (`multistore_checked: false`, orkestrator membandingkan sendiri).
     `spawn` = keempat lensa perlu di-spawn: tak reuse dan belum ada kembalian lensa atas isi
-    sekarang (lensa yang masih jalan = state orkestrator, tak terlihat di sini)."""
+    sekarang (lensa yang masih jalan = state orkestrator, tak terlihat di sini).
+    `mode` = "delta" (tinjau diff sejak review penuh sesi ini: `delta` berisi path diff + hunk) atau
+    "full" (`delta_reason` menyebut kenapa bukan delta); butuh `module_dir`, tanpa itu selalu full."""
     path = Path(reports_dir) / f"{module_name}-adversarial.json"
     entry = plan_layer(path, requested, src_mtime, rel, provenance=None, current=layers_fp,
                        release_session=release_session)
@@ -1742,6 +1927,22 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
                  lens_index_files=lens_index_files(module_name, layers_fp),
                  lens_index_tag=layers_fp[:16],
                  spawn=not entry["reuse"] and not pending)
+    mode, delta, why = "full", None, "tak dinilai (module_dir tak diberikan)"
+    if entry["reuse"]:
+        why = "reuse"
+    elif module_dir is not None:
+        delta = read_delta(reports_dir, module_name, layers_fp) if pending else None
+        if delta is None and not pending:
+            try:
+                reviewed = json.loads(path.read_text(encoding="utf-8")).get("reviewed")
+            except (OSError, json.JSONDecodeError, AttributeError):
+                reviewed = None
+            delta, why = plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed)
+        elif delta is None:
+            why = "lensa yang tertunda di-spawn penuh"
+        if delta is not None:
+            mode, why = "delta", None
+    entry.update(mode=mode, delta=delta, delta_reason=why)
     return entry
 
 
@@ -2099,7 +2300,7 @@ def main(argv=None):
         adversarial = adversarial_status(args.reports_dir, module_dir.name, requested, src_mtime,
                                          rel, layers_fp, args.session,
                                          release_session=release_session,
-                                         multistore=args.multistore)
+                                         multistore=args.multistore, module_dir=module_dir)
         ctx = {"module_path": args.module_path, "reports_dir": args.reports_dir,
                "session": args.session, "config": args.config, "release": bool(args.release),
                "headless": bool(args.headless), "multistore": args.multistore,

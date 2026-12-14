@@ -83,7 +83,7 @@ def test_merge_rules():
                 out["versions"] == ["9.1", "1.7.8", "8.1"])
     ok &= check("aturan 5: reviewed {session, source_fp, layers_fp, multistore}",
                 out["reviewed"] == {"session": S, "source_fingerprint": SFP,
-                                    "layers_fingerprint": LFP, "multistore": "ya"})
+                                    "layers_fingerprint": LFP, "multistore": "ya", "mode": "full"})
     ok &= check("key lain file adversarial tak dibuang", out.get("note") == "dipertahankan")
     out = wu.merge_lenses({"versions": ["1.7.8", "8.1", "9.1"], "findings": [
         {"id": "adv-old-1", "severity": "error", "message": "lama"}]},
@@ -275,9 +275,96 @@ def test_cli_inputs():
     return ok
 
 
+def test_remap_location():
+    ok = True
+    files = {"a.php": {"status": "modified", "hunks": [[3, 1, 3, 2], [10, 0, 11, 3], [20, 2, 24, 0]]},
+             "gone.php": {"status": "deleted", "hunks": [[1, 5, 1, 0]]}}
+    r = lambda loc: pl.remap_location(loc, "mymod", files)  # noqa: E731
+    ok &= check("remap: sebelum hunk pertama tak bergeser", r("modules/mymod/a.php:2") == ("keep", "modules/mymod/a.php:2"))
+    ok &= check("remap: di dalam hunk -> drop", r("a.php:3")[0] == "drop")
+    ok &= check("remap: sesudah hunk ganti (+1) dan sisipan murni (+3)",
+                r("a.php:5") == ("keep", "a.php:6") and r("a.php:10") == ("keep", "a.php:14"))
+    ok &= check("remap: rentang yang menyentuh hunk -> drop", r("a.php:18-20")[0] == "drop")
+    ok &= check("remap: rentang di luar hunk ikut bergeser", r("a.php:5-7") == ("keep", "a.php:6-8"))
+    ok &= check("remap: sesudah hapusan (-2) bergeser mundur", r("a.php:30") == ("keep", "a.php:32"))
+    ok &= check("remap: file dihapus -> drop", r("gone.php:2")[0] == "drop")
+    ok &= check("remap: file tak berubah / tanpa baris -> apa adanya",
+                r("b.php:4") == ("keep", "b.php:4") and r("a.php") == ("keep", "a.php"))
+    return ok
+
+
+def test_delta_round():
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        body = ["<?php", "class Mymod extends Module", "{"] + [f"    public $p{i} = {i};" for i in range(1, 40)] + ["}"]
+        (mod / "mymod.php").write_text("\n".join(body) + "\n", encoding="utf-8")
+        f_in = {"id": "adv-cart-in", "severity": "error", "message": "di hunk", "location": "modules/mymod/mymod.php:5",
+                "fix": "x", "versions": []}
+        f_out = {"id": "adv-sec-out", "severity": "warning", "message": "di luar", "location": "modules/mymod/mymod.php:30",
+                 "fix": "y", "versions": []}
+        full = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        full["cart"]["findings"], full["sec"]["findings"] = [f_in], [f_out]
+        lfp0 = write_lenses(rep, mod, full)
+        r = run(mod, rep, cfg, "--lenses-only")
+        snap = pl.read_snapshot(str(rep), "mymod")
+        ok &= check("gabung penuh menyimpan snapshot isi yang ditinjau",
+                    r.returncode == 0 and snap and snap["layers_fingerprint"] == lfp0 and snap["session"] == S
+                    and (pl.snapshot_root(str(rep), "mymod") / "files" / "mymod.php").is_file())
+        reviewed = json.loads((rep / "mymod-adversarial.json").read_text())["reviewed"]
+        ok &= check("review penuh dicap mode full", reviewed.get("mode") == "full")
+        # tambalan: ganti baris 5 + sisip 2 baris sesudah baris 10
+        lines = (mod / "mymod.php").read_text().splitlines()
+        lines[4] = "    public $p2 = 22; // tambal"
+        lines[10:10] = ["    public $x1 = 1;", "    public $x2 = 2;"]
+        (mod / "mymod.php").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lfp1 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp1, OTHER, reviewed)
+        ok &= check("delta: review sesi lain -> penuh", delta is None and "sesi" in why)
+        delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp1, S, reviewed)
+        ok &= check("delta: diff kecil -> mode delta, hunk & diff tertulis",
+                    delta is not None and delta["files"]["mymod.php"]["status"] == "modified"
+                    and Path(delta["diff_path"]).is_file() and "+    public $x1 = 1;" in Path(delta["diff_path"]).read_text()
+                    and pl.read_delta(str(rep), "mymod", lfp1) is not None)
+        new = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        new["cart"]["findings"] = [{"id": "adv-cart-tambal", "severity": "warning", "message": "baru",
+                                    "location": "modules/mymod/mymod.php:5", "fix": "z", "versions": []}]
+        write_lenses(rep, mod, new)
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv = json.loads((rep / "mymod-adversarial.json").read_text())
+        by = {f["id"]: f for f in adv["findings"]}
+        ok &= check("gabung delta: temuan di hunk dibuang, di luar dibawa & digeser +2",
+                    r.returncode == 0 and "adv-cart-in" not in by
+                    and by.get("adv-sec-out", {}).get("location") == "modules/mymod/mymod.php:32"
+                    and by["adv-sec-out"].get("carried_by_delta") and by["adv-sec-out"]["layers_fingerprint"] == lfp1)
+        ok &= check("gabung delta: temuan lensa delta masuk; reviewed mode delta + dasar",
+                    "adv-cart-tambal" in by and adv["reviewed"]["mode"] == "delta"
+                    and adv["reviewed"]["base_layers_fingerprint"] == lfp0
+                    and pl.read_snapshot(str(rep), "mymod")["layers_fingerprint"] == lfp1)
+        # diff besar -> penuh
+        (mod / "mymod.php").write_text("<?php\n" + "\n".join(f"// baru {i}" for i in range(900)) + "\n")
+        lfp2 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp2, S, adv["reviewed"])
+        ok &= check("delta: diff besar -> penuh dgn alasan", delta is None and "terlalu besar" in why)
+        lines = (mod / "mymod.php").read_text().splitlines()
+        (mod / "mymod.php").write_text("\n".join(["<?php", "class Mymod extends Module", "{"]
+                                                  + [f"    public $p{i} = {i};" for i in range(1, 40)] + ["}"]) + "\n")
+        lfp_b = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp_b, S, adv["reviewed"])
+        ok &= check("delta lama dipangkas; hanya delta isi sekarang tersisa",
+                    sorted(f.suffix for f in rep.glob("mymod-adversarial-delta-*")) == [".diff", ".json"]
+                    and pl.read_delta(str(rep), "mymod", lfp1) is None)
+        (mod / "vendor").mkdir()
+        (mod / "vendor" / "lib.php").write_text("<?php\n")
+        lfp3 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp3, S, adv["reviewed"])
+        ok &= check("delta: file berubah tanpa snapshot teks (vendor/) -> penuh", delta is None)
+    return ok
+
+
 def main():
     results = [f() for f in (test_merge_rules, test_merge_visual, test_lens_step_gates,
-                             test_full_wrap_up, test_cli_inputs)]
+                             test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 
