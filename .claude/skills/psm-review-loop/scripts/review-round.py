@@ -19,6 +19,14 @@ Subcommands (all print one JSON object to stdout):
   close  read merged.json + triage.json of a round, the earlier rounds and the memlog; return
          the memlog event line, running totals, the stop verdict and, on stop, the gap line and
          the result line "review-loop result: <status> (<reason>|clean) for <doc> sha256=<hex>".
+  sites  read every code citation in the document (`path:12`, `path:12-30,41`, a bare `:12-30`
+         continuing the last file cited, optionally followed by (`symbol()`)) and write one pack
+         of numbered excerpts (merged ranges, +-context) for reviewers and triage to read instead of
+         re-opening the same ranges. Paths resolve from <doc-dir>, then each --base (pass
+         {project-root}). Flags citation problems: a named symbol absent from its range (stale, with
+         the line it now sits at), absent from the file (unknown), or a range past the file's end.
+         Files that do not exist under the bases (PrestaShop core, other repos) are listed as not in
+         the project. Ranges over --max-range or past --max-lines are listed, not excerpted.
   approve  the line a caller appends (--type event) when Budi approves the document at its
          approval gate: "[doc:<name>] plan approved <YYYY-MM-DD> sha256=<hex>".
   reviewed  {"clean", "status", "sha256", "raw_sha256", "last_result", "approval"}. status:
@@ -383,6 +391,157 @@ def cmd_approve(a):
     return {"sha256": h, "event": f"{doc_tag(a.doc)} plan approved {day} sha256={h}"}, 0
 
 
+# `path:12`, `path:12-30`, `path:12-30,41` (with an extension), or a bare `:12-30` (the document's
+# home file, see doc_citations); an optional (`symbol()`) right after names what the range holds.
+CITE_RE = re.compile(
+    r"`(?P<path>[A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,6})?:(?P<lines>\d+(?:-\d+)?(?:,\s?\d+(?:-\d+)?)*)`"
+    r"(?:\s*\(`(?P<sym>[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?)(?:\(\))?`\))?")
+SYMBOL_SLACK = 3
+ANY_FUNCTION_RE = re.compile(r"\bfunction\s+&?[A-Za-z_][A-Za-z0-9_]*\s*\(")
+
+
+def parse_line_spec(spec):
+    out = []
+    for part in spec.replace(" ", "").split(","):
+        a, _, b = part.partition("-")
+        lo, hi = int(a), int(b or a)
+        out.append((min(lo, hi), max(lo, hi)))
+    return out
+
+
+def resolve_cited(path, bases):
+    """First existing regular file for a relative citation under the bases; absolute paths never."""
+    if Path(path).is_absolute():
+        return None
+    for base in bases:
+        p = Path(base) / path
+        if p.is_file():
+            return p
+    return None
+
+
+def doc_citations(text):
+    """[(doc_line, path, inferred, [(lo, hi)], symbol)] in document order. A bare `:12-30` cites the
+    document's home file: the file it cites by name most often (psm plans write bare lines for the
+    main module file), ties to the first one named."""
+    found = [(n, m) for n, line in enumerate(text.splitlines(), 1) for m in CITE_RE.finditer(line)]
+    named = [m.group("path") for _, m in found if m.group("path")]
+    home = max(dict.fromkeys(named), key=named.count) if named else None
+    out = []
+    for n, m in found:
+        path, inferred = m.group("path") or home, not m.group("path")
+        if path:
+            out.append((n, path, inferred, parse_line_spec(m.group("lines")), m.group("sym")))
+    return out
+
+
+def symbol_status(lines, ranges, sym):
+    """'ok', or ('stale', first line naming it) / ('unknown', None) when the cited ranges lack it."""
+    name = sym.split("::")[-1]
+    word = re.compile(r"\b" + re.escape(name) + r"\b")
+    decl = re.compile(r"\bfunction\s+&?" + re.escape(name) + r"\s*\(|\b(?:const|class|interface|trait)\s+"
+                      + re.escape(name) + r"\b")
+    for lo, hi in ranges:
+        if any(word.search(lines[i - 1]) for i in range(max(1, lo - SYMBOL_SLACK),
+                                                         min(len(lines), hi + SYMBOL_SLACK) + 1)):
+            return "ok", None
+        for i in range(min(lo, len(lines)), 0, -1):  # a range inside the body of the function it names
+            if ANY_FUNCTION_RE.search(lines[i - 1]):
+                if decl.search(lines[i - 1]):
+                    return "ok", None
+                break
+    for pat in (decl, word):
+        for i, ln in enumerate(lines, 1):
+            if pat.search(ln):
+                return "stale", i
+    return "unknown", None
+
+
+def merge_ranges(ranges):
+    merged = []
+    for lo, hi, tags in sorted(ranges):
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+            merged[-1][2].extend(tags)
+        else:
+            merged.append([lo, hi, list(tags)])
+    return merged
+
+
+def cmd_sites(a):
+    doc = Path(a.doc)
+    if not doc.is_file():
+        raise ValueError(f"document not found: {doc}")
+    bases = [doc.resolve().parent] + [Path(b).resolve() for b in a.base or []]
+    cites = doc_citations(doc.read_text(encoding="utf-8", errors="replace"))
+    files, stale, not_found, out_of_range, unknown = {}, [], [], [], []
+    per_file = {}
+    for n, path, inferred, ranges, sym in cites:
+        p = resolve_cited(path, bases)
+        label = f"{path}:{','.join(f'{lo}-{hi}' if hi != lo else str(lo) for lo, hi in ranges)}"
+        if p is None:
+            if path not in not_found:
+                not_found.append(path)
+            continue
+        if p not in files:
+            files[p] = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = files[p]
+        if any(hi > len(lines) for _, hi in ranges):
+            out_of_range.append({"cite": label, "doc_line": n, "file_lines": len(lines)})
+            ranges = [(lo, min(hi, len(lines))) for lo, hi in ranges if lo <= len(lines)]
+        if sym and ranges:
+            status, at = symbol_status(lines, ranges, sym)
+            if status == "stale":
+                stale.append({"cite": label, "doc_line": n, "symbol": sym, "found_at": at})
+            elif status == "unknown":
+                unknown.append({"cite": label, "doc_line": n, "symbol": sym})
+        tag = f"doc:{n}" + (" (bare)" if inferred else "")
+        for lo, hi in ranges:
+            per_file.setdefault((path, p), []).append((lo, hi, [tag]))
+    blocks, total, skipped = [], 0, []
+    for (path, p), ranges in per_file.items():
+        lines = files[p]
+        widened = [(max(1, lo - a.context), min(len(lines), hi + a.context), tags) for lo, hi, tags in ranges]
+        for lo, hi, tags in merge_ranges(widened):
+            size = hi - lo + 1
+            if size > a.max_range or total + size > a.max_lines:
+                skipped.append(f"{path}:{lo}-{hi}")
+                continue
+            total += size
+            width = len(str(hi))
+            body = "\n".join(f"{i:>{width}}| {lines[i - 1]}" for i in range(lo, hi + 1))
+            blocks.append(f"### {path}:{lo}-{hi}\ncited at {', '.join(dict.fromkeys(tags))}\n\n```\n{body}\n```\n")
+    head = [f"# Cited code sites of {doc.name}",
+            "",
+            "Every code location the document cites, with line numbers, as the files read now "
+            f"(±{a.context} lines of context). Read this instead of opening these ranges yourself; open "
+            "a source file only for what is not here. Generated by review-round.py sites.", ""]
+    if stale or unknown or out_of_range:
+        head += ["## Citation problems (known: fix them, do not report them as findings)", ""]
+        head += [f"- `{s['cite']}` (doc line {s['doc_line']}) names `{s['symbol']}`, which is not in that "
+                 f"range; it is at line {s['found_at']}." for s in stale]
+        head += [f"- `{s['cite']}` (doc line {s['doc_line']}) names `{s['symbol']}`, found nowhere in that file."
+                 for s in unknown]
+        head += [f"- `{s['cite']}` (doc line {s['doc_line']}) runs past the end of the file "
+                 f"({s['file_lines']} lines)." for s in out_of_range]
+        head.append("")
+    if not_found:
+        head += ["## Not in this project", "",
+                 "These cited files do not exist under the project (PrestaShop core or another repository). "
+                 "Judge them from the document; do not search the disk for them.", ""]
+        head += [f"- `{x}`" for x in not_found] + [""]
+    if skipped:
+        head += ["## Not excerpted (too long or over the pack's line cap): read these directly", ""]
+        head += [f"- `{x}`" for x in skipped] + [""]
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(head + blocks), encoding="utf-8")
+    return {"path": str(out), "citations": len(cites), "files": len(per_file), "excerpted_lines": total,
+            "stale": stale, "unknown_symbol": unknown, "out_of_range": out_of_range,
+            "not_found": not_found, "not_excerpted": skipped,
+            "problems": len(stale) + len(unknown) + len(out_of_range)}, 0
+
+
 def load_triage(rd):
     path = rd / "triage.json"
     if not path.is_file():
@@ -493,9 +652,19 @@ def main(argv=None):
     p = sub.add_parser("approve", help="the memlog line recording Budi's approval of the doc")
     p.add_argument("--doc", required=True)
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p = sub.add_parser("sites", help="pack the code excerpts the document cites; flag stale citations")
+    p.add_argument("--doc", required=True)
+    p.add_argument("--out", required=True, help="<round_dir>/sites.md")
+    p.add_argument("--base", action="append",
+                   help="extra folder citations resolve from, after <doc-dir> (repeat; pass {project-root})")
+    p.add_argument("--context", type=int, default=3, help="lines of context around each cited range")
+    p.add_argument("--max-range", type=int, default=200, help="a merged range longer than this is listed, not excerpted")
+    p.add_argument("--max-lines", type=int, default=2500, help="cap on excerpted lines in the pack")
     a = ap.parse_args(argv)
+    if a.cmd == "sites" and (a.context < 0 or a.max_range < 1 or a.max_lines < 1):
+        ap.error("--context must be >= 0, --max-range and --max-lines >= 1")
     cmds = {"next": cmd_next, "merge": cmd_merge, "carry": cmd_carry, "close": cmd_close,
-            "reviewed": cmd_reviewed, "approve": cmd_approve}
+            "reviewed": cmd_reviewed, "approve": cmd_approve, "sites": cmd_sites}
     try:
         out, code = cmds[a.cmd](a)
     except (ValueError, OSError, json.JSONDecodeError) as e:
