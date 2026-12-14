@@ -269,7 +269,7 @@ def case_cap(td):
     bare.mkdir()
     _, a, _ = run("next", "--doc", "x.md", "--out-root", bare / "out", "--project-root", bare)
     check("cap comes from the shipped customize.toml when nothing overrides it",
-          a["max_rounds"] == want == a["cap"]["configured"] and want == 3)
+          a["max_rounds"] == want == a["cap"]["configured"] and want == 1)
 
     root = td / "cap-root"
     pin_cap(root, 3)
@@ -445,6 +445,36 @@ def case_bundled_lenses():
           "skill `bmad-review-adversarial-general` on" not in text and "skill `bmad-review-edge-case-hunter` on" not in text)
 
 
+def case_single_pass(td):
+    print("single pass")
+    doc = td / "sp" / ".plan.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text("# plan\n", encoding="utf-8")
+    _, c, _ = close_case(td, "sp1", [(5, 5, [], [])], max_rounds=1, doc=doc)
+    check("cap 1: fixed round ends as a single pass",
+          c["stop"] and c["single_pass"] and not c["clean"] and c["reason"] is None
+          and c["remaining_critical_high"] == 0)
+    check("single pass result line is selesai (single pass)",
+          c["result"].startswith("review-loop result: selesai (single pass) for "))
+    mem = td / "sp1" / ".memlog.md"
+    write(mem, f"- (event) {c['result']}\n")
+    _, r, _ = run("reviewed", "--doc", doc, "--memlog", mem)
+    check("reviewed counts a single pass as clean", r["clean"] and r["status"] == "clean")
+    _, c, _ = close_case(td, "sp2", [(5, 4, [q(1)], [])], max_rounds=1, doc=doc)
+    check("cap 1 with an unanswered question stops awaiting_decision",
+          c["stop"] and not c["single_pass"] and c["reason"] == "awaiting_decision")
+    answered = "- (decision) [20261122-120000.r1-q1] Budi: a\n"
+    _, c, _ = close_case(td, "sp3", [(5, 4, [q(1)], [])], memlog=answered, applied=1, max_rounds=1)
+    check("cap 1 with the answer applied is a single pass", c["single_pass"] and c["stop"])
+    _, c, _ = close_case(td, "sp4", [(5, 5, [], [])], max_rounds=1, complete=False)
+    check("cap 1 with a failed lens is lens_failure, not single pass",
+          c["reason"] == "lens_failure" and not c["single_pass"])
+    _, c, _ = close_case(td, "sp5", [(0, 0, [], [])], max_rounds=1)
+    check("cap 1 with nothing to fix is still clean", c["clean"] and not c["single_pass"])
+    _, c, _ = close_case(td, "sp6", [(5, 5, [], []), (4, 4, [], [])], max_rounds=2)
+    check("a cap above 1 keeps the cap stop", c["reason"] == "cap" and not c["single_pass"])
+
+
 def case_sites(td):
     print("sites")
     mod = td / "sites" / "mod"
@@ -518,6 +548,7 @@ def run_all(td):
     case_approve(td)
     case_cap(td)
     case_sites(td)
+    case_single_pass(td)
 
 
 def test_suite(tmp_path):

@@ -47,12 +47,12 @@ Without subagents, run everything sequentially and record in the memlog that the
 
 ## Stop
 
-`close` returns `stop` and `reason` by these rules. **Clean**: the round needed no fix and applied no answer, every lens finished, and no critical/high is open (none found, or Budi rejected each one). Never declare clean right after fixing, because fixes can introduce new problems. Otherwise it stops on:
+`close` returns `stop` and `reason` by these rules. **Single pass** (the default, `max_rounds` 1): the run is one review and one triage. Once its approved answers are applied and no question is pending, `close` stops with `single_pass` true and the result `selesai (single pass)`; its fixes are not re-reviewed, because measured runs showed later rounds mostly reviewing the previous triage's own text. A pending question stops it as `awaiting_decision`. **Clean**: the round needed no fix and applied no answer, every lens finished, and no critical/high is open (none found, or Budi rejected each one). Never declare clean right after fixing, because fixes can introduce new problems. Otherwise it stops on:
 
 - `awaiting_decision`: nothing was fixed or applied and a critical/high awaits a human, so another round would review the same document. It is `oscillation` instead when a pending item reverses or repeats an earlier fix.
 - `lens_failure`: nothing is left to fix, but the round was incomplete.
 - `no_progress`: the verified critical/high count did not decrease for two rounds in a row.
-- `cap`: the run used its round cap (`max_rounds` in `close`'s output; default 3).
+- `cap`: a run extended beyond one round used its round cap (`max_rounds` in `close`'s output).
 
 **Extending a run.** Only Budi adds rounds, and only by asking for it in this conversation after seeing the stop report. Then log `uv run {project-root}/_bmad/scripts/memlog.py append --path <memlog> --type decision --text "<doc_tag> review-loop extend +<N> run=<run_id> Budi: <his words>"` and continue with `next --run-dir <run_dir>`; the script adds N to this run's cap. Never write that entry on your own judgment, from an earlier or general instruction, or headless.
 
@@ -77,4 +77,4 @@ Whenever a skill is the invoker, interactive or headless, end with this JSON. He
 {"status": "selesai | gagal | butuh intervensi", "reason": "awaiting_decision | cap | oscillation | no_progress | lens_failure | null", "summary": "<one line>", "rounds": 0, "remaining_critical_high": 0, "escalations": 0, "remaining_medium_low": 0, "document": "<doc>", "memlog": "<doc-dir>/.memlog.md"}
 ```
 
-`selesai` means a clean stop. `gagal` means the document is missing or unreadable. `butuh intervensi` comes with a `reason`. BMad mapping: `selesai`=`complete`, the other two=`blocked`.
+`selesai` means a clean stop or a finished single pass (say which in `summary`). `gagal` means the document is missing or unreadable. `butuh intervensi` comes with a `reason`. BMad mapping: `selesai`=`complete`, the other two=`blocked`.

@@ -18,7 +18,10 @@ Subcommands (all print one JSON object to stdout):
          carries its [id]). --fixes adds the doc's fix entries (triage only).
   close  read merged.json + triage.json of a round, the earlier rounds and the memlog; return
          the memlog event line, running totals, the stop verdict and, on stop, the gap line and
-         the result line "review-loop result: <status> (<reason>|clean) for <doc> sha256=<hex>".
+         the result line "review-loop result: <status> (<reason>|clean|single pass) for <doc>
+         sha256=<hex>". Single pass: when the effective cap is 1, a complete round whose fixes
+         are applied and with no question pending ends "selesai (single pass)" (single_pass true,
+         clean false); its fixes are not re-reviewed. `reviewed` counts it like any selesai.
   sites  read every code citation in the document (`path:12`, `path:12-30,41`, a bare `:12-30`
          continuing the last file cited, optionally followed by (`symbol()`)) and write one pack
          of numbered excerpts (merged ranges, +-context) for reviewers and triage to read instead of
@@ -614,7 +617,7 @@ def cmd_close(a):
     pending += [i for i in asked if i and i not in answered and i not in pending]
     ch, fixed, applied = int(t["critical_high"]), int(t["fixed"]), a.applied
     changed = fixed + applied > 0
-    reason, clean = None, False
+    reason, clean, single = None, False, False
     if not changed and not pending:
         clean = merged["complete"]
         reason = None if clean else "lens_failure"
@@ -622,9 +625,17 @@ def cmd_close(a):
         reason = "oscillation" if oscillation_ids & set(pending) else "awaiting_decision"
     elif len(history) >= 3 and history[-1] >= history[-2] >= history[-3]:
         reason = "no_progress"
+    elif n >= cap["effective"] and cap["effective"] == 1:
+        # single pass: one review + triage is the whole run; its fixes are not re-reviewed
+        if pending:
+            reason = "awaiting_decision"
+        elif not merged["complete"]:
+            reason = "lens_failure"
+        else:
+            single = True
     elif n >= cap["effective"]:
         reason = "cap"
-    stop = clean or reason is not None
+    stop = clean or single or reason is not None
     lens_note = "complete" if merged["complete"] else "incomplete (" + ", ".join(
         merged["missing"] + [i["lens"] for i in merged["invalid"]]) + ")"
     tag = doc_tag(a.doc) + " " if a.doc else ""
@@ -634,12 +645,13 @@ def cmd_close(a):
     ml_path = rd.parent / "medium-low.json"
     ml_path.write_text(json.dumps(ml, indent=1, ensure_ascii=False), encoding="utf-8")
     out = {"round": n, "max_rounds": cap["effective"], "cap": cap, "event": event, "stop": stop,
-           "clean": clean, "reason": reason,
+           "clean": clean, "single_pass": single, "reason": reason,
            "critical_high_by_round": history, "escalations": len(pending), "pending_escalations": pending,
-           "remaining_critical_high": 0 if clean else len(pending) + fixed + applied,
+           "remaining_critical_high": 0 if clean or single else len(pending) + fixed + applied,
            "medium_low_open": len(ml), "medium_low_path": str(ml_path), "gap": None, "result": None}
     if stop and a.doc:
-        status = "selesai (clean)" if clean else f"butuh intervensi ({reason})"
+        status = ("selesai (clean)" if clean else "selesai (single pass)" if single
+                  else f"butuh intervensi ({reason})")
         out["result"] = (f"review-loop result: {status} for {display_path(a.doc, a.project_root)} "
                          f"sha256={sha256_of(a.doc)}")
     if stop and ml:
