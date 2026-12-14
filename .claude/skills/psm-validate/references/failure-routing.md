@@ -19,12 +19,24 @@ panggil validate lagi.
 
 ## Kelas
 
-Tiap kegagalan baru (temuan lapis mana pun, termasuk Lapis 3 dan langkah E2E) masuk tepat satu kelas. Ragu antara dua kelas → pilih yang lebih bawah di daftar (lebih berat).
+Tiap kegagalan baru masuk tepat satu kelas. **Kegagalan** = yang menjatuhkan `pass` atau `ready` di vonis: temuan `severity: error` lapis mana pun (termasuk Lapis 3), sel/langkah E2E atau skenario yang gagal, dan lapis/sel tak konklusif. **`warning` bukan kegagalan** — lihat *Warning* di bawah. Ragu antara dua kelas → pilih yang lebih bawah di daftar (lebih berat).
 
 - **`infra`** — sebabnya di harness/lingkungan, bukan di module: lapis/sel `inconclusive` atau ber-alasan infra (timeout, `no-slots`, Docker/daemon tersendat, login BO gagal, `bring-up` gagal) tanpa temuan atas perilaku module. Validasi ulang sekali tanpa menyentuh source, spec, maupun `<plan>`. Masih `infra` di sel yang sama → berhenti, laporkan ke Budi sebagai masalah lingkungan (headless: `butuh intervensi`); jangan tafsirkan sebagai bug module.
 - **`spec`** — spec uji yang keliru, module benar: selector/route/teks/aksi/waktu tunggu tak cocok dengan halaman versi itu, dan screenshot/DOM menunjukkan perilaku yang direncanakan memang terjadi. Perbaiki spec di `tests/e2e/` atau `tests/scenarios/` langsung. Patokan "apa yang dicek" = *Then* skenario di sub-seksi Penerimaan `<plan>` (`<skills-dir>/psm-develop/references/acceptance.md`), bila ada. Hanya **cara** mengecek yang boleh berubah (selector, route, `click_optional` untuk interstitial versi tertentu, waktu tunggu) — **apa** yang dicek tidak: menghapus atau melonggarkan assertion, menghapus langkah atau skenario, atau mengganti teks/nilai yang diharapkan dengan yang tak dinyatakan `<plan>` = kelas `desain`. Cari selector/route pengganti dulu di `<skills-dir>/psm-validate/references/e2e-selectors.md` (+ KB `tech/e2e-selectors.md` project). Selector/route **core** yang terbukti lewat perbaikan ini (sel lalu lulus dingin skenario penuh) dicatat ke KB itu (`e2e-selectors.md` > Fakta baru dari project).
 - **`kode`** — bug module yang membuat perilaku menyimpang dari `<plan>`, dan perbaikannya mengembalikan perilaku itu tanpa mengubahnya: tak ada hook/tabel/kolom/config/class/file yang ditambah atau dihapus; urutan langkah, pesan, dan kondisi yang dirancang tetap; aturan teknis skill pemanggil tetap berlaku (mis. cabang versi eksplisit di psm-cross-version). Patch source langsung; tambahkan satu baris `Perbaikan: <apa> (kode)` di seksi item yang bersangkutan di `<plan>` tanpa mengubah baris/field status (companion JSON, bila ada, tak berubah).
 - **`desain`** — selain itu: perbaikan yang butuh mengubah perilaku atau alur yang dirancang, cakupan, data existing, atau multistore → jalur rancang-ulang skill pemanggil (`<plan>`, review loop, persetujuan Budi), dihitung `verify_attempts`.
+
+## Warning
+
+Temuan `severity: warning` (Lapis 1, 2, 3) tidak dirute, tidak ditambal di jalur cepat, dan tidak memicu validasi ulang. Agregat tak memblok `pass` maupun `ready` karenanya; menambalnya otomatis hanya menambah permukaan baru. Bukti bankwire 1.0.37 (2026-12-14): 1 error + 9 warning ditambal sekaligus, tiap tambalan mengubah fingerprint, keempat lensa meninjau ulang seluruh module dan menemukan 8–16 hal baru (sebagian di tambalan ronde sebelumnya) — 4 ronde penuh, ±3 jam 40 menit, tanpa konvergen.
+
+Yang dilakukan dengan warning:
+
+- Catat ke `<plan>` di seksi `Warning validate` (buat bila belum ada): satu baris per temuan — `id`, lokasi, satu kalimat isinya, sesi validate. Id yang sudah tercatat tak ditulis ulang; yang hilang dari vonis terbaru biarkan, tandai `(tak muncul lagi)`.
+- Sebutkan jumlah dan daftarnya di ringkasan ke Budi sebagai backlog, terpisah dari kegagalan.
+- Memperbaikinya adalah keputusan Budi: diambil sebagai item baru skill pemanggil (rencana, persetujuan), bukan tambalan jalur cepat. Headless: tak pernah ditambal; daftarnya ikut kembalian.
+
+Satu pengecualian: warning yang terbukti menyebabkan sebuah kegagalan (error/sel gagal) ikut dirute bersama kegagalan itu.
 
 ## Batas dan bukti
 

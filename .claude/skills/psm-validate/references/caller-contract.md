@@ -21,7 +21,8 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    terbaca (skill absen, crash, non-JSON) → jangan tafsir "tak ada error" sebagai hijau. Tulis
    kondisinya ke rencana dan serahkan (headless: `gagal`).
 5. **Rute per kelas kegagalan.** Sebelum menyentuh rencana, klasifikasikan tiap kegagalan baru
-   sebagai `infra`, `spec`, `kode`, atau `desain` dan ikuti jalurnya persis menurut
+   (yang menjatuhkan `pass`/`ready`; `warning` bukan kegagalan — dicatat sebagai backlog, tak
+   ditambal, `failure-routing.md` > Warning) sebagai `infra`, `spec`, `kode`, atau `desain` dan ikuti jalurnya persis menurut
    `references/failure-routing.md` (dengan `<plan>`/`<by>` skill pemanggil). Hanya `desain` yang
    kembali ke jalur rancang-ulang skill pemanggil dan dihitung `verify_attempts`; jalur cepat
    (`infra`, `spec`, `kode`) jalan tanpa review loop dan tanpa gerbang persetujuan selama perilaku

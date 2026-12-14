@@ -132,6 +132,34 @@ def test_adversarial_field():
         ok &= check("kembalian lensa sesi lain tak dihitung menunggu (sesi ini spawn)",
                     json.loads(r2.stdout)["adversarial"]["pending_lenses"] == []
                     and json.loads(r2.stdout)["adversarial"]["spawn"] is True)
+        ok &= check("tanpa snapshot review: mode full dgn alasan",
+                    d["adversarial"]["mode"] == "full" and d["adversarial"]["delta_reason"])
+    return ok
+
+
+def test_adversarial_delta_mode():
+    """Snapshot review sesi ini + isi berubah sedikit -> plan memancarkan mode delta."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = setup(Path(td))
+        (mod / "mymod.php").write_text("<?php\n" + "".join(f"// baris {i}\n" for i in range(60)), encoding="utf-8")
+        lfp = write_adversarial(rep, mod, "ya")
+        pl.save_review_snapshot(mod.resolve(), str(rep), "mymod", lfp, S)
+        _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
+        ok &= check("isi sama -> reuse, mode tak delta", d["adversarial"]["reuse"] is True
+                    and d["adversarial"]["mode"] == "full")
+        txt = (mod / "mymod.php").read_text().replace("// baris 7\n", "// baris 7 ditambal\n")
+        (mod / "mymod.php").write_text(txt, encoding="utf-8")
+        _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
+        adv = d["adversarial"]
+        ok &= check("isi berubah sedikit -> spawn mode delta + path diff + hunk",
+                    adv["spawn"] is True and adv["mode"] == "delta" and adv["delta_reason"] is None
+                    and Path(adv["delta"]["diff_path"]).is_file()
+                    and adv["delta"]["files"]["mymod.php"]["hunks"] == [[9, 1, 9, 1]])
+        Path(adv["lens_files"]["sec"]).write_text("{}", encoding="utf-8")
+        _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
+        ok &= check("lensa delta menunggu -> mode delta tetap terbaca", d["adversarial"]["mode"] == "delta"
+                    and d["adversarial"]["spawn"] is False)
     return ok
 
 
@@ -263,7 +291,7 @@ def test_e2e_flags_pure():
 
 def main():
     results = [f() for f in (test_adversarial_field, test_next_commands_layer_grouping, test_next_commands,
-                                 test_e2e_flags_pure)]
+                                 test_e2e_flags_pure, test_adversarial_delta_mode)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 
