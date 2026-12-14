@@ -19,3 +19,7 @@ _bmad-output/psm-validate/
 # Alternate data stream NTFS yang ikut terbawa saat file disalin dari Windows ke WSL —
 # penanda asal-unduhan, bukan isi repo, dan lahir lagi tiap copy-paste berikutnya.
 *:Zone.Identifier
+
+# patch leftovers
+*.orig
+*.rej
