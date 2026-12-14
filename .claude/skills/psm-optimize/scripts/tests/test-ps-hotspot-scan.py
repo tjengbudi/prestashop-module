@@ -53,6 +53,40 @@ def main():
         p2 = subprocess.run(["uv", "run", str(SCAN), str(mod), "--heavy-hook-lines", "3"], capture_output=True, text=True)
         d2 = json.loads(p2.stdout)
         ok &= check("ambang rendah -> ada heavy hook", len(d2["heavy_hook_candidates"]) >= 1)
+        ok &= check("tanpa --adversarial: tak ada field lensa", "lens_perf_candidates" not in d)
+
+        # --adversarial: hanya adv-perf-*, lokasi dicek masih menunjuk baris yang ada
+        (mod / "upgrade").mkdir()
+        (mod / "upgrade" / "upgrade-1.0.1.php").write_text("<?php\nreturn true;\n")
+        adv = Path(td) / "hotmod-adversarial.json"
+        adv.write_text(json.dumps({"findings": [
+            {"id": "adv-perf-loop", "severity": "error", "location": "modules/hotmod/hotmod.php:6",
+             "message": "N+1", "fix": "batch", "session": "s1", "source_fingerprint": "f1"},
+            {"id": "adv-perf-stale", "severity": "warning", "location": "modules/hotmod/hotmod.php:999",
+             "message": "x"},
+            {"id": "adv-perf-dash", "severity": "warning", "location": "upgrade/upgrade-1.0.1.php:2-3",
+             "message": "y"},
+            {"id": "adv-perf-gone", "severity": "warning", "location": "hotmod/removed.php:1", "message": "z"},
+            {"id": "adv-sec-csrf", "severity": "error", "location": "hotmod.php:3", "message": "bukan perf"},
+        ]}))
+        p3 = subprocess.run(["uv", "run", str(SCAN), str(mod), "--adversarial", str(adv)],
+                            capture_output=True, text=True)
+        d3 = json.loads(p3.stdout)
+        lens = {c["id"]: c for c in d3["lens_perf_candidates"]}
+        ok &= check("--adversarial: hanya adv-perf-*", sorted(lens) ==
+                    ["adv-perf-dash", "adv-perf-gone", "adv-perf-loop", "adv-perf-stale"]
+                    and d3["lens_perf_count"] == 4)
+        ok &= check("lokasi sah -> location_ok, field dibawa",
+                    lens["adv-perf-loop"]["location_ok"] and lens["adv-perf-loop"]["fix"] == "batch"
+                    and lens["adv-perf-loop"]["source_fingerprint"] == "f1")
+        ok &= check("baris lewat panjang file / file hilang -> location_ok false",
+                    not lens["adv-perf-stale"]["location_ok"] and not lens["adv-perf-gone"]["location_ok"])
+        ok &= check("path ber-'-' dan rentang baris -> location_ok", lens["adv-perf-dash"]["location_ok"])
+        p4 = subprocess.run(["uv", "run", str(SCAN), str(mod), "--adversarial", str(Path(td) / "tiada.json")],
+                            capture_output=True, text=True)
+        d4 = json.loads(p4.stdout)
+        ok &= check("adversarial absen: scan tetap rc=0, error dicatat",
+                    p4.returncode == 0 and d4["lens_perf_count"] == 0 and "tak terbaca" in d4["lens_perf_error"])
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1

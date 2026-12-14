@@ -207,6 +207,48 @@ def run_fact(session, fact, prefix, timeout):
     return out
 
 
+def boot_and_run(module_dir, mod_name, full_ver, tag, *, orchestrator, db_image, ps_domain,
+                 startup_timeout, op_timeout, allow_pull, install, work):
+    """Boot flashlight satu versi, (install module), baca prefix, lalu `work(session, prefix)`.
+
+    Dipakai bersama ps-fact-probe dan ps-perf-probe. Return (install_info, err, work_result):
+    err = alasan lingkungan tak siap (image absen, pull/boot/install gagal, prefix tak terbaca) —
+    `work` tak dipanggil dan work_result None. Container selalu dibongkar.
+    """
+    mode = orchestrator
+    if mode == "auto":
+        mode = "compose" if fl.compose_available() else "manual"
+    image_ref = f"{fl.IMAGE}:{tag}"
+    missing = [i for i in (image_ref, db_image) if not fl.image_present(i)]
+    if missing and not allow_pull:
+        return None, f"image belum ada lokal & pull tak diizinkan: {', '.join(missing)}", None
+    for i in missing:
+        perr = fl.pull_image(i, op_timeout)
+        if perr:
+            return None, f"pull gagal: {perr[:300]}", None
+    if mode == "compose":
+        session, err = fl._bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout)
+    else:
+        session, err = fl._bring_up_manual(module_dir, image_ref, db_image, ps_domain, startup_timeout)
+    info = None
+    try:
+        if not err:
+            ok, status = fl.wait_healthy(session["ps_container"], startup_timeout)
+            err = None if ok else f"flashlight tak jadi 'healthy' ({status})"
+        if not err and install:
+            info, ierr = scen.install_module(session, mod_name, op_timeout)
+            if ierr or not info.get("ok"):
+                err = ierr or "install module gagal"
+        prefix = scen.read_db_prefix(session) if not err else ""
+        if not err and not prefix:
+            err = "prefix tabel tak terbaca dari parameters.php"
+        if err:
+            return info, err, None
+        return info, None, work(session, prefix)
+    finally:
+        fl._teardown(session)
+
+
 def probe_version(module_dir, mod_name, full_ver, tag, facts, *, orchestrator, db_image, ps_domain,
                   startup_timeout, op_timeout, allow_pull, install):
     """Boot flashlight satu versi, (install module), jalankan tiap fakta yang berlaku."""
@@ -218,49 +260,25 @@ def probe_version(module_dir, mod_name, full_ver, tag, facts, *, orchestrator, d
                     for f in facts if not applies(f, full_ver)]
     if not todo:
         return res
-    mode = orchestrator
-    if mode == "auto":
-        mode = "compose" if fl.compose_available() else "manual"
-    image_ref = f"{fl.IMAGE}:{tag}"
-    missing = [i for i in (image_ref, db_image) if not fl.image_present(i)]
-    if missing and not allow_pull:
-        res["errors"].append(f"image belum ada lokal & pull tak diizinkan: {', '.join(missing)}")
-        res["facts"] += [{"id": f["id"], "claim": f["claim"], "verdict": "error",
-                          "detail": "image absen"} for f in todo]
-        return res
-    for i in missing:
-        perr = fl.pull_image(i, op_timeout)
-        if perr:
-            res["errors"].append(perr[:300])
-            res["facts"] += [{"id": f["id"], "claim": f["claim"], "verdict": "error",
-                              "detail": "pull gagal"} for f in todo]
-            return res
-    if mode == "compose":
-        session, err = fl._bring_up_compose(module_dir, full_ver, image_ref, db_image, ps_domain, op_timeout)
-    else:
-        session, err = fl._bring_up_manual(module_dir, image_ref, db_image, ps_domain, startup_timeout)
-    try:
-        if not err:
-            ok, status = fl.wait_healthy(session["ps_container"], startup_timeout)
-            err = None if ok else f"flashlight tak jadi 'healthy' ({status})"
-        if not err and install:
-            info, ierr = scen.install_module(session, mod_name, op_timeout)
-            res["install"] = info
-            if ierr or not info.get("ok"):
-                err = ierr or "install module gagal"
-        prefix = scen.read_db_prefix(session) if not err else ""
-        if not err and not prefix:
-            err = "prefix tabel tak terbaca dari parameters.php"
-        if err:
-            res["errors"].append(err)
-            res["facts"] += [{"id": f["id"], "claim": f["claim"], "verdict": "error", "detail": err[:200]}
-                             for f in todo]
-            return res
+
+    def work(session, prefix):
+        out = []
         for fact in todo:
             with fl.phase("fact", op_timeout, fact["id"]):
-                res["facts"].append(run_fact(session, fact, prefix, op_timeout))
-    finally:
-        fl._teardown(session)
+                out.append(run_fact(session, fact, prefix, op_timeout))
+        return out
+
+    info, err, done = boot_and_run(
+        module_dir, mod_name, full_ver, tag, orchestrator=orchestrator, db_image=db_image,
+        ps_domain=ps_domain, startup_timeout=startup_timeout, op_timeout=op_timeout,
+        allow_pull=allow_pull, install=install, work=work)
+    res["install"] = info
+    if err:
+        res["errors"].append(err)
+        res["facts"] += [{"id": f["id"], "claim": f["claim"], "verdict": "error", "detail": err[:200]}
+                         for f in todo]
+    else:
+        res["facts"] += done
     return res
 
 
