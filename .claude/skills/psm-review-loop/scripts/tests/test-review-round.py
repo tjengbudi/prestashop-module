@@ -456,6 +456,13 @@ def case_sites(td):
     (mod / "main.php").write_text("\n".join(main) + "\n", encoding="utf-8")
     (mod / "classes" / "Acc.php").write_text("\n".join(f"acc {i}" for i in range(1, 11)) + "\n", encoding="utf-8")
     (td / "sites" / "Other.php").write_text("o1\no2\n", encoding="utf-8")
+    (mod / "views" / "admin").mkdir(parents=True)
+    (mod / "views" / "admin" / "list.tpl").write_text("t1\nt2\nt3\n", encoding="utf-8")
+    (mod / "views" / "hook").mkdir(parents=True)
+    for d in ("views/admin", "views/hook"):
+        (mod / d / "same.tpl").write_text("s\n", encoding="utf-8")
+    (mod / "vendor").mkdir()
+    (mod / "vendor" / "lib.php").write_text("v\n", encoding="utf-8")
     doc = mod / ".plan.md"
     doc.write_text("\n".join([
         "- `main.php:10-12` (`alpha()`) ok; `main.php:22-24` (`beta()`) inside the body",
@@ -463,19 +470,23 @@ def case_sites(td):
         "- bare `:20-21` goes to the home file; `classes/Acc.php:9-14` runs past the end",
         "- core `classes/order/OrderHistory.php:231`, `../Other.php:1` from a base, `/etc/hosts.php:1` never",
         "- `main.php:50`",
+        "- bare name `list.tpl:2`, suffix `admin/list.tpl:3`, two hits `same.tpl:1`, vendored `lib.php:1`",
     ]) + "\n", encoding="utf-8")
     out = td / "sites" / "round-1" / "sites.md"
     code, s, _ = run("sites", "--doc", doc, "--out", out, "--base", td / "sites" / "mod", "--context", 1)
     pack = out.read_text(encoding="utf-8") if out.is_file() else ""
     check("sites exits 0 and writes the pack", code == 0 and out.is_file() and s["path"] == str(out))
-    check("every citation parsed", s["citations"] == 10)
+    check("every citation parsed", s["citations"] == 14)
+    check("bare file name resolved by unique suffix", "### list.tpl:1-3" in pack and "### admin/list.tpl:2-3" in pack)
+    check("several suffix hits listed as ambiguous", s["ambiguous"] == ["same.tpl"] and "Ambiguous file names" in pack)
+    check("vendored trees are not searched", "lib.php" in s["not_found"])
     check("symbol outside its range is stale with its line",
           [(x["symbol"], x["found_at"]) for x in s["stale"]] == [("gamma", 30)])
     check("range inside the named function's body is ok", not any(x["symbol"] == "beta" for x in s["stale"]))
     check("symbol absent from the file is unknown", [x["symbol"] for x in s["unknown_symbol"]] == ["nope"])
     check("range past the end of the file flagged", [x["cite"] for x in s["out_of_range"]] == ["classes/Acc.php:9-14"])
     check("missing and absolute files listed as not in the project",
-          s["not_found"] == ["classes/order/OrderHistory.php", "/etc/hosts.php"])
+          s["not_found"][:2] == ["classes/order/OrderHistory.php", "/etc/hosts.php"])
     check("problems counted", s["problems"] == 3)
     check("bare line cites the home file", "cited at doc:3 (bare)" in pack and "20|     private function beta($x)" in pack)
     check("ranges merged with context, numbered", "### main.php:9-16" in pack and "10|     public function alpha()" in pack)

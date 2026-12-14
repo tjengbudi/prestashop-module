@@ -23,7 +23,8 @@ Subcommands (all print one JSON object to stdout):
          continuing the last file cited, optionally followed by (`symbol()`)) and write one pack
          of numbered excerpts (merged ranges, +-context) for reviewers and triage to read instead of
          re-opening the same ranges. Paths resolve from <doc-dir>, then each --base (pass
-         {project-root}). Flags citation problems: a named symbol absent from its range (stale, with
+         {project-root}), then by unique path suffix under <doc-dir> (`bank_list.tpl` ->
+         views/templates/admin/bank_list.tpl; several matches are listed as ambiguous). Flags citation problems: a named symbol absent from its range (stale, with
          the line it now sits at), absent from the file (unknown), or a range past the file's end.
          Files that do not exist under the bases (PrestaShop core, other repos) are listed as not in
          the project. Ranges over --max-range or past --max-lines are listed, not excerpted.
@@ -409,15 +410,36 @@ def parse_line_spec(spec):
     return out
 
 
-def resolve_cited(path, bases):
-    """First existing regular file for a relative citation under the bases; absolute paths never."""
+SUFFIX_SKIP = {"vendor", "node_modules", ".git", "_bmad-output", "__pycache__"}
+
+
+def suffix_index(root):
+    """Relative paths of every file under root (doc folder), skipping vendored and output trees."""
+    out = []
+    for p in sorted(Path(root).rglob("*")):
+        rel = p.relative_to(root)
+        if p.is_file() and not SUFFIX_SKIP.intersection(rel.parts[:-1]):
+            out.append(rel)
+    return out
+
+
+def resolve_cited(path, bases, index=None, root=None):
+    """(file, None) for a relative citation: first hit under the bases, else the one file under the
+    doc folder whose path ends with it (`bank_list.tpl`, `_partials/x.tpl`). (None, "ambiguous") when
+    several end with it, (None, None) when none does. Absolute paths never resolve."""
     if Path(path).is_absolute():
-        return None
+        return None, None
     for base in bases:
         p = Path(base) / path
         if p.is_file():
-            return p
-    return None
+            return p, None
+    tail = Path(path).parts
+    if index is None or ".." in tail:
+        return None, None
+    hits = [rel for rel in index if rel.parts[-len(tail):] == tail]
+    if len(hits) == 1:
+        return Path(root) / hits[0], None
+    return None, ("ambiguous" if hits else None)
 
 
 def doc_citations(text):
@@ -472,16 +494,19 @@ def cmd_sites(a):
     doc = Path(a.doc)
     if not doc.is_file():
         raise ValueError(f"document not found: {doc}")
-    bases = [doc.resolve().parent] + [Path(b).resolve() for b in a.base or []]
+    root = doc.resolve().parent
+    bases = [root] + [Path(b).resolve() for b in a.base or []]
+    index = suffix_index(root)
     cites = doc_citations(doc.read_text(encoding="utf-8", errors="replace"))
-    files, stale, not_found, out_of_range, unknown = {}, [], [], [], []
+    files, stale, not_found, out_of_range, unknown, ambiguous = {}, [], [], [], [], []
     per_file = {}
     for n, path, inferred, ranges, sym in cites:
-        p = resolve_cited(path, bases)
+        p, why = resolve_cited(path, bases, index, root)
         label = f"{path}:{','.join(f'{lo}-{hi}' if hi != lo else str(lo) for lo, hi in ranges)}"
         if p is None:
-            if path not in not_found:
-                not_found.append(path)
+            bucket = ambiguous if why == "ambiguous" else not_found
+            if path not in bucket:
+                bucket.append(path)
             continue
         if p not in files:
             files[p] = p.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -530,6 +555,10 @@ def cmd_sites(a):
                  "These cited files do not exist under the project (PrestaShop core or another repository). "
                  "Judge them from the document; do not search the disk for them.", ""]
         head += [f"- `{x}`" for x in not_found] + [""]
+    if ambiguous:
+        head += ["## Ambiguous file names", "",
+                 "Several files in the module end with these names; the document should give the full path.", ""]
+        head += [f"- `{x}`" for x in ambiguous] + [""]
     if skipped:
         head += ["## Not excerpted (too long or over the pack's line cap): read these directly", ""]
         head += [f"- `{x}`" for x in skipped] + [""]
@@ -538,7 +567,7 @@ def cmd_sites(a):
     out.write_text("\n".join(head + blocks), encoding="utf-8")
     return {"path": str(out), "citations": len(cites), "files": len(per_file), "excerpted_lines": total,
             "stale": stale, "unknown_symbol": unknown, "out_of_range": out_of_range,
-            "not_found": not_found, "not_excerpted": skipped,
+            "not_found": not_found, "ambiguous": ambiguous, "not_excerpted": skipped,
             "problems": len(stale) + len(unknown) + len(out_of_range)}, 0
 
 
