@@ -445,6 +445,48 @@ def case_bundled_lenses():
           "skill `bmad-review-adversarial-general` on" not in text and "skill `bmad-review-edge-case-hunter` on" not in text)
 
 
+def case_sites(td):
+    print("sites")
+    mod = td / "sites" / "mod"
+    (mod / "classes").mkdir(parents=True)
+    main = ["<?php"] + [f"// line {i}" for i in range(2, 60)]
+    main[9] = "    public function alpha()"       # line 10
+    main[19] = "    private function beta($x)"      # line 20
+    main[29] = "    public function gamma()"       # line 30
+    (mod / "main.php").write_text("\n".join(main) + "\n", encoding="utf-8")
+    (mod / "classes" / "Acc.php").write_text("\n".join(f"acc {i}" for i in range(1, 11)) + "\n", encoding="utf-8")
+    (td / "sites" / "Other.php").write_text("o1\no2\n", encoding="utf-8")
+    doc = mod / ".plan.md"
+    doc.write_text("\n".join([
+        "- `main.php:10-12` (`alpha()`) ok; `main.php:22-24` (`beta()`) inside the body",
+        "- `main.php:15` (`gamma()`) stale, `main.php:41` (`nope()`) unknown",
+        "- bare `:20-21` goes to the home file; `classes/Acc.php:9-14` runs past the end",
+        "- core `classes/order/OrderHistory.php:231`, `../Other.php:1` from a base, `/etc/hosts.php:1` never",
+        "- `main.php:50`",
+    ]) + "\n", encoding="utf-8")
+    out = td / "sites" / "round-1" / "sites.md"
+    code, s, _ = run("sites", "--doc", doc, "--out", out, "--base", td / "sites" / "mod", "--context", 1)
+    pack = out.read_text(encoding="utf-8") if out.is_file() else ""
+    check("sites exits 0 and writes the pack", code == 0 and out.is_file() and s["path"] == str(out))
+    check("every citation parsed", s["citations"] == 10)
+    check("symbol outside its range is stale with its line",
+          [(x["symbol"], x["found_at"]) for x in s["stale"]] == [("gamma", 30)])
+    check("range inside the named function's body is ok", not any(x["symbol"] == "beta" for x in s["stale"]))
+    check("symbol absent from the file is unknown", [x["symbol"] for x in s["unknown_symbol"]] == ["nope"])
+    check("range past the end of the file flagged", [x["cite"] for x in s["out_of_range"]] == ["classes/Acc.php:9-14"])
+    check("missing and absolute files listed as not in the project",
+          s["not_found"] == ["classes/order/OrderHistory.php", "/etc/hosts.php"])
+    check("problems counted", s["problems"] == 3)
+    check("bare line cites the home file", "cited at doc:3 (bare)" in pack and "20|     private function beta($x)" in pack)
+    check("ranges merged with context, numbered", "### main.php:9-16" in pack and "10|     public function alpha()" in pack)
+    check("file resolved from a --base", "### ../Other.php:1-2" in pack)
+    check("problems section tells reviewers not to report them", "do not report them as findings" in pack)
+    code, s, _ = run("sites", "--doc", doc, "--out", out, "--base", td / "sites" / "mod", "--max-lines", 3)
+    check("line cap lists the rest as not excerpted", code == 0 and s["excerpted_lines"] <= 3 and s["not_excerpted"])
+    code, _, err = run("sites", "--doc", td / "nope.md", "--out", out)
+    check("missing document is an error (exit 2)", code == 2 and "not found" in err)
+
+
 def run_all(td):
     """Seluruh suite, BERURUTAN di satu folder: tiap kasus membaca keluaran kasus sebelumnya.
 
@@ -464,6 +506,7 @@ def run_all(td):
     case_normalized_hash(td)
     case_approve(td)
     case_cap(td)
+    case_sites(td)
 
 
 def test_suite(tmp_path):

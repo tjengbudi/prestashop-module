@@ -18,11 +18,21 @@ Write fixes and memlog entries in `document_output_language`. If `<doc>` is writ
 
 Read `<round-dir>/merged.json`. Each finding has a stable ID. Exact duplicates are already gone, and `clusters` lists findings that share a location, which are candidates to merge when they make the same point. Do not read the shared memlog by hand. Run `uv run {skill-root}/scripts/review-round.py carry --memlog <memlog> --doc <doc> --fixes`. It returns this document's `rejected` (Budi said ignore), `decisions` (binding), `escalated_pending` (already waiting for Budi) and `fixes`. Entries tagged for another document are left out, and untagged entries (the producing skill's own decisions, older loop entries) apply to every document. Drop any finding that raises a rejected, decided or pending item again. Old entries that record a rejection as `decision` count the same way.
 
-Then **verify each remaining finding against `<doc>`**. Reviewers misread and hallucinate, so drop a finding you cannot prove and count it as dropped. Assign severity with a strict bar:
+Then **verify each remaining finding against `<doc>`**. `<round-dir>/sites.md` holds numbered excerpts of every code range `<doc>` cites, as the reviewers saw them: verify against it first and open a source file only for what it lacks. Files it lists under *Not in this project* are PrestaShop core or another repository; do not search the disk for them. Reviewers misread and hallucinate, so drop a finding you cannot prove and count it as dropped. Assign severity with a strict bar:
 
 - **critical**: following the document would break existing data or behavior, or the document contradicts a source or a binding decision.
-- **high**: the implementer would build something wrong or incomplete, would have to guess, or would hit a reference (file, hook, table, ID, step) that does not exist. A sentence with two reasonable readings is also high. Ambiguity counts as high on purpose, and Budi chose this.
-- **medium/low**: style, polish, optional improvements, and **every suggestion that expands scope** (new features, cases outside the document's intent). The adversarial reviewer must report at least ten issues, so some of its findings are quota filler. Never promote them to high. The same applies to findings inside a clearly labeled non-normative history section, unless the label is missing or misleading.
+- **high**, any of:
+  - following the document **literally** builds something wrong or incomplete: wrong output, wrong persisted data, wrong behavior. This holds even when surrounding code would rescue a careful implementer, because the implementer follows the text, not its intent;
+  - a reference the implementer would act on (file, hook, table, ID, step, line, symbol) does not exist or points to the wrong thing;
+  - an ambiguity whose two reasonable readings lead to **different** code, persisted data, or test outcome (a stated acceptance check passes under one reading and fails under the other). Test it: two competent implementers each pick a different reading; does the module behave differently, or does a check flip? Ambiguity that matters counts as high on purpose, and Budi chose this;
+  - the producer rules below call it high (for example a missing acceptance scenario).
+- **medium/low**:
+  - an ambiguity where every reasonable reading yields the same code, data and test outcome, or where the module's existing code or an explicit statement elsewhere in the document already settles it;
+  - a coverage-reach remark (a branch the stated verification scope cannot exercise) when the function's acceptance otherwise exists;
+  - **every suggestion that expands scope** (new features, cases outside the document's intent);
+  - style, polish, optional improvements. The adversarial reviewer must report at least ten issues, so some of its findings are quota filler. Never promote them to high. The same applies to findings inside a clearly labeled non-normative history section, unless the label is missing or misleading.
+
+The pack's *Citation problems* (a named symbol not in its cited range, a range past the end of the file) were not given to reviewers as findings. Fix each one mechanically from the line the pack names, log it as a fix, and count it in `critical_high` and `fixed`.
 
 Fix every critical/high directly in `<doc>` and its companions, with three exceptions that go to Budi as questions instead:
 
@@ -48,6 +58,10 @@ Fix every critical/high directly in `<doc>` and its companions, with three excep
 - **bmad-architecture** (`ARCHITECTURE-SPINE.md`): never edit the frontmatter, and never renumber or reuse an `AD-n`. Every AD keeps Binds/Prevents/Rule. *Inherited Invariants* are read-only parent ADs, so a finding against one is a question. Rationale belongs in the memlog, not the spine.
   - After fixing, run `uv run <skills-dir>/bmad-architecture/scripts/lint_spine.py --workspace <doc-dir>`. Its findings are high.
 - **bmad-create-story** (story file): never change the `Status:` line or `sprint-status.yaml`. Never write the `Dev Agent Record` section, which belongs to bmad-dev-story. Never renumber acceptance criteria, because tasks cite them as `(AC: #)`. A new AC takes the next number.
+
+**Fix minimally.** Make the smallest change that removes the problem: correct the sentence, the reference or the value; add a missing decision as one clause. Do not add rationale, history or restated background to `<doc>`: the why goes in the memlog fix entry. New text is where the next round's reviewers find most of their findings, so every added sentence must be load-bearing.
+
+Edit economically: every tool call costs a full model turn. Decide the round's fixes first, then apply all fixes to one section in a single edit call, not one call per finding. Run the producer's checks once after the last fix (and again only if they fail).
 
 Log while you work:
 
