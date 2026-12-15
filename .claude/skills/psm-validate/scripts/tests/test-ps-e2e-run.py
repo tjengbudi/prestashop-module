@@ -3114,6 +3114,27 @@ def test_cap5_keeper():
                     " END idle stopped" in r["log_text"]
                     and r["log_text"].splitlines()[-1].endswith("DONE rc=stopped"))
 
+    # Deterministik (dulu flaky): JobStopped TEPAT sesudah START idle ditulis — di dalam
+    # wait_phase.start() — tetap menutup fase dengan END idle stopped.
+    with tempfile.TemporaryDirectory() as td2:
+        plog = Path(td2) / "idle.log"
+        real_pt = fl.progress_to
+
+        def pt_stop(path, version, event, name="", detail="", **kw):
+            real_pt(path, version, event, name, detail, **kw)
+            if event == "START" and name == "idle":
+                raise fl.JobStopped()
+        stopped = False
+        with mock.patch.object(fl, "progress_to", pt_stop):
+            try:
+                mod._idle_hold(td2, 60, time.time(), str(plog), "9.0")
+            except fl.JobStopped:
+                stopped = True
+        txt = plog.read_text() if plog.exists() else ""
+        ok &= check("SIGTERM tepat sesudah START idle (di dalam start()): JobStopped merambat, "
+                    "END idle stopped tetap ditulis",
+                    stopped and " START idle" in txt and " END idle stopped" in txt)
+
     # Keeper start fails: tak healthy -> bongkar, -o {errors, boot_phases (teardown termasuk)}
     with _warm_env() as td:
         def unhealthy(c, t, poll=3.0):

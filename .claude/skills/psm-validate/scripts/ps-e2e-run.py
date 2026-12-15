@@ -3509,9 +3509,11 @@ def _idle_hold(warm_dir, ttl_s, written_at, progress_path, version):
         return ttl_s - (time.time() - max(s_m, s_m if l_m is None else l_m))
 
     wp = fl.wait_phase(progress_path, version, "idle", detail=lambda: idle_detail(remaining()))
-    wp.start()
     outcome = "stopped"
     try:
+        # start() DI DALAM try: SIGTERM (JobStopped) tepat sesudah START idle ditulis tetap
+        # menutup fase (END idle stopped), bukan lolos tanpa END.
+        wp.start()
         while True:
             left = remaining()
             if left > 0:

@@ -599,7 +599,9 @@ class wait_phase:
         if self.result is not None:
             return self.result
         self._stop.set()
-        if self._thread:
+        # ident None = start() terputus (mis. JobStopped) sebelum thread denyut sempat jalan;
+        # join thread yang belum di-start melempar RuntimeError.
+        if self._thread is not None and self._thread.ident is not None:
             # Berbatas: denyut yang tersangkut di FS macet tak boleh membekukan admisi
             # (end() dipanggil di bawah slots.lock).
             self._thread.join(timeout=PROGRESS_HEARTBEAT + 2)
