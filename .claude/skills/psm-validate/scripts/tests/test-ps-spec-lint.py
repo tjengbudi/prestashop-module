@@ -69,7 +69,7 @@ def test_php_lint():
                     e2e={"b.json": {"name": "b", "steps": [{"action": "php", "code": "echo 3;"}]}})
         sn = mod.php_snippets(m)
         ok &= check("php_snippets: lokasi spec + langkah, dua dari sh, satu aksi php",
-                    [w for w, _ in sn] == ["tests/scenarios/a.json: given[0] sh php -r",
+                    [w for w, _c, _f in sn] == ["tests/scenarios/a.json: given[0] sh php -r",
                                            "tests/scenarios/a.json: given[0] sh php -r",
                                            "tests/e2e/b.json: steps[0] php"])
         calls = []
@@ -115,6 +115,34 @@ def test_php_lint():
                     and json.loads(out)["php_lint"]["notes"] == ["x: Parse error"])
         rc, out, _ = _run([str(m), "--no-php-lint"])
         ok &= check("--no-php-lint: tanpa bagian php_lint", "php_lint" not in json.loads(out))
+    with tempfile.TemporaryDirectory() as td:
+        # File helper *.php di bawah tests/scenarios/** & tests/e2e/** ikut di-lint, UTUH.
+        m = _module(td, scenarios={"a.json": {"name": "a", "given": [], "when": "upgrade",
+                                              "then": []}})
+        (m / "tests" / "scenarios" / "helpers").mkdir()
+        (m / "tests" / "scenarios" / "helpers" / "seed.php").write_text(
+            "<?php\n$x = 1;\n$y = ;\n", encoding="utf-8")
+        (m / "tests" / "e2e" / "lib").mkdir(parents=True)
+        (m / "tests" / "e2e" / "lib" / "ok.php").write_text("<?php echo 1;\n", encoding="utf-8")
+        sn = mod.php_snippets(m)
+        ok &= check("php_snippets: helper *.php rekursif di tests/scenarios & tests/e2e, utuh",
+                    [(w, f) for w, _c, f in sn] == [("tests/scenarios/helpers/seed.php", True),
+                                                    ("tests/e2e/lib/ok.php", True)])
+        written = {}
+
+        def fake_run2(cmd, **kw):
+            lint_dir = Path(cmd[cmd.index("-v") + 1].split(":")[0])
+            for f in sorted(lint_dir.glob("*.php")):
+                written[f.name] = f.read_text(encoding="utf-8")
+            return subprocess.CompletedProcess(
+                cmd, 0, "0000.php\tPHP Parse error: syntax error in /lint/0000.php on line 3\n", "")
+        res = mod.php_lint(sn, {"9.1": "img:9.1.4-nginx"}, run=fake_run2)
+        ok &= check("php_lint: file utuh ditulis apa adanya (tanpa `<?php ` ganda)",
+                    written.get("0000.php") == "<?php\n$x = 1;\n$y = ;\n"
+                    and written.get("0001.php") == "<?php echo 1;\n")
+        ok &= check("php_lint: catatan file helper menyebut path & 'file', baris = baris file",
+                    res["notes"] == ["tests/scenarios/helpers/seed.php: PHP Parse error: syntax "
+                                     "error in file on line 3 (PHP image 9.1)"])
     with tempfile.TemporaryDirectory() as td:
         m = _module(td)
         ok &= check("module tanpa potongan PHP -> checked 0 tanpa Docker",

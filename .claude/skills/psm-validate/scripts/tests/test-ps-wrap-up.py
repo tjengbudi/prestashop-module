@@ -753,7 +753,8 @@ def test_commit_scope():
         (mod / "index.php").write_text("<?php // diubah lagi\n", encoding="utf-8")
         for n in ("mymod-adversarial.json", "mymod-static-9.1.json", "mymod-e2e-9.1-chromium.jsonl",
                   "mymod-e2e.json", "mymod-20261215-101010.json", "mymod-lens-sec-x-y.json",
-                  "mymod-flashlight-9.1.progress.log", "mymod-e2e-9.1.json", "lain-static.json"):
+                  "mymod-flashlight-9.1.progress.log", "mymod-e2e-9.1.json", "lain-static.json",
+                  "mymod-e2e-9.1-firefox.json", "mymod-static.jsonl"):
             (rep / n).write_text("{}", encoding="utf-8")
         cs = wu.commit_scope(pl, str(rep), mod, S, str(rep / "mymod-20261215-101010.json"))
         ok &= check("evidence: kanonik/per-versi/histori/tampilan/vonis; module lain tak ikut",
@@ -763,7 +764,11 @@ def test_commit_scope():
         ok &= check("scratch: lensa, log kemajuan, e2e per-versi lama, session-start",
                     set(cs["scratch"]) == {"mymod-lens-sec-x-y.json",
                                            "mymod-flashlight-9.1.progress.log",
-                                           "mymod-e2e-9.1.json", "mymod-session-start.json"})
+                                           "mymod-e2e-9.1.json", "mymod-session-start.json",
+                                           "mymod-e2e-9.1-firefox.json", "mymod-static.jsonl"})
+        # Sejalan dgn plan: yang ditandai e2e_non_evidence_files tak boleh masuk evidence.
+        ok &= check("evidence tak memuat satu pun e2e_non_evidence_files plan",
+                    not set(pl.non_evidence_e2e_files(str(rep), "mymod")) & set(cs["evidence"]))
         ok &= check("module: berubah sesi ini vs sudah kotor sebelum sesi",
                     cs["module_changed_this_session"] == ["mymod/mymod.php"]
                     and cs["module_dirty_before_session"] == ["mymod/index.php"])

@@ -22,7 +22,8 @@ catatan apa pun bukan bukti gate-grade.
 Cek sintaks PHP (bila Docker & image flashlight versi target ada lokal): potongan PHP di spec —
 argumen `php -r` di langkah `{"sh": ...}` Lapis 5 (ditokenisasi seperti `sh`) dan `code` aksi
 `php` Lapis 4 — di-`php -l` di image tiap versi target (satu container per versi, `--network
-none`, tanpa boot shop, tanpa pull). Hasil di `php_lint` {checked, versions, notes, skipped};
+none`, tanpa boot shop, tanpa pull), begitu pula file helper `*.php` di bawah tests/scenarios/**
+dan tests/e2e/** (di-lint utuh). Hasil di `php_lint` {checked, versions, notes, skipped};
 catatannya ikut membuat `clean` false. pengiriman 2026-12-15: escaping backslash yang salah di
 3 spec baru ketahuan sebagai `Parse error` sesudah boot (~10 menit). `--no-php-lint` = lewati.
 
@@ -85,18 +86,21 @@ def php_r_codes(sh):
 
 
 def php_snippets(module_dir):
-    """[(lokasi, kode)] potongan PHP di spec module: `php -r` di string `sh` mana pun di
-    tests/scenarios/*.json, dan `code` aksi `php` di tests/e2e/*.json. JSON rusak dilewati
-    (discover_scenarios sudah mencatatnya)."""
+    """[(lokasi, kode, file_utuh)] PHP di spec module: `php -r` di string `sh` mana pun di
+    tests/scenarios/*.json, `code` aksi `php` di tests/e2e/*.json (file_utuh False — potongan
+    tanpa `<?php`), plus file `*.php` di bawah tests/scenarios/** dan tests/e2e/** (helper yang
+    di-include langkah `sh`; file_utuh True — di-lint apa adanya). JSON rusak dilewati
+    (discover_scenarios sudah mencatatnya). iqitelementor 2026-12-15: 73 helper
+    tests/scenarios/helpers/*.php tak pernah di-lint, Parse error baru muncul sesudah boot."""
     out = []
 
     def walk(node, where, fname):
         if isinstance(node, dict):
             if node.get("action") == "php" and isinstance(node.get("code"), str):
-                out.append((f"{fname}: {where} php", node["code"]))
+                out.append((f"{fname}: {where} php", node["code"], False))
             if isinstance(node.get("sh"), str):
                 for code in php_r_codes(node["sh"]) or []:
-                    out.append((f"{fname}: {where} sh php -r", code))
+                    out.append((f"{fname}: {where} sh php -r", code, False))
             for k, v in node.items():
                 if isinstance(v, (dict, list)):
                     walk(v, f"{where}.{k}" if where else k, fname)
@@ -110,6 +114,13 @@ def php_snippets(module_dir):
                 walk(json.loads(f.read_text(encoding="utf-8")), "", f"{sub}/{f.name}")
             except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 continue
+    for sub in ("tests/scenarios", "tests/e2e"):
+        for f in sorted((Path(module_dir) / sub).rglob("*.php")):
+            try:
+                out.append((f.relative_to(module_dir).as_posix(),
+                            f.read_text(encoding="utf-8", errors="replace"), True))
+            except OSError:
+                continue
     return out
 
 
@@ -122,9 +133,11 @@ def php_lint(snippets, images, run=subprocess.run):
     notes = {}
     checked_versions = []
     with tempfile.TemporaryDirectory(prefix="psm-php-lint-") as td:
-        for i, (_where, code) in enumerate(snippets):
-            # `<?php ` di baris yang sama: nomor baris galat = baris potongan
-            Path(td, f"{i:04d}.php").write_text("<?php " + code + "\n", encoding="utf-8")
+        for i, (_where, code, whole) in enumerate(snippets):
+            # Potongan: `<?php ` di baris yang sama -> nomor baris galat = baris potongan.
+            # File utuh: apa adanya -> nomor baris galat = baris file.
+            Path(td, f"{i:04d}.php").write_text(code if whole else "<?php " + code + "\n",
+                                                encoding="utf-8")
         for ver, ref in images.items():
             try:
                 cp = run(["docker", "run", "--rm", "--network", "none", "--label",
@@ -138,10 +151,10 @@ def php_lint(snippets, images, run=subprocess.run):
             for line in (cp.stdout or "").splitlines():
                 name, _, msg = line.partition("\t")
                 try:
-                    where = snippets[int(name.split(".")[0])][0]
+                    where, _code, whole = snippets[int(name.split(".")[0])]
                 except (ValueError, IndexError):
                     continue
-                msg = msg.replace(f"/lint/{name}", "potongan").strip()
+                msg = msg.replace(f"/lint/{name}", "file" if whole else "potongan").strip()
                 notes.setdefault((where, msg), []).append(ver)
     return {"checked": len(snippets), "versions": checked_versions,
             "notes": [f"{w}: {m} (PHP image {', '.join(v)})" if w else f"{m}"

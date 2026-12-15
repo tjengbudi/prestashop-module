@@ -174,9 +174,12 @@ def commit_scope(pl, reports_dir, module_dir, session, verdict_path):
     yang kedua berisi perubahan yang SUDAH ada sebelum sesi ini — periksa hunk-nya sebelum
     diklaim commit sesi ini (paymentconfirmation 2026-12-15)."""
     name = Path(module_dir).name
-    ev_re = re.compile(rf"^{re.escape(name)}-(?:(?:static|flashlight|scenario|adversarial|e2e)"
-                       rf"|(?:static|flashlight|scenario)-\d[\d.]*|e2e-\d[\d.]*-[a-z]+)"
-                       rf"\.(?:json|jsonl)$")
+    # Kanonik/per-versi = `.json`; histori E2E per sel = `.jsonl` SAJA. `<m>-e2e-<ver>-<b>.json`
+    # (output -o ad-hoc / format lama) BUKAN bukti — plan menandainya e2e_non_evidence_files;
+    # dulu regex `.(json|jsonl)` di sini malah menyuruh meng-commit-nya (iqitelementor 2026-12-15).
+    ev_re = re.compile(rf"^{re.escape(name)}-(?:(?:(?:static|flashlight|scenario|adversarial|e2e)"
+                       rf"|(?:static|flashlight|scenario)-\d[\d.]*)\.json"
+                       rf"|e2e-\d[\d.]*-[a-z]+\.jsonl)$")
     verdict_name = Path(verdict_path).name if verdict_path else None
     evidence, scratch = [], []
     try:
