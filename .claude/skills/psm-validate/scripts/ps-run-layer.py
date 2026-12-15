@@ -3210,6 +3210,7 @@ def main(argv=None):
             "tak bisa menimpanya")
         return 2
 
+    warn_unmerged_lenses(args, log)
     if args.layer == "e2e":
         return run_e2e(args, extra, log)
 
@@ -3365,6 +3366,29 @@ def merge_scenario_shards(scen, plan, per_ver, codes, log):
     return scodes
 
 
+def scenario_evidence_fresh(pl, fl, args, versions, extra, layers_fp):
+    """True bila bukti Lapis 5 SEGAR untuk isi sekarang di SEMUA versi — penilaian yang sama dgn
+    plan (pl.plan_layer: cap isi == layers_fp, tag image yang akan dipakai, cakupan versi). Dulu
+    `--scenario-reuse` atas bukti yang sudah segar jatuh ke run PENUH ("tak ada skenario yang
+    perlu dijalankan"): bankwire 2026-12-15 menjalankan ulang 223 skenario (±15 mnt) tiga menit
+    sesudah run sebagian menyegarkannya. Ragu (config/tag tak terbaca) -> False = jalan biasa."""
+    try:
+        cfg_map = (fl.read_config_json(args.config) if args.config else {}).get(
+            "psm_flashlight_tag_map")
+        expect = resolve_tags(extra, cfg_map, versions, fl)
+    except Exception:  # noqa: BLE001 — tak bisa memastikan image = jangan lewati
+        return False
+    prov = {"kind": "image", "expect": expect}
+    if args.per_version:
+        checks = [(per_version_file(args.reports_dir, args.module, "scenario", v), [v])
+                  for v in versions]
+    else:
+        checks = [(layer_file(args.reports_dir, args.module, "scenario"), list(versions))]
+    return bool(checks) and all(
+        pl.plan_layer(path, req, 0.0, None, prov, current=layers_fp)["reuse"]
+        for path, req in checks)
+
+
 def scenario_reuse_plan(pl, scen, args, versions, manifest, mod_name, scenarios, log):
     """{ver: subset} versi yang Lapis 5-nya dijalankan sebagian (pl.scenario_reuse_for atas bukti
     lama yang AKAN ditimpa run ini). subset + `tag` (image bukti lama, dicek merge_reused) +
@@ -3421,6 +3445,26 @@ def merge_scenario_reuse(scen, plan, subsets, codes, log):
         Path(out).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def warn_unmerged_lenses(args, log):
+    """Ronde lensa Lapis 3 sesi ini yang belum digabung sementara isi module sudah berubah
+    (pl.unmerged_lens_round) -> PERINGATAN di awal run lapis Docker: titik di mana orkestrator
+    yang baru menambal dari temuan lensa melanjutkan ke Lapis 2/5/E2E. Tanpa --session diam.
+    Return info atau None."""
+    if not args.session:
+        return None
+    pl = plan_layers()
+    try:
+        fp, _manifest = pl.file_manifest(args.module, args.reports_dir, scope="layers")
+        info = pl.unmerged_lens_round(args.reports_dir, Path(args.module).resolve().name,
+                                      args.session, fp)
+    except Exception:  # noqa: BLE001 — peringatan tak boleh menggagalkan run
+        return None
+    if info:
+        log(pl.unmerged_round_note(info, pl.lenses_merge_cmd(
+            args.module, args.reports_dir, args.session, args.config)))
+    return info
+
+
 def warn_if_changed(before_manifest, after_manifest, layer, log, pl):
     """Isi module berubah SELAMA run (diedit selagi Docker jalan): bukti run ini dicap isi saat
     mulai, jadi sudah basi begitu ditulis — katakan sekarang, bukan di plan berikutnya. bankwire
@@ -3472,6 +3516,32 @@ def run_layers(args, versions, extra, log):
         return 2
 
     fl = flashlight()
+    # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
+    # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
+    pl = plan_layers()
+    agg = aggregate()
+    mod_name = Path(args.module).resolve().name
+    try:
+        layers_fp, layers_manifest = pl.file_manifest(args.module, args.reports_dir,
+                                                      scope="layers")
+        change_classes = pl.load_change_classes()
+    except pl.PlanInputError as e:
+        log(f"error: {e}")
+        return 2
+    pl.save_manifest(args.reports_dir, mod_name, layers_fp, layers_manifest)
+
+    if "scenario" in layers and args.scenario_reuse:
+        fresh = scenario_evidence_fresh(pl, fl, args, versions, extra, layers_fp)
+        if fresh and len(layers) == 1:
+            log("lapis scenario dilewati: bukti Lapis 5 sudah segar untuk isi module ini di "
+                f"semua versi ({', '.join(versions)}) — tak ada yang dijalankan, file bukti tak "
+                f"disentuh (paksa run ulang: tanpa {SCENARIO_REUSE_FLAG})")
+            return 0
+        if fresh:
+            log("Lapis 5 dilewati: bukti sudah segar untuk isi module ini di semua versi — hanya "
+                "Lapis 2 yang dijalankan, file bukti Lapis 5 tak disentuh (paksa run ulang: "
+                f"tanpa {SCENARIO_REUSE_FLAG})")
+            layers = ["flashlight"]
     scen = scenarios = requested = None
     if "scenario" in layers:
         try:
@@ -3489,20 +3559,6 @@ def run_layers(args, versions, extra, log):
     # Orkestrator ikut terdaftar di job: --stop-job menyinyal anak DAN pemanggil ini.
     fl.job_register(job_id, module=Path(args.module).resolve().name, layer=label,
                     versions=",".join(versions))
-
-    # Cap bukti: fingerprint ISI cakupan "layers" dihitung SEKALI sebelum anak mana pun jalan —
-    # patch yang mendarat di tengah run membuat bukti run ini basi, bukan tampak segar.
-    pl = plan_layers()
-    agg = aggregate()
-    mod_name = Path(args.module).resolve().name
-    try:
-        layers_fp, layers_manifest = pl.file_manifest(args.module, args.reports_dir,
-                                                      scope="layers")
-        change_classes = pl.load_change_classes()
-    except pl.PlanInputError as e:
-        log(f"error: {e}")
-        return 2
-    pl.save_manifest(args.reports_dir, mod_name, layers_fp, layers_manifest)
 
     # Run Lapis 5 sebagian: dihitung SEBELUM bukti lama ditimpa (settle_layer), dgn fungsi plan
     # yang sama (pl.scenario_reuse_for) — jadi runner tak bergantung pada daftar yang diketik.

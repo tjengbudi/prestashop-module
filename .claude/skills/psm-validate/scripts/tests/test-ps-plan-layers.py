@@ -1697,6 +1697,60 @@ def test_canonical_adversarial():
     return ok
 
 
+def test_unmerged_lens_round():
+    """Ronde lensa yang plan minta atas isi LAMA dan belum digabung -> peringatan di plan
+    (warnings + stderr + adversarial.unmerged_round); sudah digabung / sesi lain / isi sama ->
+    diam."""
+    print("\n== ronde lensa belum digabung ==")
+    import os
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        reports = root / "reports"
+        reports.mkdir()
+        cfg = _cfg(root, versions="9.1", browsers="chromium")
+        args = ("--versions", "9.1", "--config", str(cfg), "--multistore", "tidak")
+        r, plan = _plan(m, reports, *args)
+        a = (plan or {}).get("layers", {}).get("adversarial", {})
+        fp_a = (plan or {}).get("layers_fingerprint", "")
+        ok &= check("ronde pertama: spawn + snapshot, belum ada peringatan",
+                    r.returncode == 0 and a.get("spawn") is True and a.get("unmerged_round") is None
+                    and "warnings" not in plan and "PERINGATAN" not in r.stderr)
+        (m / "mymod.php").write_text("<?php // ditambal dari temuan lensa\n", encoding="utf-8")
+        r, plan = _plan(m, reports, *args)
+        a = (plan or {}).get("layers", {}).get("adversarial", {})
+        u = a.get("unmerged_round") or {}
+        ok &= check("isi berubah tanpa gabung: unmerged_round menyebut isi lama + path kembalian "
+                    "bercap isi lama; warnings & stderr memuat perintah lenses_merge",
+                    r.returncode == 0 and u.get("layers_fingerprint") == fp_a
+                    and all(fp_a[:16] in v for v in (u.get("lens_files") or {}).values())
+                    and set(u.get("lens_files") or {}) == set(mod.LENSES)
+                    and u.get("written") == []
+                    and len(plan.get("warnings") or []) == 1
+                    and "--lenses-only" in plan["warnings"][0]
+                    and "--multistore tidak" in plan["warnings"][0]
+                    and "PERINGATAN: ronde lensa Lapis 3" in r.stderr)
+        # Unit: sesudah digabung (file Lapis 3 lebih baru dari snapshot) / sesi lain / isi sama
+        newest = max((d / "snapshot.json" for d in (reports / mod.SNAPSHOT_DIR).glob("mymod.spawn-*")),
+                     key=lambda f: f.stat().st_mtime)
+        newest_fp = json.loads(newest.read_text())["layers_fingerprint"]
+        ok &= check("unit: isi sekarang = isi spawn terbaru -> None; sesi lain -> None",
+                    mod.unmerged_lens_round(str(reports), "mymod", SESSION, newest_fp) is None
+                    and mod.unmerged_lens_round(str(reports), "mymod", "zzzzzzzzzzzzzzzz",
+                                                "f" * 64) is None
+                    and mod.unmerged_lens_round(str(reports), "mymod", None, "f" * 64) is None)
+        got = mod.unmerged_lens_round(str(reports), "mymod", SESSION, "f" * 64)
+        adv = reports / "mymod-adversarial.json"
+        adv.write_text("{}", encoding="utf-8")
+        later = max(d.stat().st_mtime for d in (reports / mod.SNAPSHOT_DIR).rglob("snapshot.json"))
+        os.utime(adv, (later + 5, later + 5))
+        ok &= check("unit: belum digabung -> info; file Lapis 3 ditulis sesudah spawn -> None",
+                    got is not None and got["layers_fingerprint"] == newest_fp
+                    and mod.unmerged_lens_round(str(reports), "mymod", SESSION, "f" * 64) is None)
+    return ok
+
+
 def main():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -2109,6 +2163,7 @@ def main():
     ok &= test_shadow_plan()
     ok &= test_scenario_spec_reuse()
     ok &= test_canonical_adversarial()
+    ok &= test_unmerged_lens_round()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 
