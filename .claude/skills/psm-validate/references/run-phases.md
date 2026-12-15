@@ -106,6 +106,11 @@ cukup satu run Lapis 5 sebagian — jangan buat recheck ad-hoc di luar plan** (f
 Image lain dari bukti lama, run sebagian yang tak bersih, atau kode module yang ikut berubah →
 versi itu jalan penuh (atau tak berbukti, dgn pesan untuk mengulang tanpa flag). Mode rilis tak
 pernah memakainya (gerbang rilis menolak entri ber-`scenario_reuse`).
+Bukti Lapis 5 yang **sudah segar** untuk isi sekarang di semua versi (cap isi, image, cakupan —
+penilaian yang sama dgn plan) tak dijalankan lagi oleh `--scenario-reuse`: `--layer
+flashlight,scenario` jadi Lapis 2 saja, `--layer scenario` selesai tanpa anak (exit 0), file bukti
+Lapis 5 tak disentuh. Dulu jatuh ke run penuh (bankwire: 223 skenario diulang tiga menit sesudah
+run sebagian menyegarkannya). Paksa run ulang = tanpa `--scenario-reuse`.
 
 ## Pantau run Docker
 

@@ -2007,6 +2007,56 @@ def promote_spawn_snapshot(reports_dir, module_name, layers_fp):
     return True
 
 
+def unmerged_lens_round(reports_dir, module_name, session, current_fp):
+    """Ronde lensa sesi ini yang plan minta di-spawn atas isi LAIN dan belum digabung -> dict
+    {layers_fingerprint, spawned_at, lens_files, written} atau None.
+
+    Penanda: snapshot spawn TERBARU sesi ini (save_spawn_snapshot) lebih baru dari file Lapis 3
+    terakhir yang ditulis wrap-up, dan isinya bukan isi sekarang. bankwire 2026-12-15: kembalian
+    ronde delta 09:25 dibaca di chat lalu langsung ditambal, tak pernah ditulis/digabung -> ronde
+    penuh diulang 2 jam kemudian. Kembalian yang ditulis ke `lens_files` lalu digabung masih
+    diselamatkan ps-wrap-up (salvage_lens_set) sebagai review isi saat spawn."""
+    if not session:
+        return None
+    adv = Path(reports_dir) / f"{module_name}-adversarial.json"
+    try:
+        merged_at = adv.stat().st_mtime
+    except OSError:
+        merged_at = 0.0
+    newest = None
+    for d in (Path(reports_dir) / SNAPSHOT_DIR).glob(f"{module_name}.spawn-*"):
+        meta = read_snapshot_at(d)
+        if not meta or meta.get("session") != session:
+            continue
+        try:
+            t = (d / "snapshot.json").stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or t > newest[1]:
+            newest = (str(meta.get("layers_fingerprint") or ""), t)
+    if newest is None or not newest[0] or newest[0] == current_fp or newest[1] <= merged_at:
+        return None
+    fp, t = newest
+    files = {lens: str(lens_path(reports_dir, module_name, lens, fp, session)) for lens in LENSES}
+    return {"layers_fingerprint": fp,
+            "spawned_at": datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds"),
+            "lens_files": files,
+            "written": sorted(lens for lens, f in files.items() if Path(f).is_file())}
+
+
+def unmerged_round_note(info, merge_cmd):
+    """Kalimat peringatan untuk unmerged_lens_round (plan & ps-run-layer memakai yang sama)."""
+    written = ", ".join(info["written"]) or "belum ada"
+    paths = "; ".join(f"{k}={v}" for k, v in info["lens_files"].items())
+    return (f"PERINGATAN: ronde lensa Lapis 3 atas isi {info['layers_fingerprint'][:16]} (plan "
+            f"memintanya {info['spawned_at']}) belum digabung, dan isi module sudah berubah sejak "
+            f"itu. Bila lensanya sudah diluncurkan: tulis keempat kembaliannya APA ADANYA ke "
+            f"{paths} (sudah tertulis: {written}), lalu jalankan {merge_cmd} — wrap-up "
+            "menggabungnya sebagai review isi saat spawn, dan ronde berikutnya cukup delta. "
+            "Menambal dari temuan tanpa menggabung = ronde itu terbuang dan Lapis 3 penuh diulang. "
+            "Bila lensanya tak pernah diluncurkan, abaikan.")
+
+
 def stale_lens_sets(reports_dir, module_name, session, current_fp):
     """Set LENGKAP (keempat lensa) kembalian sesi ini atas isi LAIN yang snapshot spawn-nya ada
     -> [(layers_fp penuh, mtime terbaru, {lensa: path})], terbaru dulu. Set tak lengkap atau
@@ -2239,6 +2289,8 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
         if got != multistore:
             entry.update(reuse=False, reason=f"keputusan multistore review ({got or 'absen'}) "
                                              f"!= keputusan efektif ({multistore})")
+    # Dinilai SEBELUM snapshot spawn baru disimpan: sesudahnya snapshot terbaru = isi sekarang.
+    entry["unmerged_round"] = unmerged_lens_round(reports_dir, module_name, session, layers_fp)
     pending = pending_lenses(reports_dir, module_name, layers_fp, session)
     entry.update(pending_lenses=pending,
                  lens_files=lens_files(reports_dir, module_name, layers_fp, session),
@@ -2273,6 +2325,14 @@ def _cmd(script, *args):
     import shlex
     return shlex.join(["uv", "run", str(Path(__file__).resolve().parent / script),
                        *[str(a) for a in args]])
+
+
+def lenses_merge_cmd(module_path, reports_dir, session, config=None, multistore=None):
+    """Perintah gabung kembalian lensa (ps-wrap-up --lenses-only) — plan kanonik, peringatan ronde
+    yang belum digabung, dan ps-run-layer memakai bentuk yang sama."""
+    return _cmd("ps-wrap-up.py", module_path, "--reports-dir", reports_dir, "--session", session,
+                *(["--config", config] if config else []),
+                "--multistore", multistore or "<ya|tidak|none>", "--lenses-only")
 
 
 def _passthrough_tags(explicit):
@@ -2688,10 +2748,8 @@ def main(argv=None):
             args.reports_dir, module_dir.name, requested, src_mtime, rel, layers_fp,
             args.session, release_session=release_session, multistore=args.multistore,
             module_dir=module_dir, shadow_ctx=shadow_ctx)
-        plans["adversarial"]["lenses_merge"] = _cmd(
-            "ps-wrap-up.py", args.module_path, "--reports-dir", args.reports_dir,
-            "--session", args.session, *(["--config", args.config] if args.config else []),
-            "--multistore", args.multistore or "<ya|tidak|none>", "--lenses-only")
+        plans["adversarial"]["lenses_merge"] = lenses_merge_cmd(
+            args.module_path, args.reports_dir, args.session, args.config, args.multistore)
         rerun = [l for l in LAYERS if l != "e2e" and not plans[l]["reuse"]]
         if any(not c["reuse"] for row in e2e_cells.values() for c in row.values()):
             rerun = sorted(rerun + ["e2e"], key=LAYERS.index)
@@ -2708,6 +2766,14 @@ def main(argv=None):
 
     if notes:
         result["e2e_scenario_notes"] = notes
+    adv = result.get("adversarial") or (result.get("layers") or {}).get("adversarial") or {}
+    if adv.get("unmerged_round"):
+        merge = ((result.get("next_commands") or {}).get("lenses_merge")
+                 or lenses_merge_cmd(args.module_path, args.reports_dir, args.session,
+                                     args.config, args.multistore))
+        note = unmerged_round_note(adv["unmerged_round"], merge)
+        result["warnings"] = [note]
+        print(note, file=sys.stderr)
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")

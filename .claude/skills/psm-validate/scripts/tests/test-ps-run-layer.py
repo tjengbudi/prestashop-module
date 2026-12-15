@@ -1107,6 +1107,91 @@ def test_scenario_reuse():
     return ok
 
 
+def test_scenario_fresh_skip():
+    """--scenario-reuse atas bukti Lapis 5 yang SUDAH segar untuk isi sekarang: run gabungan
+    hanya Lapis 2 (file Lapis 5 tak disentuh), run Lapis 5 saja = tak ada yang dijalankan.
+    Spec berubah / image lain / tanpa flag -> jalan seperti biasa."""
+    ok = True
+    names = [f"s{i:02d}" for i in range(4)]
+    for per_version in (True, False):
+        pv = ["--per-version"] if per_version else []
+        label = "per-versi" if per_version else "kanonik"
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = str(Path(tmp) / "reports")
+            m = _scen_mod_n(tmp, 4)
+            base = ["--layer", "flashlight,scenario", "--module", m, "--versions", "9.1",
+                    "--reports-dir", rep, "--session", SESSION] + pv
+            rc, _e = _run_main(base, ShardChild(names))
+            sfile = Path(rep) / ("mymod-scenario-9.1.json" if per_version else "mymod-scenario.json")
+            before = sfile.read_bytes()
+            fake = ShardChild(names)
+            rc, err = _run_main(base + ["--scenario-reuse"], fake)
+            ok &= check(f"segar ({label}): run gabungan hanya Lapis 2 — anak tanpa "
+                        "--with-scenarios, file Lapis 5 tak disentuh, alasan di stderr",
+                        rc == 0 and len(fake.cmds) == 1
+                        and "--with-scenarios" not in fake.cmds[0]
+                        and sfile.read_bytes() == before
+                        and "Lapis 5 dilewati: bukti sudah segar" in err)
+            fake = ShardChild(names)
+            rc, err = _run_main(["--layer", "scenario", "--module", m, "--versions", "9.1",
+                                 "--reports-dir", rep, "--scenario-reuse"] + pv, fake)
+            ok &= check(f"segar ({label}): --layer scenario --scenario-reuse -> exit 0 tanpa anak",
+                        rc == 0 and not fake.cmds and "lapis scenario dilewati" in err
+                        and sfile.read_bytes() == before)
+            fake = ShardChild(names)
+            rc, err = _run_main(base + ["--scenario-reuse", "--", "--tag-map", "9.1=9.1.3-nginx"],
+                                fake)
+            ok &= check(f"segar tapi image lain ({label}) -> Lapis 5 tetap dijalankan",
+                        any("--with-scenarios" in c for c in fake.cmds)
+                        and "Lapis 5 dilewati" not in err)
+            fake = ShardChild(names)
+            rc, err = _run_main(base, fake)
+            ok &= check(f"tanpa --scenario-reuse ({label}) -> Lapis 5 tetap dijalankan penuh",
+                        any("--with-scenarios" in c for c in fake.cmds)
+                        and "dilewati" not in err)
+            d = Path(m) / "tests" / "scenarios"
+            (d / "s01.json").write_text(json.dumps({"name": "s01", "then": [
+                {"query": "SELECT 9", "expect": "9"}]}), encoding="utf-8")
+            fake = ShardChild(names)
+            rc, err = _run_main(base + ["--scenario-reuse"], fake)
+            only = [o for f, o in fake.only_seen if f == "--scenario-only-file"]
+            ok &= check(f"spec berubah ({label}) -> tak dilewati, run sebagian s01 saja",
+                        "Lapis 5 dilewati" not in err and only == [["s01.json"]])
+    return ok
+
+
+def test_unmerged_lens_warning():
+    """Run lapis Docker ber---session sementara ronde lensa Lapis 3 sesi itu belum digabung dan isi
+    sudah berubah -> PERINGATAN di stderr (path kembalian + perintah gabung); tanpa --session
+    atau tanpa ronde tertunda -> diam."""
+    ok = True
+    pl = mod.plan_layers()
+    names = [f"s{i:02d}" for i in range(2)]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 2)
+        base = ["--layer", "flashlight", "--module", m, "--versions", "9.1", "--reports-dir", rep]
+        rc, err = _run_main(base + ["--session", SESSION], ShardChild(names))
+        ok &= check("tanpa ronde lensa tertunda -> tanpa peringatan",
+                    "ronde lensa Lapis 3" not in err)
+        old_fp, _mf = pl.file_manifest(m, rep, scope="layers")  # isi saat lensa diminta
+        saved = pl.save_spawn_snapshot(m, rep, "mymod", old_fp, SESSION)
+        rc, err = _run_main(base + ["--session", SESSION], ShardChild(names))
+        ok &= check("ronde diminta atas isi SEKARANG (lensa mungkin masih jalan) -> diam",
+                    saved is not None and "ronde lensa Lapis 3" not in err)
+        (Path(m) / "mymod.php").write_text("<?php // ditambal dari temuan lensa\n",
+                                           encoding="utf-8")
+        rc, err = _run_main(base + ["--session", SESSION], ShardChild(names))
+        ok &= check("isi berubah sesudah ronde diminta, belum digabung -> PERINGATAN + path "
+                    "kembalian bercap isi lama + lenses_merge",
+                    f"PERINGATAN: ronde lensa Lapis 3 atas isi {old_fp[:16]}" in err
+                    and f"mymod-lens-sec-{SESSION}-{old_fp[:16]}.json" in err
+                    and "--lenses-only" in err)
+        rc, err = _run_main(base, ShardChild(names))
+        ok &= check("tanpa --session -> diam", "ronde lensa Lapis 3" not in err)
+    return ok
+
+
 def test_changed_during_run():
     """Module diedit selagi lapis Docker jalan -> PERINGATAN di stderr menyebut file-nya."""
     ok = True
@@ -5803,6 +5888,8 @@ def main():
                      ("test_combined_flashlight_scenario", test_combined_flashlight_scenario),
                      ("test_scenario_shards", test_scenario_shards),
                      ("test_scenario_reuse", test_scenario_reuse),
+                     ("test_scenario_fresh_skip", test_scenario_fresh_skip),
+                     ("test_unmerged_lens_warning", test_unmerged_lens_warning),
                      ("test_changed_during_run", test_changed_during_run),
                      ("test_shadow_events", test_shadow_events),
                      ("test_merge_only", test_merge_only),

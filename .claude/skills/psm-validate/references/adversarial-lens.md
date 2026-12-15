@@ -170,6 +170,13 @@ sendiri. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap
    sejak spawn, bukan empat lensa penuh lagi. Set tak lengkap atau tanpa snapshot spawn tetap
    dibuang; review sesi ini yang lebih baru dari set itu tak ditimpa. Tetap: gabung **segera**
    sesudah keempatnya pulang, sebelum menambal — penyelamatan jaring pengaman, bukan alur.
+   Penyelamatan hanya bisa atas kembalian yang **ditulis** ke `lens_files`: kembalian yang cuma
+   dibaca di percakapan lalu ditambal hilang selamanya. Karena itu ronde yang plan minta atas isi
+   lain dan belum digabung (snapshot spawn sesi ini lebih baru dari file Lapis 3) diperingatkan:
+   plan `warnings` + `adversarial.unmerged_round` (`layers_fingerprint`, `lens_files` bercap isi
+   itu, `written`), dan `PERINGATAN: ronde lensa Lapis 3 …` di awal tiap run `ps-run-layer`
+   ber-`--session`. Tanggapi sebelum apa pun: tulis kembalian ke `unmerged_round.lens_files` lalu
+   `lenses_merge` — atau abaikan bila lensanya memang tak pernah diluncurkan.
 
 Kapan delta (ps-plan-layers, satu pemilik): review terakhir dari **sesi yang sama** dan snapshot-nya
 cocok, semua file yang berubah adalah source teks di luar `vendor/`/`node_modules/`, dan diff ≤ 600
