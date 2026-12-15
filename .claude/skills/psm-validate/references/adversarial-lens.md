@@ -206,6 +206,8 @@ cocok, semua file yang berubah adalah source teks di luar `vendor/`/`node_module
 baris serta ≤ 25 % baris source. Selain itu `full` dengan `delta_reason`. Review pertama tiap sesi
 (termasuk mode rilis) selalu penuh. Alasannya: bankwire 1.0.37 menjalankan 4 review penuh atas
 module 17 ribu baris dalam satu hari hanya karena tambalan kecil di antaranya.
+Ronde delta juga membawa `docker_concurrent: true`: Lapis 2/5 versi tuan rumah boleh jalan
+bersamaan dengan lensa (`references/run-phases.md` > Fase 0 langkah 2); ronde penuh tetap serial.
 
 Plan me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan. Jangan
 menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu penyalur,

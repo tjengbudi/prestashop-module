@@ -136,6 +136,8 @@ def test_adversarial_field():
                     and json.loads(r2.stdout)["adversarial"]["spawn"] is True)
         ok &= check("tanpa snapshot review: mode full dgn alasan",
                     d["adversarial"]["mode"] == "full" and d["adversarial"]["delta_reason"])
+        ok &= check("ronde penuh -> docker_concurrent false (lapis Docker menunggu lensa)",
+                    d["adversarial"]["docker_concurrent"] is False)
     return ok
 
 
@@ -150,6 +152,7 @@ def test_adversarial_delta_mode():
         _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
         ok &= check("isi sama -> reuse, mode tak delta", d["adversarial"]["reuse"] is True
                     and d["adversarial"]["mode"] == "full")
+        ok &= check("reuse -> docker_concurrent false", d["adversarial"]["docker_concurrent"] is False)
         txt = (mod / "mymod.php").read_text().replace("// baris 7\n", "// baris 7 ditambal\n")
         (mod / "mymod.php").write_text(txt, encoding="utf-8")
         _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
@@ -158,10 +161,14 @@ def test_adversarial_delta_mode():
                     adv["spawn"] is True and adv["mode"] == "delta" and adv["delta_reason"] is None
                     and Path(adv["delta"]["diff_path"]).is_file()
                     and adv["delta"]["files"]["mymod.php"]["hunks"] == [[9, 1, 9, 1]])
+        ok &= check("ronde delta -> docker_concurrent true (Lapis 2/5 tuan rumah boleh paralel)",
+                    adv["docker_concurrent"] is True)
         Path(adv["lens_files"]["sec"]).write_text("{}", encoding="utf-8")
         _r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "ya")
         ok &= check("lensa delta menunggu -> mode delta tetap terbaca", d["adversarial"]["mode"] == "delta"
                     and d["adversarial"]["spawn"] is False)
+        ok &= check("lensa delta masih bekerja -> docker_concurrent tetap true",
+                    d["adversarial"]["docker_concurrent"] is True)
     return ok
 
 
