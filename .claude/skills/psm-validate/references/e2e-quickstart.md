@@ -141,6 +141,15 @@ lain = spec dilewati dgn catatan). Aksi yang didukung:
 Daftar kanonik = `SUPPORTED_ACTIONS` + `STEP_KEYS` di `scripts/ps-e2e-run.py`; aksi di luar itu
 membuat spec **dilewati** (bukan gagal), jadi jalankan `ps-spec-lint.py` sesudah menulis spec.
 
+**Aksi penggerak yang gagal memotong skenario.** Bila `click`/`click_optional`/`dispatch_click`/
+`click_force`/`hover`/`press`/`fill`/`select`/`php` gagal, sisa langkah skenario itu tidak
+dieksekusi: masing-masing tercatat tak konklusif `dilewati: prasyarat langkah N (<aksi>) gagal`.
+Jadi satu langkah yang meleset = satu temuan (akarnya), bukan puluhan temuan turunan yang
+masing-masing menunggu timeout. Assertion (`expect_*`, `wait_for_text`) dan `goto` yang gagal
+tidak memotong. Konsekuensi untuk penulis spec: skenario yang membuat beberapa data berurutan
+(blok A, lalu blok B) harus mengulang penanganan interstitial token sesudah **setiap** `goto` BO
+— yang terlewat di data kedua memotong sisa skenario di sana.
+
 Placeholder yang disubstitusi di `path`/`url`/`text`/`value`: `{mod}` `{fo}` `{bo}` `{browser}`
 (`{browser}` = nama engine aktif — pakai untuk nama data unik per-browser; hanya di pass
 konfirmasi sesudah run paralel — `rerun-seq` dan fallback login BO — nilainya `<engine>-seq`).

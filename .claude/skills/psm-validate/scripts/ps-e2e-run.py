@@ -257,6 +257,18 @@ ASSERT_ACTIONS = tuple(a for a in SUPPORTED_ACTIONS
 # konklusif tanpa login BO: markup `<link>`/`<script>` tak punya box layout — tak bisa dinilai
 # lewat keluarganya expect_visible — tapi ada di body yang captured.
 SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal", "expect_html", "expect_no_html")
+# Aksi PENGGERAK yang membangun state yang dipakai langkah sesudahnya (form terisi, tombol
+# tertekan, premis DB terpasang). Bila salah satunya GAGAL, sisa langkah skenario itu menilai
+# halaman yang keadaannya tak dimaksud spec — dulu tiap langkah tetap dieksekusi dan
+# masing-masing menunggu timeout penuh (±76 dtk per klik/isian), jadi satu langkah yang
+# meleset jadi puluhan temuan turunan dan puluhan menit per browser (whatsappchat, Des 2026:
+# interstitial token terlewat di langkah 22 -> ±45 langkah gagal berantai). Kini sisa langkah
+# DILEWATI: masing-masing tercatat tak konklusif dengan kunci (skenario, step, aksi) miliknya,
+# sehingga rekonsiliasi rerun paralel membacanya "tak dinilai", bukan "hilang". Assertion
+# (expect_*, wait_for_text) dan goto TAK memicu ini: kegagalannya vonis, dan langkah sesudahnya
+# tetap bermakna (mis. expect_no_fatal sesudah goto 500).
+CASCADE_ACTIONS = ("click", "click_optional", "dispatch_click", "click_force", "hover",
+                   "press", "fill", "select", "php")
 # Kunci langkah per aksi: (wajib, opsional) selain `action` dan `note` (komentar bebas). Dicek
 # discover_scenarios SEBELUM boot — dulu langkah tanpa `selector`, kunci salah ketik
 # (`selecter`), atau `area` "FO" (terbaca BO) baru ketahuan sesudah container boot, atau tak
@@ -1314,13 +1326,23 @@ def run_steps(page, steps, ctx):
     JSON-safe dari sesi yang di-boot runner); exit != 0 = gagal KONKLUSIF, tanpa eksekutor =
     tak menilai. Aksi non-browser (`php`, `reset_console_baseline`) konklusivitasnya tak
     bergantung login BO.
+    Aksi penggerak (CASCADE_ACTIONS) yang gagal menghentikan skenario: sisa langkahnya
+    tercatat tak konklusif "dilewati: prasyarat langkah N (<aksi>) gagal" tanpa dieksekusi.
     """
     results = []
     area = "fo"
     last_status = None
+    blocked = None  # (idx, aksi) penggerak pertama yang gagal
     for idx, step in enumerate(steps):
         first = len(results)
         action = step.get("action")
+        if blocked is not None:
+            where = step.get("selector") or step.get("path") or step.get("url") or step.get("text") or ""
+            r = _res(action or "?", False, False,
+                     f"dilewati: prasyarat langkah {blocked[0]} ({blocked[1]}) gagal", where)
+            r["step"] = idx
+            results.append(r)
+            continue
         if action == "goto":
             area = step.get("area", area)
         conclusive = ((area != "bo") or ctx.get("bo_authed", False)
@@ -1722,6 +1744,8 @@ def run_steps(page, steps, ctx):
             r["step"] = idx
         if results and not results[-1]["ok"]:
             _snap(page, ctx, f"{idx:02d}-FAIL-{action or 'x'}")
+            if action in CASCADE_ACTIONS and len(results) > first:
+                blocked = (idx, action)
     return results
 
 

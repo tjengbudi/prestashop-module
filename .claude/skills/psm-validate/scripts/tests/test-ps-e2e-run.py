@@ -2239,6 +2239,62 @@ class _TimeoutClickPage(FakePage):
             self.url = self._url_after_click
 
 
+def test_cascade_skip():
+    """Aksi penggerak yang gagal memotong sisa skenario (tanpa menunggu timeout tiap langkah);
+    assertion & goto yang gagal TIDAK memotong. Kunci (skenario, step, aksi) langkah yang
+    dilewati tetap utuh untuk rekonsiliasi rerun paralel."""
+    ok = True
+    print("\n[Potong rentetan: penggerak gagal -> sisa langkah dilewati]")
+    steps = [{"action": "goto", "area": "fo", "path": "/a"},
+             {"action": "fill", "selector": "#phone", "value": "1"},
+             {"action": "click", "selector": "#save"},
+             {"action": "expect_text", "text": "successful"},
+             {"action": "goto", "area": "fo", "path": "/b"}]
+    pg = FakePage(raise_on={"fill"})
+    r = mod.run_steps(pg, steps, _ctx())
+    skipped = r[2:]
+    ok &= check("fill gagal = satu kegagalan konklusif di langkah 1",
+                r[1]["action"] == "fill" and not r[1]["ok"] and r[1]["conclusive"]
+                and r[1]["step"] == 1)
+    ok &= check("sisa langkah dilewati: tak konklusif, pesan menyebut prasyarat, step & aksi utuh",
+                [(x["step"], x["action"]) for x in skipped]
+                == [(2, "click"), (3, "expect_text"), (4, "goto")]
+                and all(not x["ok"] and not x["conclusive"]
+                        and x["message"] == "dilewati: prasyarat langkah 1 (fill) gagal"
+                        for x in skipped))
+    ok &= check("langkah yang dilewati TIDAK dieksekusi (tak ada click / goto kedua)",
+                not any(e[0] == "click" for e in pg.log)
+                and [e for e in pg.log if e[0] == "goto"] == [("goto", "http://fo/a")])
+    findings, inc = mod.assemble_findings("9.1", [{"browser": "chromium", "scenarios": [
+        {"name": "s", "source": "spec", "results": r}]}])
+    ok &= check("hanya satu temuan (akar), turunannya ke kanal inconclusive ber-step",
+                [(f["step"], f["action"]) for f in findings] == [(1, "fill")]
+                and [(i["step"], i["action"]) for i in inc] == [(2, "click"), (3, "expect_text"),
+                                                              (4, "goto")])
+
+    pg = FakePage()
+    r = mod.run_steps(pg, [{"action": "expect_text", "text": "tak-ada"},
+                           {"action": "click", "selector": "#next"}], _ctx())
+    ok &= check("assertion gagal TIDAK memotong: langkah berikutnya tetap dieksekusi",
+                not r[0]["ok"] and r[1]["ok"] and ("click", "#next") in pg.log)
+
+    pg = FakePage(status=500)
+    r = mod.run_steps(pg, [{"action": "goto", "area": "fo", "path": "/x"},
+                           {"action": "expect_no_fatal"}], _ctx())
+    ok &= check("goto 500 TIDAK memotong: expect_no_fatal sesudahnya tetap menilai (konklusif)",
+                not r[0]["ok"] and r[1]["action"] == "expect_no_fatal"
+                and not r[1]["ok"] and r[1]["conclusive"]
+                and not r[1]["message"].startswith("dilewati"))
+
+    pg = FakePage(raise_on={"click"})
+    r = mod.run_steps(pg, [{"action": "click_optional", "selector": "#tok"},
+                           {"action": "fill", "selector": "#f", "value": "v"}], _ctx())
+    ok &= check("click_optional yang elemennya ADA tapi kliknya gagal juga memotong",
+                not r[0]["ok"] and r[1]["message"] == "dilewati: prasyarat langkah 0 (click_optional) gagal"
+                and not any(e[0] == "fill" for e in pg.log))
+    return ok
+
+
 def test_ported_actions():
     """Aksi & kunci yang dipulihkan ke harness (click_force, hover, press, expect_attached,
     expect_html/expect_no_html, console_error_mark, `no_retry`) — langkah yang tak dikenal
@@ -5138,6 +5194,7 @@ def main():
     ok &= test_cap7_worker_spawn()
     ok &= test_step_problems()
     ok &= test_ported_actions()
+    ok &= test_cascade_skip()
     ok &= test_cap4_discover()
     ok &= test_cap4_select()
     ok &= test_cap4_main()
