@@ -963,6 +963,24 @@ def test_tier_derivation():
                 _is(d, "blocked-by-scope", [], tier=0, warm=False, scenarios="full",
                     focus_recorded_failure=True))
 
+    # cold-version hanya sel se-versi yang BELUM berbukti lulus atas isi sekarang (flake firefox
+    # tanpa patch: chromium yang sudah lulus tak diulang) — sel fokus selalu ikut.
+    H = _add({}, PASS(CANARY, job="c1"), FAIL("9.1:firefox", job="c1"))
+    _add(H, WPASS("9.1:firefox"))
+    d = _derive(H)
+    ok &= check("cold-version: chromium 9.1 lulus atas isi sama -> hanya [9.1:firefox]",
+                _is(d, "cold-version", ["9.1:firefox"], cells_arg="9.1:firefox"))
+    _add(H, PASS("9.1:firefox", job="cv"))
+    ok &= check("cold-version: lalu gate (grup canary lengkap)", _derive(H)["e2e_step"] == "gate")
+    H = _add({}, PASS("8.1:chromium", job="g1"), FAIL("8.1:firefox", job="g1"))
+    _add(H, WPASS("8.1:firefox"))
+    ok &= check("cold-version non-canary: 8.1:chromium lulus atas isi sama -> [8.1:firefox]",
+                _is(_derive(H), "cold-version", ["8.1:firefox"]))
+    H = _add({}, PASS("8.1:chromium", "fp0", job="g1"), FAIL("8.1:firefox", job="g1"))
+    _add(H, WPASS("8.1:firefox"))
+    ok &= check("cold-version: pass chromium basi (isi lain) -> tetap diulang [8.1 x2]",
+                _is(_derive(H), "cold-version", ["8.1:chromium", "8.1:firefox"]))
+
     # Canary-version loop-back: 9.1:firefox gagal -> cold-version [9.1 x2] memenuhi canary
     H = _tier1_base(fail_cells=("9.1:firefox",))
     _add(H, WPASS("9.1:firefox"))

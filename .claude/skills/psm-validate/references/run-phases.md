@@ -182,7 +182,7 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
 - **Cakupan run** = versi × browser pilihan On Activation langkah 2 (headless: semua sel di
   `<cfg>`). Sel di luarnya tetap wajib dan tak terbukti.
 - **Tier milik plan** (`ps-plan-layers.py --help`): tier 0 = `focus` (sel fokus), `cold-version`
-  (versi sel fokus × semua browser), `cold-canary` (**grup canary** = versi canary × semua browser terkonfigurasi yang belum berbukti
+  (versi sel fokus × browser yang belum berbukti lulus atas isi sekarang, plus sel fokus), `cold-canary` (**grup canary** = versi canary × semua browser terkonfigurasi yang belum berbukti
   lulus, termasuk run canary pertama; satu container per sel, serentak, jadi waktunya = satu sel);
   tier 1 = `gate` (sel versi LAIN yang belum terbukti — versi canary tak pernah di-boot lagi di
   tier 1);
