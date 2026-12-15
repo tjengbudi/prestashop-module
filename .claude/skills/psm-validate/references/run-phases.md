@@ -277,7 +277,13 @@ ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
    `adversarial.delta.diff_path` dan lensa meninjau diff-nya saja (`adversarial-lens.md` >
    Delegasi, Gabung 6); sebutkan mode-nya di ringkasan.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan
-   `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan. Cek sintaks
+   `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan — kecuali
+   `adversarial.docker_concurrent` true (hanya ronde **delta**): `next_commands.host_layers`
+   (Lapis 2/5 versi tuan rumah saja, beserta `host_watch`) boleh jalan bersamaan dengan lensa;
+   E2E dan Lapis 2/5 versi lain tetap menunggu langkah 4. Lensa memberi error sementara run itu
+   masih jalan → biarkan selesai lalu tambal temuan keduanya dalam satu putaran (menambal di
+   tengah run membuat hasilnya atas isi campuran); buktinya basi oleh tambalan dan plan
+   berikutnya menjadwalkannya ulang. Ronde penuh tetap serial. Cek sintaks
    PHP cepat sesudah tambalan: host bisa tak punya `php` (atau versinya lain) — pakai image versi target,
    `docker run --rm --entrypoint php -v <module-path>:/m:ro prestashop/prestashop-flashlight:<tag> -l /m/<file>`
    (`<tag>` dari tag map config untuk versi itu); Lapis 2 tetap penentunya.

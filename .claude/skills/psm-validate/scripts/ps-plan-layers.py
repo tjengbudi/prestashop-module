@@ -2528,6 +2528,7 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     sekarang (lensa yang masih jalan = state orkestrator, tak terlihat di sini).
     `mode` = "delta" (tinjau diff sejak review penuh sesi ini: `delta` berisi path diff + hunk) atau
     "full" (`delta_reason` menyebut kenapa bukan delta); butuh `module_dir`, tanpa itu selalu full.
+    `docker_concurrent` = mode delta: Lapis 2/5 versi tuan rumah boleh jalan bersamaan dengan lensa.
     `shadow_ctx` (incremental_context / ctx plan) -> saklar kelas (apply_adversarial_shadow):
     review lama tetap dipakai bila hanya kelas menyala yang tak membasikan Lapis 3 berubah."""
     path = Path(reports_dir) / f"{module_name}-adversarial.json"
@@ -2577,6 +2578,11 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
         if delta is not None:
             mode, why = "delta", None
     entry.update(mode=mode, delta=delta, delta_reason=why)
+    # Ronde DELTA (baru di-spawn atau lensanya masih bekerja): Lapis 2/5 versi tuan rumah boleh
+    # jalan bersamaan dengan lensa; E2E & versi lain tetap menunggu. Delta = tambalan kecil atas
+    # isi yang sudah ditinjau, peluang lensa memaksa tambalan rendah; ronde penuh tetap serial.
+    # Inferensi lensa memakai model lokal di mesin lain, jadi container tak memperlambatnya.
+    entry["docker_concurrent"] = mode == "delta"
     return entry
 
 
