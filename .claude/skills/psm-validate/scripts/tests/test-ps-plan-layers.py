@@ -830,10 +830,22 @@ def test_tier_derivation():
     _add(H, PASS(CANARY, scenario_set="partial"))
     d = _derive(H)
     ok &= check("CAP-4 AC (c): lalu canary partial pass (sel lain masih gagal) -> focus dingin "
-                "penuh di canary (warm false, recorded false)",
-                _is(d, "focus", [CANARY], focus_cell=CANARY, scenarios="full", warm=False,
-                    focus_recorded_failure=False)
+                "penuh di canary (warm false, recorded false) + 9.1:firefox yang gagal serentak",
+                _is(d, "focus", [CANARY, "9.1:firefox"], focus_cell=CANARY, scenarios="full",
+                    warm=False, focus_recorded_failure=False)
                 and d["e2e_step"] not in ("done", "gate"))
+    # AE (midtrans 2026-12-15): kedua sel 9.1 gagal karena sebab yang sama; headless men-drive
+    # fokus dingin penuh, lalu firefox sendiri di cold-version (~2,6 menit berurutan).
+    H = _add({}, FAIL("8.1:chromium"), FAIL(CANARY, job="r1"), FAIL("9.1:firefox", job="r1"))
+    d = mod.derive_e2e_step(H, CELLS6, CANARY, ["1.7.8", "8.1", "9.1"], BROWSERS, "fp1", TM,
+                            SESSION, cold_only=True)
+    ok &= check("headless (cold_only): focus dingin penuh + sel gagal SE-VERSI serentak "
+                "(versi lain tidak)",
+                _is(d, "focus", [CANARY, "9.1:firefox"], warm=False, scenarios="full"))
+    d = _derive(H)
+    ok &= check("interaktif dgn failed-only/warm: focus tetap satu sel (warm & subset hemat di "
+                "loop tambal)", _is(d, "focus", [CANARY]) and (d["e2e_warm"]
+                                                              or d["e2e_scenarios"] == "failed-only"))
 
     # Diverge (bacaan Budi)
     d = _derive(_add({}, FAIL(CANARY), WPASS(CANARY), FAIL(CANARY)))
@@ -1928,6 +1940,30 @@ def test_unmerged_lens_round():
     return ok
 
 
+def test_headless_focus_companions():
+    """CLI: `--headless` -> derive_e2e_step(cold_only) -> focus dingin penuh men-drive sel gagal
+    se-versi serentak; tanpa --headless fokus tetap satu sel (warm/failed-only)."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        reports = root / "rep"
+        reports.mkdir()
+        cfg = _cfg(root, versions="9.1")
+        fp = mod.e2e_fingerprint(m, str(reports))
+        fail = dict(state="fail", findings=[{"scenario": "s1", "step": 3, "action": "expect_text"}])
+        _seed(reports, m, fp, [("9.1", "chromium"), ("9.1", "firefox")], **fail)
+        _r, d = _plan(m, reports, "--config", str(cfg), "--headless")
+        ok &= check("--headless: focus = kedua sel 9.1 yang gagal, dingin penuh",
+                    d is not None and d["e2e_step"] == "focus"
+                    and d["e2e_next_cells"] == ["9.1:chromium", "9.1:firefox"]
+                    and d["e2e_warm"] is False)
+        _r, d = _plan(m, reports, "--config", str(cfg))
+        ok &= check("interaktif: focus satu sel (warm/failed-only berlaku)",
+                    d is not None and d["e2e_step"] == "focus" and len(d["e2e_next_cells"]) == 1)
+    return ok
+
+
 def main():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -2343,6 +2379,7 @@ def main():
     ok &= test_unmerged_lens_round()
     ok &= test_stale_config()
     ok &= test_previous_session()
+    ok &= test_headless_focus_companions()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

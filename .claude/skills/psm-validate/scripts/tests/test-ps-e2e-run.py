@@ -4283,6 +4283,21 @@ def _cek_aksi_e2e():
         ok &= check("php exit != 0 -> langkah gagal KONKLUSIF (premis = bagian dari test)",
                     not g["ok"] and g["conclusive"] and "php gagal" in g["message"]
                     and "PHP Fatal error" in g["message"])
+        noisy = "\n".join(["PHP Deprecated: Constant E_STRICT is deprecated in /var/www/html/"
+                           "modules/psshipping/vendor/sentry/Raven/Client.php on line 9"] * 30
+                          + ["PHP Fatal error: Uncaught PrestaShopException: seed order gagal"])
+
+        def _noisy_exec(session, env, inner, timeout):
+            return type("CP", (), {"returncode": 255, "stdout": "", "stderr": noisy})()
+
+        mod.fl._exec = _noisy_exec
+        g = mod.run_steps(FakePage(), [{"action": "php", "code": "seed();"}],
+                          {**_ctx(), "shop_exec": {"ps_container": "ps-x"}})[0]
+        ok &= check("php gagal: baris Deprecated dibuang & dihitung, fatal di ekor terlihat "
+                    "(paymentconfirmation 2026-12-15)",
+                    not g["ok"] and "[30 baris Deprecated dibuang]" in g["message"]
+                    and "seed order gagal" in g["message"] and "E_STRICT" not in g["message"])
+        mod.fl._exec = _bad_exec
         g = mod.run_steps(FakePage(), [{"action": "goto", "area": "bo", "path": "/x"},
                                        {"action": "php", "code": "exit(1);"}],
                           {**_ctx(bo_authed=False),
