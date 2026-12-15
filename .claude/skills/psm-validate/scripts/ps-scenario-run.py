@@ -678,15 +678,72 @@ def merge_shards(payloads):
 # --- Run sebagian: hanya skenario tertentu (ps-run-layer --scenario-reuse) -----------------
 # ps-plan-layers.scenario_subset memutuskan source mana yang dijalankan; sisanya = hasil lama
 # yang digabung lagi (merge_reused) sesudah run, jadi file bukti tetap berbentuk run penuh.
-def read_only_file(path):
-    """Daftar source (`<nama>.json`) dari JSON list di `path`. Bentuk lain -> ValueError."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise ValueError(f"--only-file {path}: tak terbaca ({e})") from None
-    if not (isinstance(data, list) and data and all(isinstance(x, str) and x for x in data)):
-        raise ValueError(f"--only-file {path}: harus list nama file spec yang tak kosong")
-    return data
+def _only_name(entry):
+    """Satu entri --only-file -> nama source `<nama>.json` (path dipotong ke basename)."""
+    name = Path(entry.strip()).name
+    return name if name.endswith(".json") else f"{name}.json"
+
+
+def read_only_file(value):
+    """Daftar source (`<nama>.json`) dari --only-file. Bentuk lain -> ValueError.
+
+    Diterima (pengiriman 2026-12-15: agen butuh 4 percobaan karena dulu HANYA JSON list):
+    - path file JSON list nama (bentuk yang ditulis ps-run-layer --scenario-reuse);
+    - path satu file spec skenario (`tests/scenarios/x.json`) -> skenario itu saja;
+    - path file teks: satu nama per baris atau dipisah koma (`#` = komentar);
+    - bukan path file: nama dipisah koma (`a.json,b` — `.json` boleh tak ditulis).
+    Entri ber-path dipotong ke basename. Nama yang tak ada di tests/scenarios/ ditolak
+    pemanggil lewat unknown_only (bukan diam-diam menjalankan nol skenario).
+    """
+    p = Path(value)
+    if p.is_file():
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ValueError(f"--only-file {value}: tak terbaca ({e})") from None
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            entries = [p.name]
+        elif isinstance(data, list):
+            if not (data and all(isinstance(x, str) and x.strip() for x in data)):
+                raise ValueError(f"--only-file {value}: JSON list harus berisi nama file spec "
+                                 "(string tak kosong)")
+            entries = data
+        elif data is None:
+            entries = [e for ln in text.splitlines() if not ln.strip().startswith("#")
+                       for e in ln.split(",")]
+        else:
+            raise ValueError(f"--only-file {value}: JSON {type(data).__name__} bukan list nama "
+                             "atau spec skenario")
+    else:
+        entries = str(value).split(",")
+    names = list(dict.fromkeys(_only_name(e) for e in entries if e.strip()))
+    if not names:
+        raise ValueError(f"--only-file {value}: tak ada nama spec")
+    return names
+
+
+def unknown_only(module_dir, only):
+    """Nama di `only` yang tak ada sebagai file di tests/scenarios/ (salah ketik / module lain).
+
+    Spec yang ADA tapi cacat bentuk bukan 'tak dikenal' — ia cukup tak terpilih, catatannya
+    sudah di scenario_notes."""
+    present = {f.name for f in (Path(module_dir) / SCENARIO_DIR).glob("*.json")}
+    return [n for n in only if n not in present]
+
+
+def unknown_only_error(module_dir, only):
+    """Pesan error (str) bila ada nama tak dikenal di `only`, else None."""
+    bad = unknown_only(module_dir, only)
+    if not bad:
+        return None
+    present = sorted(f.name for f in (Path(module_dir) / SCENARIO_DIR).glob("*.json"))
+    hint = ", ".join(present[:8]) + (" ..." if len(present) > 8 else "")
+    return (f"--only-file: spec tak ada di {SCENARIO_DIR}/: {', '.join(bad)} "
+            f"(tersedia: {hint or 'tak ada'})")
 
 
 def select_only(scenarios, only):
@@ -833,10 +890,15 @@ def main():
                          "shard 0 melewati H putaran pertama; "
                          "diset ps-run-layer.py --scenario-shards). scenario_sources tetap daftar "
                          "lengkap; ps-run-layer menyatukan payload shard jadi satu file bukti")
-    ap.add_argument("--only-file", metavar="PATH",
-                    help="JSON list nama file spec (`<nama>.json`): jalankan HANYA skenario itu "
-                         "(sebelum --shard). scenario_sources tetap daftar lengkap. Diset "
-                         "ps-run-layer.py --scenario-reuse, yang lalu menggabung hasil lama")
+    ap.add_argument("--only-file", metavar="NAMA|PATH",
+                    help="Jalankan HANYA skenario ini (sebelum --shard): nama spec dipisah koma "
+                         "(`a.json,b`), path satu spec, atau file daftar (JSON list / satu nama per "
+                         "baris). Nama yang tak ada di tests/scenarios/ = exit 2. "
+                         "scenario_sources tetap daftar lengkap. Diset juga oleh "
+                         "ps-run-layer.py --scenario-reuse, yang lalu menggabung hasil lama. "
+                         "Dalam validasi, perbaikan spec cukup `next_commands` plan (membawa "
+                         "--scenario-reuse: hasil dicap & dihitung ready) — run langsung ini "
+                         "tak dicap (run-phases.md > Pakai ulang per skenario)")
     fl.add_progress_args(ap, append=True)
     args = ap.parse_args()
     try:
@@ -853,6 +915,11 @@ def main():
     if not module_dir.is_dir():
         print(f"error: bukan folder: {module_dir}", file=sys.stderr)
         return 2
+    if only is not None:
+        err = unknown_only_error(module_dir, only)
+        if err:
+            print(f"error: {err}", file=sys.stderr)
+            return 2
     fl.progress_init(args.progress_file, args.slow_after, truncate=not args.progress_append)
     if not fl.job_start(args, module_dir.name, "scenario"):
         return 2

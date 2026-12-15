@@ -219,7 +219,7 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
   pengecualian: Tinjauan visual). Baris terakhir stdout run E2E: `{"e2e_status": "ran"|"skipped",
   "reason", "appended": ["<ver>:<browser>", …], "cells": {"<ver>:<browser>": {state, reason,
   history}}, "source_fingerprint"}` — `cells` = ringkasan cepat run ini; file
-  `<module>-e2e-*.json` di reports dir **bukan** bukti (plan menyebutnya `e2e_non_evidence_files`),
+  `<module>-e2e-*.json` di reports dir **bukan** bukti (plan menyebutnya `e2e_non_evidence_files`; baris histori yang bukan record sah — mis. JSON multi-baris tulisan manual — disebut `e2e_history_skipped_lines` dan dilewati, jangan parse histori sendiri),
   begitu pula output anak di `/tmp/psm-layer-*` (dihapus sesudah digabung) (exit 0 = semua pass atau
   `skipped`, 1 = ada inconclusive/`not-run`/`no-slots`, 3 = ada `fail`). Tiap ulang = plan baru dan
   perintahnya. Per exit:

@@ -1812,6 +1812,21 @@ def test_stale_config():
         ok &= check("plan: file e2e non-bukti dicatat (field + CATATAN stderr)",
                     plan.get("e2e_non_evidence_files") == ["mymod-e2e-9.1.json"]
                     and "BUKAN bukti" in r.stderr)
+        ok &= check("plan: histori tanpa baris rusak -> tanpa e2e_history_skipped_lines",
+                    "e2e_history_skipped_lines" not in plan and "bukan record sah" not in r.stderr)
+        # pengiriman 2026-12-15: record JSON multi-baris (tulisan manual) di depan histori.
+        hist = reports / "mymod-e2e-9.1-chromium.jsonl"
+        good = json.dumps(_rec("9.1", "chromium", "f" * 64))
+        hist.write_text('{\n  "module": "mymod",\n  "status": "ran"\n}\n\n' + good + "\n",
+                        encoding="utf-8")
+        ok &= check("history_skipped_lines: baris bukan-record dihitung, record sah & baris kosong tidak",
+                    mod.history_skipped_lines(hist, "9.1", "chromium") == 4
+                    and mod.history_skipped_lines(reports / "absen.jsonl", "9.1", "chromium") == 0)
+        r, plan = _plan(m, reports, "--config", str(cfg))
+        ok &= check("plan: baris histori yang dilewati dicatat (field per sel + CATATAN stderr)",
+                    plan.get("e2e_history_skipped_lines") == {"9.1:chromium": 4}
+                    and "9.1:chromium 4 baris" in r.stderr)
+        hist.write_text("", encoding="utf-8")
         cfg.write_text("{}", encoding="utf-8")  # mtime sekarang
         r, plan = _plan(m, reports, "--config", str(cfg))
         ok &= check("plan: config segar -> tanpa peringatan config",
