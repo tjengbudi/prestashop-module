@@ -873,6 +873,53 @@ def merge_version(full_ver, static, flash, adversarial, e2e_row=None, scen=None,
     }
 
 
+SUMMARY_TEXT_CAP = 300
+CONCLUSIVE_KEYS = ("conclusive", "flashlight_conclusive", "e2e_conclusive", "scenario_conclusive")
+
+
+def verdict_summary(v):
+    """Ringkasan vonis untuk stdout ps-wrap-up — field yang SKILL.md > Vonis wajibkan dilaporkan,
+    dalam satu objek, supaya orkestrator tak menebak path jq (midtrans/paymentconfirmation
+    2026-12-15: `blocking`/`errors` top-level ditebak, tak ada). Murni; tak menilai ulang."""
+    per, blocking = {}, {}
+    for ver, m in (v.get("versions") or {}).items():
+        if not isinstance(m, dict):
+            continue
+        per[ver] = {"pass": m.get("pass"), "ready": m.get("ready"), "errors": m.get("errors"),
+                    "warnings": m.get("warnings"), "e2e_state": m.get("e2e_state"),
+                    "reason": m.get("reason"),
+                    "not_conclusive": [k for k in CONCLUSIVE_KEYS if m.get(k) is False]}
+        if m.get("release_notes"):
+            per[ver]["release_notes"] = m["release_notes"]
+        for f in m.get("blocking") or []:
+            if not isinstance(f, dict):
+                continue
+            key = (f.get("source"), f.get("id"))
+            entry = blocking.setdefault(key, {
+                "source": f.get("source"), "id": f.get("id"), "location": f.get("location"),
+                "message": str(f.get("message") or "")[:SUMMARY_TEXT_CAP],
+                "fix": str(f.get("fix") or "")[:SUMMARY_TEXT_CAP] or None, "versions": []})
+            entry["versions"].append(ver)
+    unproven = [{"cell": f"{ver}:{b}", "state": c.get("state"), "reason": c.get("reason")}
+                for ver, row in (v.get("e2e_cells") or {}).items() if isinstance(row, dict)
+                for b, c in row.items()
+                if isinstance(c, dict) and not (c.get("state") == "pass" and c.get("gate_grade"))]
+    out = {"ready": v.get("ready"), "pass": v.get("pass"),
+           "release_mode": v.get("release_mode") or ("rilis" if v.get("release") else "harian"),
+           "release_grade": v.get("release_grade"),
+           "required_layers": v.get("required_layers"),
+           "layers_not_run": [k for k, ran in (v.get("layers_run") or {}).items() if not ran],
+           "per_version": per, "blocking": list(blocking.values()),
+           "e2e_unproven_cells": unproven, "not_run_cells": v.get("not_run_cells") or [],
+           "e2e_smoke_only": v.get("e2e_smoke_only"),
+           "e2e_screenshot_dir": v.get("e2e_screenshot_dir")}
+    if v.get("e2e_scenario_notes"):
+        out["e2e_scenario_notes"] = len(v["e2e_scenario_notes"])
+    if v.get("shadow_summary"):
+        out["shadow_summary"] = v["shadow_summary"]
+    return out
+
+
 def _input_error(msg, *hints):
     print(f"error: {msg}", file=sys.stderr)
     for h in hints:
@@ -1206,6 +1253,11 @@ def main():
         "ready": compute_ready(versions, required),
         "required_layers": required,
         "release": bool(args.release),
+        # `release` = flag MODE, bukan vonis (pengiriman 2026-12-15: `release: false` dibaca
+        # "gerbang rilis gagal" lalu agregat --release dijalankan manual). Vonis rilis =
+        # `release_grade` (null di mode harian: tak dinilai).
+        "release_mode": "rilis" if args.release else "harian",
+        "release_grade": None,
         "flashlight_conclusive": all_conclusive,
         "e2e_conclusive": all_e2e_conclusive,
         "scenario_conclusive": all(m["layers"]["scenario"]["conclusive"] for m in versions.values()),

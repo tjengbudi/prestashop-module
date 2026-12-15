@@ -163,8 +163,10 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     `phase_durations` sel memuat `keeper-wait` bila fase itu jalan. Bukti warm TAK PERNAH
     gate-grade. Hentikan keeper: `ps-flashlight-run.py --stop-job <warm-id>`.
   - Baris terakhir stdout: satu JSON `{"e2e_status": "ran"|"skipped", "reason",
-    "appended": ["<ver>:<browser>", ...], "source_fingerprint"}` — dicetak di setiap exit
-    kecuali error input pra-spawn dan stop.
+    "appended": ["<ver>:<browser>", ...], "cells": {"<ver>:<browser>": {"state", "reason",
+    "history"}}, "source_fingerprint"}` — dicetak di setiap exit kecuali error input pra-spawn
+    dan stop. `cells` = vonis rekaman run INI per sel + path histori .jsonl-nya (satu-satunya
+    bukti; file `<module>-e2e-*.json` lain bukan bukti).
   - exit 3 = ada rekaman `fail`; 1 = ada rekaman inconclusive/not-run/no-slots; 0 = semua
     pass, atau `skipped` (Docker absen / anak melaporkan skipped, tanpa `fail`); 2 = error
     input (sebelum spawn, tanpa baris output) ATAU anak exit 2 ber-sentinel (sel antre not-run,
@@ -1615,6 +1617,7 @@ class _SlotRun:
         self.admitted = {}
         self.trigger = None
         self.appended, self.states, self.skipped, self.child_stopped = [], [], [], []
+        self.cells = {}  # "<ver>:<browser>" -> {state, reason, history} rekaman run ini
         self.exit2 = self.keep = False
         self.append_error = None
         self.registry_warned = False
@@ -1836,6 +1839,8 @@ class _SlotRun:
             return False
         self.appended.append(f"{rec['version']}:{rec['browser']}")
         self.states.append(rec["state"])
+        self.cells[f"{rec['version']}:{rec['browser']}"] = {
+            "state": rec["state"], "reason": rec.get("reason"), "history": str(path)}
         if self.args.verbose:
             self.log(f"  {rec['version']}:{rec['browser']} -> {rec['state']}"
                      + (f" ({rec['reason']})" if rec["reason"] else ""))
@@ -2835,8 +2840,12 @@ def run_e2e(args, extra, log):
         log(f"error: --job-id tak valid: {job_id!r} — huruf kecil/angka/'-', 3-63 karakter")
         return 2
 
-    def emit(status, reason, appended):
+    def emit(status, reason, appended, cells=None):
+        # `cells`: vonis per sel run INI + path histori-nya (bukti satu-satunya). pengiriman
+        # 2026-12-15: tanpa ini agen membaca `<module>-e2e-9.1.json` 24 Nov (12 temuan lama) dan
+        # file /tmp anak yang sudah dihapus, lalu mengira E2E gagal.
         print(json.dumps({"e2e_status": status, "reason": reason, "appended": appended,
+                          "cells": cells or {},
                           "source_fingerprint": inp["fingerprint"]}, ensure_ascii=False),
               flush=True)
 
@@ -2920,15 +2929,15 @@ def _e2e_exit(run, emit, log):
         log(f"rekaman yang sudah di-append: {', '.join(run.appended) or '(tak ada)'}")
         return 2
     if run.exit2:
-        emit("ran", None, run.appended)
+        emit("ran", None, run.appended, run.cells)
         return 2
     if "fail" in run.states:
-        emit("ran", None, run.appended)
+        emit("ran", None, run.appended, run.cells)
         return 3
     if run.skipped:
-        emit("skipped", run.skipped[0], run.appended)
+        emit("skipped", run.skipped[0], run.appended, run.cells)
         return 0
-    emit("ran", None, run.appended)
+    emit("ran", None, run.appended, run.cells)
     # Versi yang anaknya dihentikan tak berbukti: exit tak boleh 0 walau saudaranya lulus.
     # not-run / no-slots / inconclusive = bukan pass -> 1.
     if not run.states or run.child_stopped or any(s != "pass" for s in run.states):

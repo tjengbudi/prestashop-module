@@ -36,6 +36,18 @@ menolak (exit 2) bila `<psm_reports_dir>/psm-config.json` ada tapi `--config` ta
 | `other_layers` / `other_watch` | sama, atas versi lain (`--versions` semua versi itu) + watch |
 | `e2e` | `{cmd, watch}` langkah tier plan ini; null = tak ada run |
 | `spec_lint`, `lenses_merge`, `wrap_up`, `lens_files` | cek spec, gabung Lapis 3, wrap-up, path kembalian lensa |
+| `lens_save` | `{lensa: perintah}` simpan kembalian lensa (stdin) ke `lens_files`-nya, sesudah cek bentuk & identitas |
+| `core_src` | ekstrak source core per versi target (image flashlight lokal) ke `adversarial.core_src_dirs`; null = tak ada spawn |
+| `visual_save` | `{<ver>:<browser>: perintah}` read-merge cacat visual (stdin) ke visual-pending, dicap dari rekaman sel itu |
+
+`warnings` plan (juga di stderr) wajib ditanggapi sebelum menjalankan apa pun: ronde lensa Lapis 3
+yang belum digabung (`adversarial-lens.md` > Gabung 7), dan `PERINGATAN: config project berubah
+sesudah <cfg> dibuat` — `_bmad/config.yaml`/`config.user.yaml` lebih baru dari `<cfg>`, jadi
+setelan barunya (kelas inkremental, versi, browser) belum berlaku: resolve ulang `<cfg>` dengan
+perintah di pesan itu, lalu plan lagi (whatsappchat 2026-12-15: kelas yang diaktifkan 14:01 tak
+pernah berlaku karena sesi memakai `<cfg>` 12:19). Module tanpa spec `tests/scenarios/*.json`:
+`layers.scenario.not_applicable` true — Lapis 5 tak berlaku (tak menggerbang), tak pernah masuk
+`rerun` atau perintah run; jangan jalankan manual.
 
 Bentuk file lapis (diturunkan skrip, tak pernah diketik): Lapis 1/2/5 kanonik `<module>-<lapis>.json`
 dan per-versi `<module>-<lapis>-<versi>.json`; Lapis 3 `<module>-adversarial.json` (satu review
@@ -204,7 +216,10 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
   lapis lainnya.
 - **Hasil run** dibaca dari plan cakupan-run berikutnya, **tak pernah** dari histori (satu
   pengecualian: Tinjauan visual). Baris terakhir stdout run E2E: `{"e2e_status": "ran"|"skipped",
-  "reason", "appended": ["<ver>:<browser>", …], "source_fingerprint"}` (exit 0 = semua pass atau
+  "reason", "appended": ["<ver>:<browser>", …], "cells": {"<ver>:<browser>": {state, reason,
+  history}}, "source_fingerprint"}` — `cells` = ringkasan cepat run ini; file
+  `<module>-e2e-*.json` di reports dir **bukan** bukti (plan menyebutnya `e2e_non_evidence_files`),
+  begitu pula output anak di `/tmp/psm-layer-*` (dihapus sesudah digabung) (exit 0 = semua pass atau
   `skipped`, 1 = ada inconclusive/`not-run`/`no-slots`, 3 = ada `fail`). Tiap ulang = plan baru dan
   perintahnya. Per exit:
   - 0, 1 atau 3 dengan baris output → baca lewat plan berikutnya (sel anak yang dihentikan →
@@ -250,17 +265,26 @@ Sekali di awal sesi, sesudah On Activation, sebelum lapis Docker apa pun: cacat 
 ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
 
 1. Plan cakupan-run pertama. `adversarial.reuse` true → lewati ke langkah 4 (catatan spec).
-   `adversarial.spawn` true → jalankan `next_commands.lens_index` (detik; indeks per lensa), lalu
+   `adversarial.spawn` true → jalankan `next_commands.lens_index` (detik; indeks per lensa) dan
+   `next_commands.core_src` (source core per versi target dari image flashlight lokal ke
+   `adversarial.core_src_dirs`; detik bila sudah ter-cache, tanpa pull), lalu
    spawn keempat lensa dalam satu giliran (`adversarial-lens.md` > Delegasi; tiap prompt menyebut
    `adversarial.lens_index_files[<lensa>]`; belum ada hasil lapis apa pun yang boleh diteruskan).
-   Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]`. `adversarial.mode`
+   Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]` lewat
+   `next_commands.lens_save[<lensa>]` (kembalian ke stdin; exit 2 = kembalian tak sah atau
+   bukan milik lensa/module itu → ulangi lensa itu sekali). `adversarial.mode`
    `delta` (sudah ada review penuh sesi ini, perubahannya kecil) → prompt menyebut
    `adversarial.delta.diff_path` dan lensa meninjau diff-nya saja (`adversarial-lens.md` >
    Delegasi, Gabung 6); sebutkan mode-nya di ringkasan.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan
-   `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan.
+   `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan. Cek sintaks
+   PHP cepat sesudah tambalan: host bisa tak punya `php` (atau versinya lain) — pakai image versi target,
+   `docker run --rm --entrypoint php -v <module-path>:/m:ro prestashop/prestashop-flashlight:<tag> -l /m/<file>`
+   (`<tag>` dari tag map config untuk versi itu); Lapis 2 tetap penentunya.
 3. **Gabung segera**: `next_commands.lenses_merge` (aturan Gabung ditegakkan skrip). Stdout-nya
-   `{merged_lenses, discarded_lenses, adversarial, errors, warnings}`; exit 2 = kembalian lensa
+   satu baris JSON `{merged_lenses, discarded_lenses, adversarial, errors, warnings}` (dua list
+   nama lensa, path file Lapis 3, dua hitungan temuan file itu) — baca apa adanya, jangan menebak
+   field lain dengan `jq`; exit 2 = kembalian lensa
    tak lolos bentuk atau belum lengkap → ulangi lensa itu sekali, lalu fallback inline.
 4. Catatan cek spec (exit 1), interaktif: perbaiki spec sebelum Docker — dipanggil skill
    produsen, kelas `spec` (`failure-routing.md`: hanya **cara** mengecek; mengubah **apa** yang dicek

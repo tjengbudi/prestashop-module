@@ -59,6 +59,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -102,6 +103,115 @@ def write_json_atomic(path, payload):
     os.replace(tmp, p)
 
 
+LOCATION_FILE_RE = re.compile(r"^\s*(.+?):(\d+)")
+
+
+def location_file(loc):
+    """Bagian file dari `location` lensa (`path:line[...]`), atau None bila tak berbentuk path
+    (mis. "global", "config") — yang itu tak dicek."""
+    if not isinstance(loc, str) or not loc.strip():
+        return None
+    m = LOCATION_FILE_RE.match(loc)
+    path = (m.group(1) if m else loc).strip().strip("`'\"")
+    return path if ("/" in path or "." in Path(path).name) and " " not in path else None
+
+
+def location_exists(path, module_dir, module_name):
+    """Path lokasi lensa ada di module? Bentuk yang lensa tulis: relatif module, berawalan
+    `<module>/`, `modules/<module>/…`, atau absolut — calon sama dgn pl.remap_location."""
+    p = path[2:] if path.startswith("./") else path
+    cands = [p]
+    if p.startswith(f"{module_name}/"):
+        cands.append(p[len(module_name) + 1:])
+    marker = f"/{module_name}/"
+    if marker in p:
+        cands.append(p.rsplit(marker, 1)[1])
+    return any(c and not c.startswith("/") and (Path(module_dir) / c).exists() for c in cands)
+
+
+def lens_identity_notes(data, lens, module_dir=None, module_name=None):
+    """Kembalian benar-benar milik lensa & module ini? id tiap temuan wajib berawalan
+    `adv-<lens>-` (adversarial-lens.md > Delegasi) dan file di `location` wajib ada di module.
+    paymentconfirmation 2026-12-15: skrip simpan ad-hoc menulis kembalian LensSec Pengiriman ke
+    file xver PaymentConfirmation — bentuknya sah, validate_adversarial meloloskannya."""
+    notes = []
+    for f in (data or {}).get("findings") or []:
+        if not isinstance(f, dict):
+            continue
+        fid = f.get("id")
+        if not (isinstance(fid, str) and fid.startswith(f"adv-{lens}-")):
+            notes.append(f"{fid!r}: id wajib berawalan 'adv-{lens}-' (kembalian lensa lain?)")
+        path = location_file(f.get("location"))
+        if module_dir is not None and path and not location_exists(path, module_dir, module_name):
+            notes.append(f"{fid!r}: location {f.get('location')!r} tak ada di module "
+                         f"{module_name} (kembalian module lain?)")
+    resolved = (data or {}).get("resolved")
+    if resolved is not None:
+        if not isinstance(resolved, list):
+            notes.append("'resolved' harus list of {id, reason}")
+        else:
+            for r in resolved:
+                rid = r.get("id") if isinstance(r, dict) else None
+                why = r.get("reason") if isinstance(r, dict) else None
+                if not (isinstance(rid, str) and rid.startswith(f"adv-{lens}-")
+                        and isinstance(why, str) and why.strip()):
+                    notes.append(f"'resolved' {r!r}: wajib {{id berawalan 'adv-{lens}-', "
+                                 "reason tak kosong}")
+    return notes
+
+
+SCOPE_LIST_CAP = 40
+
+
+def commit_scope(pl, reports_dir, module_dir, session, verdict_path):
+    """Apa yang layak di-commit sesudah vonis — daftar, bukan `git add`.
+
+    `evidence`: file bukti kanonik/per-versi, histori E2E, tampilan, vonis ini (nama di reports
+    dir). `scratch`: file `<module>-*` lain di reports dir (kembalian lensa, delta, log kemajuan,
+    output ad-hoc) — bukan bukti. `module_changed_this_session` / `module_dirty_before_session`:
+    `git status` module sekarang dibanding catatan plan pertama sesi (pl.record_session_start);
+    yang kedua berisi perubahan yang SUDAH ada sebelum sesi ini — periksa hunk-nya sebelum
+    diklaim commit sesi ini (paymentconfirmation 2026-12-15)."""
+    name = Path(module_dir).name
+    ev_re = re.compile(rf"^{re.escape(name)}-(?:(?:static|flashlight|scenario|adversarial|e2e)"
+                       rf"|(?:static|flashlight|scenario)-\d[\d.]*|e2e-\d[\d.]*-[a-z]+)"
+                       rf"\.(?:json|jsonl)$")
+    verdict_name = Path(verdict_path).name if verdict_path else None
+    evidence, scratch = [], []
+    try:
+        names = sorted(f.name for f in Path(reports_dir).iterdir() if f.is_file())
+    except OSError:
+        names = []
+    for n in names:
+        if not n.startswith(f"{name}-"):
+            continue
+        is_ev = (ev_re.match(n) and not n.endswith("-session-start.json")) or n == verdict_name
+        (evidence if is_ev else scratch).append(n)
+    out = {"reports_dir": str(reports_dir), "evidence": evidence,
+           "scratch": scratch[:SCOPE_LIST_CAP]}
+    if len(scratch) > SCOPE_LIST_CAP:
+        out["scratch_more"] = len(scratch) - SCOPE_LIST_CAP
+    now = pl.git_dirty(module_dir)
+    try:
+        start = json.loads(pl.session_start_path(reports_dir, name).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        start = None
+    if now is not None:
+        before = (start.get("git_dirty") if isinstance(start, dict)
+                  and start.get("session") == session else None)
+        path_of = lambda ln: ln[3:]
+        if isinstance(before, list):
+            prev = {path_of(ln) for ln in before}
+            out["module_changed_this_session"] = [path_of(ln) for ln in now
+                                                  if path_of(ln) not in prev]
+            out["module_dirty_before_session"] = [path_of(ln) for ln in now
+                                                  if path_of(ln) in prev]
+        else:
+            out["module_changed"] = [path_of(ln) for ln in now]
+            out["module_note"] = "keadaan awal sesi tak tercatat — tak bisa memisahkan perubahan sesi ini"
+    return out
+
+
 def _versions_list(payload):
     v = (payload or {}).get("versions")
     return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
@@ -113,6 +223,27 @@ def _union(*lists):
         for x in lst:
             if x not in out:
                 out.append(x)
+    return out
+
+
+def closed_this_session(existing, findings, session):
+    """Error Lapis 3 (bukan visual) sesi ini yang ada di review sebelumnya tapi tak ada lagi
+    sesudah gabung ini, diakumulasi lintas ronde sesi yang sama -> [{id, message, location}].
+    paymentconfirmation 2026-12-15: file lensa sudah dikonsumsi, agen me-regex transkripnya sendiri
+    untuk tahu error mana yang ditambal sesi ini (catatan memlog/commit)."""
+    existing = existing or {}
+    reviewed = existing.get("reviewed") if isinstance(existing.get("reviewed"), dict) else {}
+    prior = list(reviewed.get("closed_this_session") or []) if reviewed.get("session") == session else []
+    now_ids = {f.get("id") for f in findings if isinstance(f, dict)}
+    out = [c for c in prior if isinstance(c, dict) and c.get("id") not in now_ids]
+    seen = {c.get("id") for c in out}
+    for f in existing.get("findings") or []:
+        if (isinstance(f, dict) and f.get("session") == session and f.get("severity") == "error"
+                and f.get("origin") != "visual" and f.get("id") not in now_ids
+                and f.get("id") not in seen):
+            out.append({"id": f.get("id"), "message": str(f.get("message") or "")[:200],
+                        "location": f.get("location")})
+            seen.add(f.get("id"))
     return out
 
 
@@ -128,6 +259,10 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
     visual_fp = source_fp if visual_fp is None else visual_fp
     kept, kept_visual, kept_review = [], False, False
     base_fp = (delta or {}).get("base_layers_fingerprint")
+    # Ronde delta: lensa menyatakan temuan bawaan (delta.carried_files) selesai oleh diff ini.
+    resolved = {r["id"]: r["reason"] for lens in lenses for r in lens.get("resolved") or []
+                if isinstance(r, dict) and isinstance(r.get("id"), str)} if delta else {}
+    resolved_out = []
     for f in existing.get("findings") or []:
         if not isinstance(f, dict):
             continue
@@ -145,7 +280,10 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
             kept_review = True
         elif delta and remap and f.get("session") == session and f.get("layers_fingerprint") == base_fp:
             action, where = remap(f.get("location"), module_name, delta.get("files") or {})
-            if action == "keep":                                  # aturan 6
+            if action == "keep" and f.get("id") in resolved:      # aturan 6: dinyatakan selesai
+                resolved_out.append({"id": f["id"], "reason": resolved[f["id"]],
+                                     "location": f.get("location")})
+            elif action == "keep":                                # aturan 6
                 kept.append({**f, "location": where, "source_fingerprint": source_fp,
                              "layers_fingerprint": layers_fp, "carried_by_delta": True})
                 kept_review = True
@@ -157,12 +295,15 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
     scope = _union(*[_versions_list(lens) for lens in lenses])    # aturan 4
     if kept_visual or kept_review:
         scope = _union(_versions_list(existing), scope)
+    closed = closed_this_session(existing, kept + added, session)
     out = {k: v for k, v in existing.items() if k not in ("findings", "versions", "reviewed")}
     out.update(versions=scope, findings=kept + added,
                reviewed={"session": session, "source_fingerprint": source_fp,  # aturan 5
                          "layers_fingerprint": layers_fp, "multistore": multistore,
                          "mode": "delta" if delta else "full",
                          **({"base_layers_fingerprint": base_fp} if delta else {}),
+                         **({"resolved_by_delta": resolved_out} if resolved_out else {}),
+                         **({"closed_this_session": closed} if closed else {}),
                          **({"salvaged": True} if salvaged else {})})
     return out
 
@@ -232,7 +373,8 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
     for lens in present:
         path = pl.lens_path(reports, module_name, lens, layers_fp, session)
         data = read_json_obj(path, f"kembalian lensa {lens}")
-        notes = agg.validate_adversarial(data, cfg_versions)
+        notes = (agg.validate_adversarial(data, cfg_versions)
+                 or lens_identity_notes(data, lens, module_dir, module_name))
         if notes:
             raise WrapError(f"kembalian lensa {lens} tak lolos 'Bentuk kembalian' ({path}): "
                             + "; ".join(notes) + " — ulangi lensa itu sekali")
@@ -279,7 +421,9 @@ def salvage_lens_set(pl, agg, reports, module_name, *, session, source_fp, multi
     payloads = []
     for lens in pl.LENSES:
         data = read_json_obj(Path(files[lens]), f"kembalian lensa {lens}")
-        notes = agg.validate_adversarial(data, cfg_versions)
+        # Isi saat spawn bisa punya file yang sudah dihapus -> hanya id yang dicek di sini.
+        notes = (agg.validate_adversarial(data, cfg_versions)
+                 or lens_identity_notes(data, lens))
         if notes:
             raise WrapError(f"kembalian lensa {lens} tak lolos 'Bentuk kembalian' "
                             f"({files[lens]}): " + "; ".join(notes) + " — ulangi lensa itu sekali")
@@ -484,7 +628,26 @@ def main(argv=None):
         sys.stdout.write(r.stdout)  # agregat ber-`-o -` / stdout: diteruskan apa adanya
     verdict = next((ln.split("ditulis:", 1)[1].strip() for ln in (r.stderr or "").splitlines()
                     if ln.startswith("ditulis:")), None)
-    print(json.dumps({"verdict": verdict, "aggregate_exit": r.returncode}))
+    out = {"verdict": verdict, "aggregate_exit": r.returncode}
+    try:
+        data = json.loads(Path(verdict).read_text(encoding="utf-8")) if verdict else None
+    except (OSError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict):
+        # Field vonis wajib (SKILL.md > Vonis) di stdout — JSON lengkap tetap di `verdict`.
+        out["summary"] = agg.verdict_summary(data)
+        try:
+            rv = (read_json_obj(Path(args.reports_dir) / f"{module_dir.name}-adversarial.json",
+                                "file adversarial") or {}).get("reviewed") or {}
+        except WrapError:
+            rv = {}
+        if isinstance(rv, dict) and rv.get("session") == args.session:
+            # id error Lapis 3 sesi ini yang tak muncul lagi di review terbaru (umumnya: ditambal)
+            out["summary"]["closed_this_session"] = rv.get("closed_this_session") or []
+            if rv.get("resolved_by_delta"):
+                out["summary"]["resolved_by_delta"] = rv["resolved_by_delta"]
+        out["commit_scope"] = commit_scope(pl, args.reports_dir, module_dir, args.session, verdict)
+    print(json.dumps(out, ensure_ascii=False))
     return r.returncode
 
 

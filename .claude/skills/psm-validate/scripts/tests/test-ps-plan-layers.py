@@ -1190,6 +1190,7 @@ def test_tier_cli():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         m = _module(root)
+        _touch(m / "tests" / "scenarios" / "a.json", 600)  # Lapis 5 berlaku (module ber-spec)
         reports = root / "reports"
         cfg = _cfg(root)
         err = {"id": "eval", "severity": "error", "message": "eval()", "occurrences": []}
@@ -1241,6 +1242,32 @@ def test_tier_cli():
         ok &= check("phase1_reuse false -> clean false tanpa memuat file Lapis 1/2/5",
                     r.returncode == 0 and plan["per_version"]["8.1"]["phase1_reuse"] is False
                     and plan["per_version"]["8.1"]["clean"] is False)
+
+    # Module TANPA spec tests/scenarios/*.json: Lapis 5 tak berlaku -> tak pernah di rerun /
+    # perintah run, clean tak memuat file skenario (yang memang tak pernah ditulis).
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        _touch(m / "tests" / "scenarios" / "fixtures" / "x.json", 600)  # fixture bukan spec
+        reports = root / "reports"
+        cfg = _cfg(root)
+        _phase1_files(reports, m, "8.1")
+        mod.per_version_path(reports, m.name, "scenario", "8.1").unlink()
+        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--versions", "8.1,9.1")
+        pv = (plan or {}).get("per_version") or {}
+        sc = (pv.get("9.1") or {}).get("layers", {}).get("scenario") or {}
+        nc = (plan or {}).get("next_commands") or {}
+        layers_run = [e["layer"] for e in (nc.get("host_layers") or []) + (nc.get("other_layers") or [])]
+        ok &= check("tanpa spec: scenario not_applicable, tak di rerun, run hanya flashlight",
+                    r.returncode == 0 and sc.get("not_applicable") is True
+                    and all("scenario" not in e["rerun"] for e in pv.values())
+                    and layers_run and all(l == "flashlight" for l in layers_run))
+        ok &= check("tanpa spec: phase1_reuse & clean 8.1 true tanpa file skenario",
+                    pv["8.1"]["phase1_reuse"] is True and pv["8.1"]["clean"] is True)
+        r, plan = _plan(m, reports, "--config", str(cfg), "--versions", "8.1,9.1")
+        ok &= check("tanpa spec (kanonik): scenario not_applicable, tak di rerun",
+                    r.returncode == 0 and plan["layers"]["scenario"].get("not_applicable") is True
+                    and "scenario" not in plan["rerun"])
     return ok
 
 
@@ -1646,7 +1673,9 @@ def test_scenario_spec_reuse():
                     and plan["adversarial"].get("incremental") is True
                     and plan["adversarial"]["spawn"] is False
                     and lay["e2e"]["chromium"]["reuse"] is True
-                    and rerun == ["static", "adversarial", "scenario"]
+                    and rerun == ["static", "scenario"]   # adversarial reuse -> bukan rerun
+                    and lay["adversarial"].get("canonical") is True
+                    and lay["adversarial"]["reuse"] is True
                     and "scenario_reuse" in lay["scenario"])
         cmds = [x["cmd"] for x in plan["next_commands"]["host_layers"]]
         ok &= check("CLI: Lapis 2 dipakai ulang -> perintah --layer scenario saja + "
@@ -1697,6 +1726,109 @@ def test_canonical_adversarial():
     return ok
 
 
+def test_stale_config():
+    """_bmad/config.yaml (atau config.user.yaml) lebih baru dari --config -> PERINGATAN resolve
+    ulang (unit + plan warnings/stderr); segar / tanpa project / tanpa --config -> diam."""
+    print("\n== config project lebih baru dari psm-config.json ==")
+    import os
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "_bmad").mkdir()
+        yml = root / "_bmad" / "config.yaml"
+        yml.write_text("psm: {}\n", encoding="utf-8")
+        m = _module(root)
+        reports = root / "_bmad-output" / "reports"
+        reports.mkdir(parents=True)
+        cfg = reports / "psm-config.json"
+        cfg.write_text("{}", encoding="utf-8")
+        os.utime(yml, (1000, 1000))
+        os.utime(cfg, (2000, 2000))
+        ok &= check("config.json lebih baru -> None", mod.stale_config_note(str(cfg), str(m)) is None)
+        os.utime(yml, (3000, 3000))
+        n = mod.stale_config_note(str(cfg), str(m)) or ""
+        ok &= check("config.yaml lebih baru -> PERINGATAN + perintah resolve ulang",
+                    n.startswith("PERINGATAN: config project") and "_bmad/config.yaml" in n
+                    and "resolve-psm-config.py" in n and f"--project-root {root.resolve()}" in n)
+        user = root / "_bmad" / "config.user.yaml"
+        user.write_text("x: 1\n", encoding="utf-8")
+        os.utime(yml, (1000, 1000))
+        n = mod.stale_config_note(str(cfg), str(m)) or ""
+        ok &= check("config.user.yaml lebih baru -> disebut",
+                    "_bmad/config.user.yaml" in n and "_bmad/config.yaml (" not in n)
+        with tempfile.TemporaryDirectory() as td2:
+            far = Path(td2) / "psm-config.json"
+            far.write_text("{}", encoding="utf-8")
+            os.utime(far, (2000, 2000))
+            ok &= check("--config di luar project: project dicari dari module",
+                        (mod.stale_config_note(str(far), str(m)) or "").startswith("PERINGATAN"))
+            ok &= check("tanpa project sama sekali -> None",
+                        mod.stale_config_note(str(far), td2) is None)
+        ok &= check("tanpa --config -> None", mod.stale_config_note(None, str(m)) is None)
+        (reports / "mymod-e2e-9.1.json").write_text("{}", encoding="utf-8")
+        (reports / "mymod-e2e-9.1-chromium.jsonl").write_text("", encoding="utf-8")
+        (reports / "mymod-e2e.json").write_text("{}", encoding="utf-8")
+        ok &= check("non_evidence_e2e_files: hanya <module>-e2e-*.json (bukan .jsonl / tampilan)",
+                    mod.non_evidence_e2e_files(reports, "mymod") == ["mymod-e2e-9.1.json"])
+        r, plan = _plan(m, reports, "--config", str(cfg))
+        ok &= check("plan: warnings + stderr memuat peringatan config",
+                    r.returncode == 0 and any("PERINGATAN: config project" in w
+                                              for w in (plan or {}).get("warnings") or [])
+                    and "PERINGATAN: config project" in r.stderr)
+        st = reports / "mymod-session-start.json"
+        ok &= check("plan pertama sesi mencatat <module>-session-start.json (sesi + git_dirty)",
+                    st.is_file() and json.loads(st.read_text())["session"] == SESSION
+                    and "git_dirty" in json.loads(st.read_text()))
+        ok &= check("plan: file e2e non-bukti dicatat (field + CATATAN stderr)",
+                    plan.get("e2e_non_evidence_files") == ["mymod-e2e-9.1.json"]
+                    and "BUKAN bukti" in r.stderr)
+        cfg.write_text("{}", encoding="utf-8")  # mtime sekarang
+        r, plan = _plan(m, reports, "--config", str(cfg))
+        ok &= check("plan: config segar -> tanpa peringatan config",
+                    r.returncode == 0 and "PERINGATAN: config project" not in r.stderr)
+    return ok
+
+
+def test_previous_session():
+    """Review Lapis 3 terakhir dari sesi lain yang masih baru -> adversarial.previous_session +
+    PERINGATAN pemulihan token; sesi sama / usang / reuse -> None."""
+    print("\n== petunjuk token sesi lama (kompaksi) ==")
+    import os
+    ok = True
+    other = "qqqqqqqqqqqqqqqq"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        reports = root / "reports"
+        reports.mkdir()
+        adv = reports / "mymod-adversarial.json"
+        adv.write_text(json.dumps({"versions": ["9.1"], "findings": [],
+                                   "reviewed": {"session": other, "layers_fingerprint": "0" * 64}}),
+                       encoding="utf-8")
+        info = mod.previous_session(adv, SESSION) or {}
+        ok &= check("unit: sesi lain & baru -> {session, reviewed_at}",
+                    info.get("session") == other and bool(info.get("reviewed_at")))
+        ok &= check("unit: sesi sama -> None", mod.previous_session(adv, other) is None)
+        ok &= check("unit: usang (> 6 jam) -> None",
+                    mod.previous_session(adv, SESSION, now=adv.stat().st_mtime + 7 * 3600) is None)
+        ok &= check("unit: file tak ada -> None",
+                    mod.previous_session(reports / "x.json", SESSION) is None)
+        cfg = _cfg(root, versions="9.1", browsers="chromium")
+        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--multistore", "none")
+        a = (plan or {}).get("adversarial") or {}
+        ok &= check("plan: previous_session + warnings/stderr menyebut --session token lama",
+                    r.returncode == 0 and (a.get("previous_session") or {}).get("session") == other
+                    and any(f"--session {other}" in w for w in plan.get("warnings") or [])
+                    and "JANGAN spawn lensa penuh" in r.stderr)
+        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--multistore", "none",
+                        "--session", other)
+        a = (plan or {}).get("adversarial") or {}
+        ok &= check("plan dgn token lama itu -> tanpa petunjuk",
+                    r.returncode == 0 and a.get("previous_session") is None
+                    and "JANGAN spawn" not in r.stderr)
+    return ok
+
+
 def test_unmerged_lens_round():
     """Ronde lensa yang plan minta atas isi LAMA dan belum digabung -> peringatan di plan
     (warnings + stderr + adversarial.unmerged_round); sudah digabung / sesi lain / isi sama ->
@@ -1730,7 +1862,34 @@ def test_unmerged_lens_round():
                     and len(plan.get("warnings") or []) == 1
                     and "--lenses-only" in plan["warnings"][0]
                     and "--multistore tidak" in plan["warnings"][0]
-                    and "PERINGATAN: ronde lensa Lapis 3" in r.stderr)
+                    and u.get("launched") is False
+                    and "CATATAN: ronde lensa Lapis 3" in r.stderr
+                    and "PERINGATAN: ronde lensa" not in r.stderr)
+        # Bukti peluncuran (indeks kanonik / kembalian tertulis) -> PERINGATAN keras. Plan ke-2
+        # sudah menyimpan snapshot spawn isi sekarang, jadi uji lewat unit dgn isi "lain".
+        cur = max((d / "snapshot.json" for d in (reports / mod.SNAPSHOT_DIR).glob("mymod.spawn-*")),
+                  key=lambda f: f.stat().st_mtime)
+        cur_fp = json.loads(cur.read_text())["layers_fingerprint"]
+        other = "0" * 64
+        info0 = mod.unmerged_lens_round(str(reports), "mymod", SESSION, other) or {}
+        idx = Path(mod.lens_index_files("mymod", cur_fp)["sec"])
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text("# indeks\n", encoding="utf-8")
+        try:
+            info1 = mod.unmerged_lens_round(str(reports), "mymod", SESSION, other) or {}
+        finally:
+            idx.unlink()
+        lf = Path(mod.lens_path(str(reports), "mymod", "xver", cur_fp, SESSION))
+        lf.write_text("{}", encoding="utf-8")
+        info2 = mod.unmerged_lens_round(str(reports), "mymod", SESSION, other) or {}
+        lf.unlink()
+        note = lambda i: mod.unmerged_round_note(i, "CMD")
+        ok &= check("unit: tanpa indeks/kembalian -> CATATAN; indeks ada / kembalian tertulis -> "
+                    "PERINGATAN",
+                    info0.get("launched") is False and note(info0).startswith("CATATAN:")
+                    and info1.get("launched") is True and note(info1).startswith("PERINGATAN:")
+                    and info2.get("written") == ["xver"] and info2.get("launched") is True
+                    and note(info2).startswith("PERINGATAN:"))
         # Unit: sesudah digabung (file Lapis 3 lebih baru dari snapshot) / sesi lain / isi sama
         newest = max((d / "snapshot.json" for d in (reports / mod.SNAPSHOT_DIR).glob("mymod.spawn-*")),
                      key=lambda f: f.stat().st_mtime)
@@ -2164,6 +2323,8 @@ def main():
     ok &= test_scenario_spec_reuse()
     ok &= test_canonical_adversarial()
     ok &= test_unmerged_lens_round()
+    ok &= test_stale_config()
+    ok &= test_previous_session()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

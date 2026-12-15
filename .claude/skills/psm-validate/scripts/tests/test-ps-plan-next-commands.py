@@ -36,6 +36,8 @@ def setup(tmp, config=None):
     mod.mkdir()
     (mod / "mymod.php").write_text("<?php\nclass Mymod extends Module {}\n", encoding="utf-8")
     (mod / "index.php").write_text("<?php\n", encoding="utf-8")
+    (mod / "tests" / "scenarios").mkdir(parents=True)  # Lapis 5 berlaku (module ber-spec)
+    (mod / "tests" / "scenarios" / "a.json").write_text("{}", encoding="utf-8")
     rep = tmp / "rep"
     rep.mkdir()
     cfg = rep / "psm-config.json"
@@ -284,6 +286,23 @@ def test_e2e_flags_pure():
     ok &= check("--warm hanya di langkah focus", "--warm" not in argv_of(nc["e2e"]["cmd"]))
     nc = pl.build_next_commands(ctx, pv, dict(tier, e2e_cells_arg=None), adv)
     ok &= check("e2e_cells_arg null -> e2e null", nc["e2e"] is None)
+    # Watch E2E: isolated (default) = log per SEL, shared = log per versi.
+    t2 = dict(tier, e2e_next_cells=["9.1:chromium", "9.1:firefox"])
+    w = argv_of(pl.build_next_commands(ctx, pv, t2, adv)["e2e"]["watch"])
+    ok &= check("watch e2e isolated (default): log per sel -e2e-9.1-<engine>.progress.log",
+                [Path(x).name for x in w[1:]] == ["m-e2e-9.1-chromium.progress.log",
+                                                  "m-e2e-9.1-firefox.progress.log"])
+    w = argv_of(pl.build_next_commands(dict(ctx, e2e_browser_mode="shared"), pv, t2,
+                                       adv)["e2e"]["watch"])
+    ok &= check("watch e2e shared: satu log per versi",
+                [Path(x).name for x in w[1:]] == ["m-e2e-9.1.progress.log"])
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "c.json"
+        c.write_text('{"psm_e2e_browser_mode": "shared"}', encoding="utf-8")
+        ok &= check("e2e_browser_mode: config shared / absen / tak terbaca",
+                    pl.e2e_browser_mode(str(c)) == "shared" and pl.e2e_browser_mode(None) == "isolated"
+                    and pl.e2e_browser_mode(str(Path(td) / "x.json")) == "isolated")
     ok &= check("host_version: fokus di luar cakupan -> versi tercakup pertama (numerik)",
                 pl.host_version(["9.1", "8.1"], VERS, "1.7.8:chromium") == "8.1")
     return ok

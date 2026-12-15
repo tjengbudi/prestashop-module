@@ -151,6 +151,12 @@ def test_script_token():
 def main():
     ok = True
 
+    # --- written_line: output anak ps-run-layer (sementara) tak disebut "ditulis:" ---
+    ok &= check("written_line: output sementara psm-layer-* -> bukan 'ditulis:'; lainnya 'ditulis:'",
+                not mod.written_line("/tmp/psm-layer-ab12/9.1.json").startswith("ditulis:")
+                and "jangan dibaca" in mod.written_line("/tmp/psm-layer-ab12/scenario/9.1.json")
+                and mod.written_line("/r/mymod-flashlight-9.1.json") == "ditulis: /r/mymod-flashlight-9.1.json")
+
     # --- parse_tag_map ---
     ok &= check("tag-map kosong -> default", mod.parse_tag_map("") == mod.DEFAULT_TAG_MAP)
     tm = mod.parse_tag_map("9.1=9.1.4-nginx,8.1=8.1.6-nginx")

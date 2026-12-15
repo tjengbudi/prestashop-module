@@ -1191,6 +1191,22 @@ def _newest_mtime(d):
     return newest
 
 
+def git_tracked_children(base):
+    """Nama anak langsung `base` yang memuat file ter-track git (set kosong bila bukan repo /
+    git tak ada). Folder run yang di-track = baseline yang sengaja dikapalkan project: menghapusnya
+    membuat penghapusan diam-diam ikut commit berikutnya (paymentconfirmation 2026-12-15: commit
+    artefak membawa 2323 penghapusan e2e-shots/run-* yang tak disebut siapa pun)."""
+    try:
+        cp = subprocess.run(["git", "-C", str(base), "ls-files", "-z", "--", "."],
+                            capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if cp.returncode != 0:
+        return set()
+    return {f.split("/", 1)[0] for f in cp.stdout.decode("utf-8", "replace").split("\0")
+            if "/" in f}
+
+
 def prune_shot_runs(base, keep=None, min_age_s=SHOT_RUN_MIN_AGE_S, now=None):
     """Hapus folder `run-<stempel>` lama di `base`, sisakan `keep` terbaru. Return yang dihapus.
 
@@ -1211,9 +1227,13 @@ def prune_shot_runs(base, keep=None, min_age_s=SHOT_RUN_MIN_AGE_S, now=None):
                        if d.is_dir() and _RUN_DIR_STAMP.match(d.name)), key=lambda d: d.name)
     except OSError:
         return []
-    removed = []
+    removed, tracked_skipped = [], []
+    tracked = git_tracked_children(base) if runs else set()
     # `keep - 1`: run yang AKAN dibuat sesudah ini ikut terhitung dalam N.
     for d in runs[:max(0, len(runs) - (keep - 1))]:
+        if d.name in tracked:
+            tracked_skipped.append(d.name)
+            continue
         try:
             if now - _newest_mtime(d) < min_age_s:
                 continue
@@ -1224,6 +1244,10 @@ def prune_shot_runs(base, keep=None, min_age_s=SHOT_RUN_MIN_AGE_S, now=None):
     if removed:
         print(f"e2e-shots: {len(removed)} folder run lama dihapus (simpan {keep} terbaru; "
               f"PSM_E2E_SHOT_RUNS_KEEP=0 = simpan semua)", file=sys.stderr)
+    if tracked_skipped:
+        print(f"e2e-shots: {len(tracked_skipped)} folder run lama ter-track git TIDAK dihapus "
+              f"(mis. {tracked_skipped[0]}) — `git rm -r` sendiri bila memang tak dikapalkan",
+              file=sys.stderr)
     return removed
 
 
@@ -3850,7 +3874,7 @@ def _emit(result, output):
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if output:
         Path(output).write_text(out, encoding="utf-8")
-        print(f"ditulis: {output}", file=sys.stderr)
+        print(fl.written_line(output), file=sys.stderr)
     else:
         print(out)
 
