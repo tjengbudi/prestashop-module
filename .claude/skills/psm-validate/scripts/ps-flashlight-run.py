@@ -2593,8 +2593,8 @@ def main():
                          "shard K dari N (ps-scenario-run.select_shard); shard lain jalan di "
                          "container ps-scenario-run.py --shard terpisah. Diset ps-run-layer.py.")
     ap.add_argument(SCENARIO_ONLY_FLAG, metavar="PATH",
-                    help=f"Dengan {WITH_SCENARIOS_FLAG}: jalankan HANYA skenario yang disebut JSON "
-                         "list ini (ps-scenario-run --only-file; sebelum shard). Diset "
+                    help=f"Dengan {WITH_SCENARIOS_FLAG}: jalankan HANYA skenario yang disebut "
+                         "(bentuk sama dgn ps-scenario-run --only-file; sebelum shard). Diset "
                          "ps-run-layer.py --scenario-reuse.")
     add_progress_args(ap, append=True)
     ap.add_argument("--verbose", action="store_true")
@@ -2664,6 +2664,10 @@ def main():
             only = scen.read_only_file(only_raw) if only_raw is not None else None
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
+            return 2
+        err = scen.unknown_only_error(module_dir, only) if only is not None else None
+        if err:
+            print(f"error: {err}", file=sys.stderr)
             return 2
 
     if not docker_available():

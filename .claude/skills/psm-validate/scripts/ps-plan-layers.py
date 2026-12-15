@@ -1025,6 +1025,35 @@ def _parse_record(raw, ver, browser):
     return rec
 
 
+def _read_history_bytes(path):
+    """Isi file histori di bawah LOCK_SH; None bila file absen. Error OS lain -> PlanInputError."""
+    try:
+        with open(path, "rb") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+            try:
+                return f.read()
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise PlanInputError(f"histori E2E tak terbaca: {path} ({e})") from None
+
+
+def history_skipped_lines(path, ver, browser):
+    """Jumlah baris tak-kosong histori yang BUKAN record sah (dilewati read_history).
+
+    Plan & agregat aman (baris itu diabaikan), tapi agen yang membaca histori sendiri
+    tersandung: pengiriman 2026-12-15 — histori chromium diawali satu record JSON multi-baris
+    dari tulisan manual 13 Des; parse ad-hoc gagal (`AttributeError`, "entries: 0"), 5 perintah
+    terbuang. Plan menyebutkannya (`e2e_history_skipped_lines`) supaya tak ditebak."""
+    data = _read_history_bytes(path)
+    if data is None:
+        return 0
+    return sum(1 for raw in data.split(b"\n")
+               if raw.strip() and _parse_record(raw, ver, browser) is None)
+
+
 def read_history(path, ver, browser):
     """Baca histori satu sel di bawah LOCK_SH. Return (records, corrupt_tail).
 
@@ -1034,17 +1063,9 @@ def read_history(path, ver, browser):
     baris rusak terakhir (sel itu: reason `corrupt-history`, tanpa bukti lulus). Baris kosong
     bukan baris. File absen -> ([], False). Error OS lain -> PlanInputError (exit 2).
     """
-    try:
-        with open(path, "rb") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
-            try:
-                data = f.read()
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-    except FileNotFoundError:
+    data = _read_history_bytes(path)
+    if data is None:
         return [], False
-    except OSError as e:
-        raise PlanInputError(f"histori E2E tak terbaca: {path} ({e})") from None
     records, corrupt_tail = [], False
     for raw in data.split(b"\n"):
         if not raw.strip():
@@ -3169,6 +3190,20 @@ def main(argv=None):
         print(note, file=sys.stderr)
     if args.session:
         record_session_start(args.reports_dir, module_dir.name, module_dir, args.session)
+    skipped = {}
+    for ver in cfg_versions:
+        for browser in cfg_browsers:
+            n = history_skipped_lines(history_path(args.reports_dir, module_dir.name, ver, browser),
+                                      ver, browser)
+            if n:
+                skipped[cell_key(ver, browser)] = n
+    if skipped:
+        result["e2e_history_skipped_lines"] = skipped
+        cells_txt = ", ".join(f"{c} {n} baris" for c, n in skipped.items())
+        print(f"CATATAN: histori E2E memuat baris yang bukan record sah ({cells_txt}) — plan & "
+              f"agregat melewatinya; jangan parse histori manual (format: satu record JSON per "
+              f"baris), baca `e2e_status.cells` hasil run / sebab gagal di stderr ps-run-layer.",
+              file=sys.stderr)
     legacy = non_evidence_e2e_files(args.reports_dir, module_dir.name)
     if legacy:
         result["e2e_non_evidence_files"] = legacy

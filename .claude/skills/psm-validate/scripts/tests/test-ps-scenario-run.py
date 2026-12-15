@@ -465,14 +465,43 @@ def test_shards():
         f.write_text('["a.json"]', encoding="utf-8")
         ok &= check("read_only_file: list nama terbaca", mod.read_only_file(f) == ["a.json"])
         bad = []
-        for raw in ("[]", '{"a": 1}', "[1]", "nope"):
+        for raw in ("[]", "[1]", '[""]', "42", "\n#komentar\n"):
             f.write_text(raw, encoding="utf-8")
             try:
                 mod.read_only_file(f)
             except ValueError:
                 bad.append(raw)
-        ok &= check("read_only_file: kosong / bukan list / bukan string / JSON rusak -> ValueError",
-                    len(bad) == 4)
+        ok &= check("read_only_file: list kosong / bukan string / skalar JSON / tanpa nama -> ValueError",
+                    len(bad) == 5)
+        # Bentuk longgar (pengiriman 2026-12-15: 4 percobaan sebelum JSON list diterima).
+        ok &= check("read_only_file: nama dipisah koma, .json opsional, path dipotong, tanpa duplikat",
+                    mod.read_only_file("a.json, tests/scenarios/b,a") == ["a.json", "b.json"])
+        f.write_text("# subset\na.json\nb, c.json\n", encoding="utf-8")
+        ok &= check("read_only_file: file teks satu nama per baris / koma, `#` komentar",
+                    mod.read_only_file(f) == ["a.json", "b.json", "c.json"])
+        spec = Path(td) / "tests" / "scenarios"
+        spec.mkdir(parents=True)
+        (spec / "x.json").write_text('{"name": "x"}', encoding="utf-8")
+        ok &= check("read_only_file: path satu spec skenario -> spec itu",
+                    mod.read_only_file(str(spec / "x.json")) == ["x.json"])
+        (spec / "rusak.json").write_text("{", encoding="utf-8")
+        ok &= check("unknown_only: nama tak ada di tests/scenarios ditolak; spec ada tapi cacat bukan",
+                    mod.unknown_only(td, ["x.json", "rusak.json", "zz.json"]) == ["zz.json"])
+        err = mod.unknown_only_error(td, ["zz.json"])
+        ok &= check("unknown_only_error: sebut nama & daftar yang tersedia",
+                    err and "zz.json" in err and "x.json" in err
+                    and mod.unknown_only_error(td, ["x.json"]) is None)
+        import subprocess
+        r = subprocess.run(["uv", "run", str(Path(mod.__file__)), td, "--versions", "9.1",
+                            "--only-file", "x,zz"], capture_output=True, text=True)
+        ok &= check("CLI: --only-file nama tak dikenal -> exit 2 sebelum Docker, pesan menyebutnya",
+                    r.returncode == 2 and "zz.json" in r.stderr)
+        fl_path = Path(mod.__file__).parent / "ps-flashlight-run.py"
+        r = subprocess.run(["uv", "run", str(fl_path), td, "--versions", "9.1", "--with-scenarios",
+                            str(Path(td) / "scen.json"), "-o", str(Path(td) / "fl.json"),
+                            "--scenario-only-file", "zz"], capture_output=True, text=True)
+        ok &= check("CLI flashlight --scenario-only-file nama tak dikenal -> exit 2",
+                    r.returncode == 2 and "zz.json" in r.stderr)
     res = lambda n, ok_=True: {"name": n, "source": f"{n}.json", "ok": ok_,  # noqa: E731
                                "conclusive": True, "steps": []}
 
