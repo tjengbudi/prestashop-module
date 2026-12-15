@@ -2107,8 +2107,10 @@ class _SlotRun:
         for ver in self.units:
             self.fl.progress_reset(self.logs[ver])
             self.queue.append(ver)
+            # Daftarkan DULU baru start(): JobStopped di tengah start() tetap ditutup finish().
             self.waits[ver] = self.fl.wait_phase(self.logs[ver], self.ver_of[ver], "wait-slots",
-                                                 self._wait_detail).start()
+                                                 self._wait_detail)
+            self.waits[ver].start()
         self._cleanup()
         self.wait_since = time.time()
         self.ex = ThreadPoolExecutor(max_workers=max(1, len(self.units)))
@@ -2411,7 +2413,8 @@ class _SlotRun:
                 if self.stop_event.is_set():
                     return ("stopped",)
                 self.kw_phase = fl.wait_phase(self.logs[ver], ver, "keeper-wait",
-                                              f"keeper {wid} log {keeper_log}").start()
+                                              f"keeper {wid} log {keeper_log}")
+                self.kw_phase.start()
             while True:
                 if self.stop_event.is_set():
                     return ("stopped",)
@@ -2685,7 +2688,8 @@ class _SlotRun:
         self.wait_name[ver] = "wait-slots#2"
         self.note = "cleanup-orphans running"
         self.waits[ver] = self.fl.wait_phase(self.logs[ver], ver, "wait-slots#2",
-                                             self._wait_detail).start()
+                                             self._wait_detail)
+        self.waits[ver].start()
         self.queue.append(ver)
         self._cleanup()
         self.note = "first count pending"

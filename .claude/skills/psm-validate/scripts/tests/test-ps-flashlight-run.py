@@ -17,6 +17,7 @@ import socket
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 
 def _literal_const(path, name):
@@ -1435,6 +1436,23 @@ def test_cap3_plumbing():
             ok &= check("wait_phase: return {seconds, outcome}; end kedua = hasil sama",
                         set(res) == {"seconds", "outcome"} and res["outcome"] == "ok"
                         and res["seconds"] >= 0.2 and w.end("cancelled") is res)
+            # start() terputus (JobStopped) sebelum thread denyut jalan: end() tak boleh
+            # crash (join thread yang belum di-start) dan tetap menulis END.
+            ilog = Path(td) / "interrupted.log"
+            wi = mod.wait_phase(str(ilog), "9.1", "wait-slots")
+            try:
+                with mock.patch.object(mod.threading.Thread, "start",
+                                       side_effect=mod.JobStopped()):
+                    wi.start()
+            except mod.JobStopped:
+                pass
+            try:
+                ri = wi.end("stopped")
+            except RuntimeError:
+                ri = None
+            ok &= check("wait_phase: start() terputus -> end('stopped') tetap menulis END",
+                        ri is not None and ri["outcome"] == "stopped"
+                        and toks(ilog) == ["START", "END"])
             plog = Path(td) / "phase.log"
             mod.progress_init(str(plog))
             for name in ("wait-slots", "keeper-wait", "lock-wait:firefox", "barrier-wait:chromium"):
