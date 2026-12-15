@@ -2239,6 +2239,24 @@ class _TimeoutClickPage(FakePage):
             self.url = self._url_after_click
 
 
+def test_browser_slow_after():
+    """Ambang SLOW fase browser sebanding jumlah skenario (min. ambang umum) dan benar-benar
+    dipasang di ketiga titik `fl.phase(f"browser:...")`."""
+    ok = True
+    print("\n[Ambang SLOW fase browser]")
+    base = mod.fl.PROGRESS_SLOW_AFTER
+    ok &= check("browser_slow_after: 14 skenario = 420 dtk; sedikit skenario tetap >= ambang umum",
+                mod.browser_slow_after(14) == 14 * mod.E2E_SLOW_PER_SCENARIO == 420
+                and mod.browser_slow_after(1) == base and mod.browser_slow_after(0) == base)
+    src = Path(mod.__file__).read_text(encoding="utf-8")
+    sites = [src[m.start():m.start() + 220]
+             for m in re.finditer(r'fl\.phase\(f"browser:\{engine\}"', src)]
+    ok &= check("ketiga fase browser memasang slow_after=browser_slow_after(...)",
+                len(sites) == 3
+                and all("slow_after=browser_slow_after(len(scenarios))" in x for x in sites))
+    return ok
+
+
 def test_cascade_skip():
     """Aksi penggerak yang gagal memotong sisa skenario (tanpa menunggu timeout tiap langkah);
     assertion & goto yang gagal TIDAK memotong. Kunci (skenario, step, aksi) langkah yang
@@ -5195,6 +5213,7 @@ def main():
     ok &= test_step_problems()
     ok &= test_ported_actions()
     ok &= test_cascade_skip()
+    ok &= test_browser_slow_after()
     ok &= test_cap4_discover()
     ok &= test_cap4_select()
     ok &= test_cap4_main()

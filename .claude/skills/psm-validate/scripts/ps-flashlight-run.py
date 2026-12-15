@@ -700,8 +700,11 @@ class phase:
     dengan outcome = status END; baris log kemajuan tak berubah.
     """
 
-    def __init__(self, name, timeout=None, detail=""):
+    def __init__(self, name, timeout=None, detail="", slow_after=None):
         self.name, self.timeout, self.detail, self.status = name, timeout, detail, None
+        # Ambang SLOW khusus fase ini (mis. browser E2E sebanding jumlah skenario); --slow-after
+        # operator tetap menang, lalu PROGRESS_SLOW_AFTER_PHASE, lalu PROGRESS_SLOW_AFTER.
+        self.slow_after = slow_after
         self._stop = threading.Event()
         self._thread = None
 
@@ -712,7 +715,8 @@ class phase:
         return f"{self._elapsed()}s" + (f"/{self.timeout}s" if self.timeout else "")
 
     def _beat(self):
-        slow = _PROGRESS["slow_after"] or PROGRESS_SLOW_AFTER_PHASE.get(self.name, PROGRESS_SLOW_AFTER)
+        slow = (_PROGRESS["slow_after"] or self.slow_after
+                or PROGRESS_SLOW_AFTER_PHASE.get(self.name, PROGRESS_SLOW_AFTER))
         never_slow = is_wait_phase(self.name)
         while not self._stop.wait(PROGRESS_HEARTBEAT):
             token = ("SLOW" if not never_slow and time.monotonic() - self._t0 >= slow
