@@ -769,14 +769,17 @@ class CleanSvc {
     with tempfile.TemporaryDirectory() as td9:
         for fn in (test_zipignore_folder_pattern_filters_its_subtree,
                    test_zipignore_scans_all_without_zipignore,
-                   test_zipignore_filters_index_php_check_in_dev_dirs):
+                   test_zipignore_filters_index_php_check_in_dev_dirs,
+                   test_legacy_controller_override_only_core_overrides,
+                   test_scan_cache_blanks_each_file_once,
+                   test_blank_comments_quote_edges):
             probe = Path(td9) / fn.__name__
             probe.mkdir()
             try:
                 fn(tmp_path=probe)
-                ok &= check(f"zipignore: {fn.__name__}", True)
+                ok &= check(f"pytest-fn: {fn.__name__}", True)
             except AssertionError as e:
-                ok &= check(f"zipignore: {fn.__name__} ({str(e)[:90]})", False)
+                ok &= check(f"pytest-fn: {fn.__name__} ({str(e)[:90]})", False)
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
@@ -839,6 +842,81 @@ def test_zipignore_filters_index_php_check_in_dev_dirs(tmp_path):
     after = _occ_files(run_scan(d, "9.1")[0], "struct-index-php")
     assert not [x for x in after if x == "tests" or x.startswith("tests/")], after
     assert "src" in after and "src/Service" in after, after
+
+
+INIT_SRC = "<?php\nclass %s extends %s {\n    public function initContent() { parent::initContent(); }\n}\n"
+
+
+def test_legacy_controller_override_only_core_overrides(tmp_path):
+    """mth-legacy-controller-override hanya untuk override/controllers/** (controller core).
+
+    Controller front/admin MILIK module tetap legacy di PS 9.1 — Controller::run() masih
+    memanggil initHeader/initContent/initFooter — jadi menandainya cuma bising (iqitelementor:
+    5 warning palsu). Override atas controller core yang sudah Symfony memang tak terpanggil.
+    """
+    d = make_module(tmp_path, "ovrmod", GOOD_MAIN)
+    (d / "controllers" / "front").mkdir(parents=True)
+    (d / "controllers" / "front" / "display.php").write_text(
+        INIT_SRC % ("OvrmodDisplayModuleFrontController", "ModuleFrontController"), encoding="utf-8")
+    (d / "override" / "controllers" / "front").mkdir(parents=True)
+    (d / "override" / "controllers" / "front" / "CartController.php").write_text(
+        INIT_SRC % ("CartController", "CartControllerCore"), encoding="utf-8")
+    res, _ = run_scan(d, "9.1")
+    got = _occ_files(res, "mth-legacy-controller-override")
+    assert got == ["override/controllers/front/CartController.php"], got
+
+
+def test_scan_cache_blanks_each_file_once(tmp_path):
+    """Satu ScanCache: tiap file dibaca & dikosongkan komentarnya SEKALI, berapa pun aturannya.
+
+    Dulu tiap aturan x tiap versi memproses ulang file yang sama (iqitelementor: 17.503
+    panggilan blank_comments untuk ~330 file, ~88% waktu pindai)."""
+    d = make_module(tmp_path, "cachemod", GOOD_MAIN + "<?php\n// foo\nfoo();\n")
+    (d / "src").mkdir()
+    (d / "src" / "A.php").write_text("<?php\nfoo(); /* foo */\n", encoding="utf-8")
+    calls, walks = [], []
+    real, real_iter = _scan_mod.blank_comments, _scan_mod.iter_files
+
+    def counting(text, suffix):
+        calls.append(suffix)
+        return real(text, suffix)
+
+    def counting_iter(module_dir, glob_filters, dev_paths=()):
+        walks.append(tuple(glob_filters or ()))
+        return real_iter(module_dir, glob_filters, dev_paths)
+
+    _scan_mod.blank_comments, _scan_mod.iter_files = counting, counting_iter
+    try:
+        cache = _scan_mod.ScanCache()
+        rules = [{"kind": "method", "pattern": "foo\\("},
+                 {"kind": "method", "pattern": "bar"},
+                 {"kind": "method", "files": ["*.php"], "pattern": "foo\\("}]
+        hits = [len(_scan_mod.scan_pattern_rule(r, d, None, (), cache)) for _v in range(3) for r in rules]
+    finally:
+        _scan_mod.blank_comments, _scan_mod.iter_files = real, real_iter
+    # Satu traversal per cakupan glob (fallback + `*.php`), bukan per aturan x versi.
+    assert sorted(walks) == [(), ("*.php",)], walks
+    php = sorted(p for p in d.rglob("*.php"))
+    assert len(calls) == len(php), (len(calls), [str(p) for p in php])
+    # Temuan tetap sama di tiap putaran (memo tak mengubah hasil), komentar tetap tak dihitung.
+    assert hits == [2, 0, 2] * 3, hits
+
+
+def test_blank_comments_quote_edges(tmp_path):
+    """Tepi kutip yang dijaga versi berbasis lompatan regex (semantik = loop per-karakter lama)."""
+    bc = _scan_mod.blank_comments
+    # Kutip ter-escape tak menutup string: `//` sesudahnya masih di dalam string.
+    s = "$a = 'it\\'s // x'; // c\n"
+    assert bc(s, ".php") == "$a = 'it\\'s // x';     \n", repr(bc(s, ".php"))
+    # String tak tertutup: sisa file dianggap string, tak ada yang dikosongkan.
+    s = "$a = \"abc // d\n/* e */"
+    assert bc(s, ".php") == s
+    # Backslash di karakter terakhir tak meledak.
+    assert bc("'\\", ".php") == "'\\"
+    # Blok tak tertutup mengosongkan sampai akhir, baris baru dipertahankan.
+    assert bc("a /* b\nc", ".php") == "a     \n ", repr(bc("a /* b\nc", ".php"))
+    # Suffix tanpa sintaks komentar: teks dikembalikan apa adanya.
+    assert bc("// x", ".json") == "// x"
 
 
 def test_full_check_suite_under_pytest():

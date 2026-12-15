@@ -19,6 +19,7 @@ Ini lapisan akurasi #1 (aturan yang diketahui pasti). Lapisan #2 (PHPStan +
 coding standard terhadap PS core asli) ditangani ps-flashlight-run.py.
 """
 import argparse
+import functools
 import importlib.util
 import json
 import re
@@ -347,22 +348,35 @@ def blank_comments(text, suffix):
     syn = _COMMENT_SYNTAX.get(suffix)
     if not syn:
         return text
-    out = list(text)
+    # Lompat langsung ke token berikutnya (kutip, pembuka blok, pembuka baris) lewat regex,
+    # bukan memeriksa tiap karakter: loop per-karakter dulu memakan ~88% waktu pindai
+    # module besar (iqitelementor: 210 dari 239 detik). Prioritas di posisi token sama
+    # persis dgn loop lama: kutip dulu, lalu blok (urutan deklarasi), lalu baris.
+    special = _comment_regex(suffix)
+    out = []
+    pos = 0  # teks [pos, i) sudah aman disalin apa adanya
     i, n = 0, len(text)
-    quotes, quote_ch = syn["quotes"], None
+    quotes = syn["quotes"]
     while i < n:
+        m = special.search(text, i)
+        if not m:
+            break
+        i = m.start()
         ch = text[i]
-        if quote_ch:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == quote_ch:
-                quote_ch = None
-            i += 1
-            continue
         if ch in quotes:
-            quote_ch = ch
-            i += 1
+            closer = _quote_regex(ch)
+            j = i + 1
+            while True:
+                q = closer.search(text, j)
+                if not q:
+                    j = n
+                    break
+                if q.group() == "\\":
+                    j = q.start() + 2
+                    continue
+                j = q.end()
+                break
+            i = j
             continue
         hit = None
         for op, cl in syn["block"]:
@@ -376,18 +390,65 @@ def blank_comments(text, suffix):
                     end = text.find("\n", i)
                     hit = n if end == -1 else end
                     break
-        if hit is None:
-            i += 1
-            continue
-        for j in range(i, hit):
-            if out[j] != "\n":
-                out[j] = " "
-        i = hit
+        out.append(text[pos:i])
+        out.append(_NON_NEWLINE.sub(" ", text[i:hit]))
+        pos = i = hit
+    out.append(text[pos:])
     return "".join(out)
 
 
-def scan_pattern_rule(rule, module_dir, main_file, dev_paths=()):
-    """Rule berbasis regex -> daftar temuan {file, line, snippet}."""
+_NON_NEWLINE = re.compile(r"[^\n]")
+
+
+@functools.lru_cache(maxsize=None)
+def _comment_regex(suffix):
+    syn = _COMMENT_SYNTAX[suffix]
+    toks = list(syn["quotes"]) + [op for op, _cl in syn["block"]] + list(syn["line"])
+    return re.compile("|".join(re.escape(t) for t in toks))
+
+
+@functools.lru_cache(maxsize=None)
+def _quote_regex(quote_ch):
+    return re.compile(r"\\|" + re.escape(quote_ch))
+
+
+class ScanCache:
+    """Memo SATU run pindai: daftar file per cakupan glob & teks (asli + tanpa komentar) per file.
+
+    Tanpa memo, tiap aturan x tiap versi membaca ulang & mengosongkan komentar file yang
+    sama: iqitelementor (~330 file teks, ~38 aturan, 3 versi) memanggil blank_comments
+    17.503x untuk ~330 file unik. Isi file tak berubah selama satu run, jadi satu kali
+    per file cukup. Satu instance per run — jangan dipakai lintas module/run.
+    """
+
+    def __init__(self):
+        self.files = {}
+        self.texts = {}
+
+    def iter_files(self, module_dir, glob_filters, dev_paths=()):
+        key = (str(module_dir), tuple(glob_filters or ()), tuple(dev_paths or ()))
+        if key not in self.files:
+            self.files[key] = list(iter_files(module_dir, glob_filters, dev_paths))
+        return self.files[key]
+
+    def texts_for(self, fpath):
+        """(teks asli, teks tanpa komentar) atau None bila tak terbaca."""
+        if fpath not in self.texts:
+            try:
+                text = fpath.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                self.texts[fpath] = None
+            else:
+                self.texts[fpath] = (text, blank_comments(text, fpath.suffix.lower()))
+        return self.texts[fpath]
+
+
+def scan_pattern_rule(rule, module_dir, main_file, dev_paths=(), cache=None):
+    """Rule berbasis regex -> daftar temuan {file, line, snippet}.
+
+    `cache` (ScanCache) dibagi antar-aturan & antar-versi dalam satu run; absen = memo
+    sekali pakai (perilaku sama, tanpa berbagi)."""
+    cache = cache or ScanCache()
     findings = []
     # Hook muncul dua bentuk: registerHook('actionFoo') & method hookActionFoo() —
     # cocokkan case-insensitive agar keduanya tertangkap.
@@ -396,17 +457,16 @@ def scan_pattern_rule(rule, module_dir, main_file, dev_paths=()):
     negate = re.compile(rule["negate_pattern"]) if rule.get("negate_pattern") else None
     # __MAIN__ = file module itu sendiri: selalu dikirim, jadi tak pernah disaring.
     files = ([main_file] if rule.get("files") == ["__MAIN__"]
-             else iter_files(module_dir, rule.get("files"), dev_paths))
+             else cache.iter_files(module_dir, rule.get("files"), dev_paths))
     for fpath in files:
         if not fpath:
             continue
-        try:
-            text = fpath.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        texts = cache.texts_for(fpath)
+        if texts is None:
             continue
         # Dicocokkan atas teks TANPA komentar, dilaporkan dari teks ASLI: nomor baris tetap
         # menunjuk baris yang benar (panjang dipertahankan) dan snippet tetap kode sungguhan.
-        scan_text = blank_comments(text, fpath.suffix.lower())
+        text, scan_text = texts
         raw_lines = text.splitlines()
         for i, line in enumerate(scan_text.splitlines(), 1):
             if pattern.search(line) and not (negate and negate.search(line)):
@@ -829,6 +889,7 @@ def main():
             for p in sorted(module_dir.glob("*.php"), key=lambda x: x.name)
             if p.name != "index.php"]
     overall_errors = 0
+    scan_cache = ScanCache()
 
     for full_ver, keys in versions:
         # Berapa aturan yang BENAR-BENAR dinilai di versi ini. Gerbang domain di atas menjaga
@@ -849,7 +910,7 @@ def main():
             if rule["kind"] in ("structure", "compliancy"):
                 hits = scan_structure_rule(rule, module_dir, main_file, full_ver, dev_paths)
             else:
-                hits = scan_pattern_rule(rule, module_dir, main_file, dev_paths)
+                hits = scan_pattern_rule(rule, module_dir, main_file, dev_paths, scan_cache)
             if hits:
                 v_findings.append({
                     "id": rule["id"], "severity": rule["severity"], "kind": rule["kind"],

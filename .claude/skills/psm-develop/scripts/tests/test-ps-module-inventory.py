@@ -181,6 +181,47 @@ def main():
         ok &= check("reconcile hook via method (bare vs prefix) tak salah-drift",
                     ri.returncode == 0 and rij["ok"] is True)
 
+        # --- reconcile: trait/interface/abstract/final/class tanpa extends/FQCN tak salah-drift ---
+        # (iqitelementor 2026-12-15: class_re hanya `class X extends Y` -> class_missing palsu)
+        (mod / "src").mkdir(exist_ok=True)
+        (mod / "src" / "Kinds.php").write_text(
+            "<?php\nnamespace Inv\\Svc;\n"
+            "trait CacheTrait {}\ninterface RendererInterface {}\n"
+            "abstract class BaseWidget implements RendererInterface {}\n"
+            "final class Registry\n{\n}\nenum Mode: string { case A = 'a'; }\n"
+            "/**\n * class DocOnly bukan deklarasi\n */\n"
+            "$x = new class extends BaseWidget {};\n$y = Registry::class;\n")
+        d3 = json.loads(subprocess.run(["uv", "run", str(INV), str(mod)],
+                                       capture_output=True, text=True).stdout)
+        ok &= check("declared_classes: trait/interface/abstract/final/enum, tanpa docblock/anonim",
+                    {"CacheTrait", "RendererInterface", "BaseWidget", "Registry", "Mode"}
+                    <= set(d3["declared_classes"])
+                    and "DocOnly" not in d3["declared_classes"]
+                    and "extends" not in d3["declared_classes"])
+        rk = mod / "plan-rec-kinds.json"
+        rk.write_text(json.dumps({"items": [{
+            "function": "svc", "status": "diterapkan",
+            "add_classes": ["CacheTrait", "RendererInterface", "BaseWidget::render",
+                            "Registry", "Inv\\Svc\\Mode"]}]}))
+        rkr = subprocess.run(["uv", "run", str(INV), str(mod), "--reconcile", str(rk)],
+                             capture_output=True, text=True)
+        ok &= check("reconcile: trait/interface/abstract/final/FQCN -> tak drift",
+                    rkr.returncode == 0 and json.loads(rkr.stdout)["ok"] is True)
+        (mod / "src" / "Kinds.php").unlink()
+
+        # --- validate-plan: item sudah 'diterapkan' dilewati (hook-nya terdaftar karena dirinya) ---
+        va = mod / "plan-val-applied.json"
+        va.write_text(json.dumps({"items": [
+            {"function": "header", "status": "diterapkan", "add_hooks": ["displayHeader"]},
+            {"function": "header2", "status": "Applied ", "add_hooks": ["displayHeader"]},
+            {"function": "baru", "status": "direncanakan", "add_hooks": ["actionValidateOrder"]}]}))
+        vr = subprocess.run(["uv", "run", str(INV), str(mod), "--validate-plan", str(va)],
+                            capture_output=True, text=True)
+        vrj = json.loads(vr.stdout)
+        ok &= check("validate-plan: item diterapkan dilewati, item rencana tetap dinilai",
+                    vr.returncode == 1
+                    and [m["function"] for m in vrj["mismatches"]] == ["baru"])
+
         # --- reconcile: status 'diterapkan' tapi bukti hilang -> drift, rc=1 ---
         rec_drift_plan = {"items": [
             {"function": "wishlist", "status": "diterapkan",

@@ -181,9 +181,12 @@
         "9"
       ],
       "kind": "method",
+      "files": [
+        "override/controllers/**/*.php"
+      ],
       "pattern": "function\\s+(initContent|initHeader|initFooter)\\s*\\(",
-      "message": "Override method legacy controller (initContent/initHeader/initFooter) tidak lagi dipanggil langsung di PS9 untuk halaman termigrasi.",
-      "fix": "Cek apakah halaman target sudah Symfony; sesuaikan."
+      "message": "Override controller core: initContent/initHeader/initFooter tak dipanggil lagi di PS9 bila halaman core itu sudah dimigrasi ke Symfony (controller milik module sendiri tetap legacy dan tetap jalan — Controller::run() 9.1).",
+      "fix": "Cek apakah halaman core yang di-override sudah Symfony; bila ya, pindahkan ke hook/extension Symfony."
     },
     {
       "id": "cls-hookdispatcher-aware-trait",

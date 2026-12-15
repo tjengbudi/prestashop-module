@@ -22,7 +22,8 @@ Empat mode:
 - --validate-plan <plan.json>: cocokkan item rencana dengan inventaris dan emit
   mismatch deterministik per item (set/list-membership yang punya satu jawaban
   benar per input) — hook direncanakan sudah ada di registered_hooks; titik sisip
-  file tak ada; ObjectModel diubah tanpa folder upgrade/. Penilaian bermaksud
+  file tak ada; ObjectModel diubah tanpa folder upgrade/. Item ber-status
+  'diterapkan' dilewati (hook-nya terdaftar karena item itu sendiri). Penilaian bermaksud
   (apakah $definition yang diubah sedang terpakai) tetap urusan model, bukan skrip.
 - --reconcile <plan.json>: saat resume, cek item ber-status 'diterapkan' yang
   buktinya hilang dari inventaris (drift, mis. Budi git-revert) — inversi
@@ -72,6 +73,7 @@ def build_inventory(module_dir):
     object_models = []              # {class, table, file}
     controllers = []                # {type, class, file}
     tables = set()                  # nama tabel dari CREATE TABLE (juga tanpa ObjectModel)
+    declared = set()                # class/trait/interface/enum yang dideklarasikan
     module_class = None             # class utama module, dari file <module>.php
     module_version = None
     php_count = 0
@@ -86,6 +88,14 @@ def build_inventory(module_dir):
     hookm_re = re.compile(r"function\s+hook([A-Za-z0-9_]+)\s*\(")
     table_re = re.compile(r"['\"]table['\"]\s*=>\s*['\"]([A-Za-z0-9_]+)['\"]")
     class_re = re.compile(r"class\s+([A-Za-z0-9_]+)\s+extends\s+([A-Za-z0-9_\\]+)")
+    # SEMUA tipe yang dideklarasikan (class tanpa extends, abstract/final, trait, interface,
+    # enum) — bukti keberadaan untuk reconcile `add_classes`. class_re di atas hanya melihat
+    # `class X extends Y` (dipakai menggolongkan ObjectModel/controller), jadi trait/interface/
+    # class mandiri dulu jadi class_missing palsu (iqitelementor 2026-12-15). Berjangkar awal
+    # baris: `new class`, `Foo::class`, dan baris docblock `* class X` tak ikut.
+    decl_re = re.compile(r"^[ \t]*(?:(?:abstract|final|readonly)[ \t]+)*"
+                         r"(?:class|trait|interface|enum)[ \t]+([A-Za-z_][A-Za-z0-9_]*)",
+                         re.MULTILINE)
     ver_re = re.compile(r"\$this->version\s*=\s*['\"]([^'\"]+)['\"]")
     # bentuk PrestaShop: 'CREATE TABLE IF NOT EXISTS `' . $prefix . 'bankwire_order` ('
     # — tabel mentah tanpa ObjectModel, yang table_re (deklarasi ObjectModel) tak lihat
@@ -112,6 +122,7 @@ def build_inventory(module_dir):
             vm = ver_re.search(text)
             if vm:
                 module_version = vm.group(1)
+        declared.update(m.group(1) for m in decl_re.finditer(text))
         class_matches = list(class_re.finditer(text))
         for i, cm in enumerate(class_matches):
             cls, parent = cm.group(1), cm.group(2).lstrip("\\")
@@ -141,6 +152,7 @@ def build_inventory(module_dir):
         "controllers": controllers,
         "tables": sorted(tables),
         "module_class": module_class,
+        "declared_classes": sorted(declared),
         "has_upgrade_dir": (module_dir / "upgrade").is_dir(),
         "file_count": len(file_list),
         "files": file_list,
@@ -151,12 +163,21 @@ def build_inventory(module_dir):
     }
 
 
+def is_applied(item):
+    """Status item rencana = sudah diterapkan (satu definisi untuk validate & reconcile)."""
+    return str(item.get("status", "")).strip().lower() in ("diterapkan", "applied")
+
+
 def validate_plan(inv, plan):
     """Cocokkan item rencana dengan inventaris; emit mismatch deterministik per item.
 
     Bentuk plan: {"items": [{"function": str, "add_hooks": [str],
     "insert_files": [str], "changes_objectmodel": bool}]}. Hanya cek yang
     punya satu jawaban benar per input; penilaian bermaksud tetap milik model.
+
+    Item ber-status 'diterapkan'/'applied' DILEWATI: hook-nya terdaftar karena item itu
+    sendiri sudah diterapkan, jadi hook_already_registered di sana konflik palsu (iqitelementor
+    2026-12-15). Bukti item terapan adalah urusan --reconcile, kebalikannya.
     """
     # nama hook PrestaShop case-insensitive; normalkan agar konsisten dgn reconcile_plan
     registered = {h.lower() for h in inv["registered_hooks"]}
@@ -164,6 +185,8 @@ def validate_plan(inv, plan):
     has_upgrade = inv["has_upgrade_dir"]
     mismatches = []
     for item in plan.get("items", []):
+        if is_applied(item):
+            continue
         fn = item.get("function", "?")
         for h in item.get("add_hooks", []):
             if h.lower() in registered:
@@ -192,13 +215,13 @@ def reconcile_plan(inv, plan):
     present_hooks |= {re.sub(r"^hook", "", h, flags=re.IGNORECASE).lower() for h in inv["implemented_hooks"]}
     files = set(inv["files"])
     tables = {o["table"] for o in inv["object_models"] if o["table"]} | set(inv.get("tables", []))
-    classes = {o["class"] for o in inv["object_models"]}
+    classes = {o["class"] for o in inv["object_models"]} | set(inv.get("declared_classes", []))
     classes |= {c["class"] for c in inv.get("controllers", []) if c.get("class")}
     if inv.get("module_class"):
         classes.add(inv["module_class"])
     drift = []
     for item in plan.get("items", []):
-        if str(item.get("status", "")).lower() not in ("diterapkan", "applied"):
+        if not is_applied(item):
             continue
         fn = item.get("function", "?")
         for h in item.get("add_hooks", []):
@@ -215,7 +238,8 @@ def reconcile_plan(inv, plan):
                               "detail": f"tabel/ObjectModel '{t}' diklaim diterapkan tapi tak ada di inventaris"})
         for c in item.get("add_classes", []):
             # key boleh 'Class::member'; yang terbukti di inventaris = kelasnya
-            if c.split("::", 1)[0] not in classes:
+            # FQCN (`Vendor\Ns\Foo`) dibandingkan nama pendeknya — inventaris tak melacak namespace
+            if c.split("::", 1)[0].rsplit("\\", 1)[-1] not in classes:
                 drift.append({"function": fn, "kind": "class_missing",
                               "detail": f"class '{c}' diklaim diterapkan tapi tak ada di inventaris"})
     return {"module": inv["module"], "ok": not drift, "drift": drift}
