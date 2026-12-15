@@ -161,6 +161,16 @@ sendiri. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap
    Sesudah tiap gabung, wrap-up menyimpan snapshot source teks yang baru ditinjau
    (`<psm_reports_dir>/psm-adversarial-base/<module>/`) sebagai dasar ronde delta berikutnya.
 
+7. **Penyelamatan** (source terlanjur diubah sebelum kembalian digabung): tak ada kembalian atas isi
+   sekarang, tapi ada set **lengkap** keempat lensa sesi ini atas isi lain yang snapshot spawn-nya
+   ada (plan menyimpannya tiap `spawn: true`, `spawn_snapshot: true`, di
+   `psm-adversarial-base/<module>.spawn-<fp16>/`) → set itu digabung sebagai review **isi saat
+   spawn** (`reviewed.layers_fingerprint` = isi itu, `salvaged: true`, `source_fingerprint` null)
+   dan snapshot spawn-nya jadi dasar delta — plan berikutnya memberi `mode: delta` atas tambalan
+   sejak spawn, bukan empat lensa penuh lagi. Set tak lengkap atau tanpa snapshot spawn tetap
+   dibuang; review sesi ini yang lebih baru dari set itu tak ditimpa. Tetap: gabung **segera**
+   sesudah keempatnya pulang, sebelum menambal — penyelamatan jaring pengaman, bukan alur.
+
 Kapan delta (ps-plan-layers, satu pemilik): review terakhir dari **sesi yang sama** dan snapshot-nya
 cocok, semua file yang berubah adalah source teks di luar `vendor/`/`node_modules/`, dan diff ≤ 600
 baris serta ≤ 25 % baris source. Selain itu `full` dengan `delta_reason`. Review pertama tiap sesi

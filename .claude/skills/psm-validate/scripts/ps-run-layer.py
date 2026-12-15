@@ -1274,6 +1274,7 @@ def _e2e_input(args, extra, fl, log):
         raise InputError("module pendamping ditolak ps-e2e-run (lihat pesan di atas)") from None
     try:
         fingerprint = pl.e2e_fingerprint(args.module, args.reports_dir, extras)
+        e2e_manifest = pl.file_manifest(args.module, args.reports_dir, scope="e2e")[1]
         # Sidik tanpa file kelas inert-E2E (scenario-spec): plan/agregat memakai ulang rekaman
         # ini lintas perubahan spec skenario saja bila kelasnya dinyalakan.
         code_fingerprint = pl.e2e_code_fingerprint(args.module, args.reports_dir, extras)
@@ -1296,6 +1297,7 @@ def _e2e_input(args, extra, fl, log):
             raise InputError(f"--warm: nilai yang diminta keeper tak bisa dihitung: {e}") from None
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
             "fingerprint": fingerprint, "code_fingerprint": code_fingerprint,
+            "manifest": e2e_manifest,
             "slots": slots, "startup_timeout": startup_timeout,
             "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
             "warm_requested": requested, "browser_mode": cfg["browser_mode"]}
@@ -2886,6 +2888,9 @@ def run_e2e(args, extra, log):
             run.finish("stopped")
             log("dihentikan: job ini (--stop-job) — rekaman yang sudah di-append tetap")
             return 143
+        warn_if_changed(inp.get("manifest"),
+                        _manifest_now(pl, args.module, args.reports_dir, scope="e2e"),
+                        "e2e", log, pl)
         rc = _e2e_exit(run, emit, log)
         run.finish("normal", rc)
         return rc
@@ -3412,6 +3417,30 @@ def merge_scenario_reuse(scen, plan, subsets, codes, log):
         Path(out).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def warn_if_changed(before_manifest, after_manifest, layer, log, pl):
+    """Isi module berubah SELAMA run (diedit selagi Docker jalan): bukti run ini dicap isi saat
+    mulai, jadi sudah basi begitu ditulis — katakan sekarang, bukan di plan berikutnya. bankwire
+    2026-12-15: tambalan di tengah run gabungan Lapis 2+5 membuat 12 skenario `given gagal` dan
+    seluruh run (±17 mnt) terbuang tanpa ada yang menyadari sebabnya. Return daftar file berubah."""
+    if before_manifest is None or after_manifest is None:
+        return []
+    changed = pl.changed_files(before_manifest, after_manifest)
+    if changed:
+        more = f" (+{len(changed) - 10} lagi)" if len(changed) > 10 else ""
+        log(f"PERINGATAN: isi module berubah SELAMA run {layer}: {', '.join(changed[:10])}{more} "
+            "— bukti run ini dicap isi saat mulai, jadi sudah basi; hasil tak konklusif (mis. "
+            "`given gagal`) bisa akibat edit ini. Jangan edit module selagi lapis Docker jalan; "
+            "ulangi lapis ini sesudah edit selesai (plan menandainya basi).")
+    return changed
+
+
+def _manifest_now(pl, module, reports_dir, scope="layers"):
+    try:
+        return pl.file_manifest(module, reports_dir, scope=scope)[1]
+    except pl.PlanInputError:
+        return None
+
+
 def has_scenario_specs(module):
     """True bila module mengapalkan `tests/scenarios/*.json` (apa pun isinya — spec cacat tetap
     dilaporkan Lapis 5 lewat `scenario_notes`, seperti run mandiri)."""
@@ -3558,6 +3587,8 @@ def run_layers(args, versions, extra, log):
                 "serentak")
         codes = execute(plan + shard_plan, args.jobs * shards,
                         log=log if args.verbose else None)
+        warn_if_changed(layers_manifest, _manifest_now(pl, args.module, args.reports_dir),
+                        "+".join(layers), log, pl)
         layer_codes = {layer: codes for layer in layers}
         if shards > 1:
             layer_codes["scenario"] = merge_scenario_shards(

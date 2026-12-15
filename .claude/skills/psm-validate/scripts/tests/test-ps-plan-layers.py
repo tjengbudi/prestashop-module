@@ -1670,6 +1670,33 @@ def test_scenario_spec_reuse():
     return ok
 
 
+def test_canonical_adversarial():
+    """Mode kanonik (tanpa --per-version) memuat status Lapis 3 LENGKAP + perintah gabung."""
+    print("\n== mode kanonik: status Lapis 3 lengkap ==")
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        m = _module(root)
+        reports = root / "reports"
+        reports.mkdir()
+        cfg = _cfg(root, versions="9.1", browsers="chromium")
+        r, plan = _plan(m, reports, "--versions", "9.1", "--config", str(cfg),
+                        "--multistore", "tidak")
+        a = (plan or {}).get("layers", {}).get("adversarial", {})
+        ok &= check("kanonik: adversarial memuat spawn, mode, lens_files, snapshot spawn & "
+                    "perintah lenses_merge",
+                    r.returncode == 0 and a.get("spawn") is True and a.get("mode") == "full"
+                    and set(a.get("lens_files") or {}) == set(mod.LENSES)
+                    and a.get("spawn_snapshot") is True
+                    and "--lenses-only" in a.get("lenses_merge", "")
+                    and "--multistore tidak" in a["lenses_merge"]
+                    and "adversarial" in plan["rerun"])
+        ok &= check("kanonik: next_commands null + catatan --per-version",
+                    plan.get("next_commands") is None
+                    and "--per-version" in plan.get("next_commands_note", ""))
+    return ok
+
+
 def main():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -2081,6 +2108,7 @@ def main():
     ok &= test_evidence_and_release()
     ok &= test_shadow_plan()
     ok &= test_scenario_spec_reuse()
+    ok &= test_canonical_adversarial()
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

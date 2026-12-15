@@ -109,6 +109,12 @@ pernah memakainya (gerbang rilis menolak entri ber-`scenario_reuse`).
 
 ## Pantau run Docker
 
+**Jangan edit module selagi lapis Docker jalan.** Bukti dicap isi saat run mulai; edit di tengah
+run membuatnya basi begitu ditulis dan bisa memalsukan hasil (skenario `given gagal`). ps-run-layer
+membandingkan isi di akhir run dan mencetak `PERINGATAN: isi module berubah SELAMA run <lapis>`
+beserta file-nya — ulangi lapis itu sesudah edit selesai. Plan tanpa `--per-version` (mode kanonik)
+tak memuat `next_commands`; alur ini selalu `--per-version`.
+
 Log per run: Lapis 2/5 per versi (run gabungan `flashlight,scenario` menulis log `flashlight`; Lapis 5
 yang dibagi ke beberapa container menambah log shard `<module>-scenario-<versi>-s<k>.progress.log`,
 disebut baris `SHARDS` di log versi dan diikuti `ps-watch` tanpa perintah tambahan); Lapis 4

@@ -362,9 +362,92 @@ def test_delta_round():
     return ok
 
 
+def test_lens_salvage():
+    """Source diubah SEBELUM kembalian lensa digabung (bankwire 2026-12-15): set lengkap atas isi
+    saat spawn diselamatkan sebagai review isi itu, lalu ronde berikutnya delta."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        body = ["<?php", "class Mymod extends Module", "{"] + [f"    public $p{i} = {i};" for i in range(1, 40)] + ["}"]
+        (mod / "mymod.php").write_text("\n".join(body) + "\n", encoding="utf-8")
+        lfp0 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        st = pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp0, S,
+                                   module_dir=mod.resolve())
+        ok &= check("spawn -> snapshot isi saat spawn tersimpan",
+                    st["spawn"] is True and st.get("spawn_snapshot") is True
+                    and pl.read_snapshot_at(pl.spawn_snapshot_root(str(rep), "mymod", lfp0))
+                    ["layers_fingerprint"] == lfp0)
+        f_out = {"id": "adv-sec-out", "severity": "warning", "message": "di luar",
+                 "location": "modules/mymod/mymod.php:30", "fix": "y", "versions": []}
+        f_in = {"id": "adv-cart-in", "severity": "error", "message": "ditambal",
+                "location": "modules/mymod/mymod.php:5", "fix": "x", "versions": []}
+        full = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        full["cart"]["findings"], full["sec"]["findings"] = [f_in], [f_out]
+        write_lenses(rep, mod, full)
+        # Orkestrator menambal source SEBELUM menggabung
+        lines = (mod / "mymod.php").read_text().splitlines()
+        lines[4] = "    public $p2 = 22; // tambal"
+        (mod / "mymod.php").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lfp1 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv = json.loads((rep / "mymod-adversarial.json").read_text())
+        ok &= check("lenses-only: set atas isi lama diselamatkan (bukan dibuang), dicap isi saat "
+                    "spawn, salvaged, source_fingerprint None",
+                    r.returncode == 0 and "diselamatkan" in r.stderr
+                    and adv["reviewed"]["layers_fingerprint"] == lfp0
+                    and adv["reviewed"].get("salvaged") is True
+                    and adv["reviewed"]["source_fingerprint"] is None
+                    and {f["id"] for f in adv["findings"]} == {"adv-cart-in", "adv-sec-out"}
+                    and not list(rep.glob("mymod-lens-*.json")))
+        ok &= check("snapshot spawn dipromosikan jadi dasar delta",
+                    pl.read_snapshot(str(rep), "mymod")["layers_fingerprint"] == lfp0)
+        st = pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp1, S,
+                                   module_dir=mod.resolve())
+        ok &= check("plan sesudahnya: Lapis 3 tak segar, spawn mode DELTA atas tambalan",
+                    st["reuse"] is False and st["spawn"] is True and st["mode"] == "delta"
+                    and list(st["delta"]["files"]) == ["mymod.php"])
+        delta_l = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        write_lenses(rep, mod, delta_l)
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv = json.loads((rep / "mymod-adversarial.json").read_text())
+        by = {f["id"]: f for f in adv["findings"]}
+        ok &= check("ronde delta: temuan di hunk (sudah ditambal) dibuang, di luar dibawa; "
+                    "review kini segar untuk isi sekarang",
+                    r.returncode == 0 and "adv-cart-in" not in by
+                    and by.get("adv-sec-out", {}).get("carried_by_delta") is True
+                    and adv["reviewed"]["layers_fingerprint"] == lfp1
+                    and adv["reviewed"]["mode"] == "delta"
+                    and pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp1,
+                                              S)["reuse"] is True)
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        lfp0 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp0, S,
+                              module_dir=mod.resolve())
+        part = {k: {"versions": list(VERS), "findings": []} for k in ("sec", "cart", "perf")}
+        write_lenses(rep, mod, part)
+        (mod / "mymod.php").write_text("<?php // ubah\n", encoding="utf-8")
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("set tak lengkap (xver belum pulang) -> tak diselamatkan, dibuang seperti dulu",
+                    r.returncode == 0 and "diselamatkan" not in r.stderr
+                    and not (rep / "mymod-adversarial.json").exists()
+                    and not list(rep.glob("mymod-lens-*.json")))
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        lfp0 = write_lenses(rep, mod, {k: {"versions": list(VERS), "findings": []}
+                                       for k in pl.LENSES})
+        (mod / "mymod.php").write_text("<?php // ubah\n", encoding="utf-8")
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("tanpa snapshot spawn (isi saat spawn tak diketahui) -> tak diselamatkan",
+                    r.returncode == 0 and "diselamatkan" not in r.stderr
+                    and not (rep / "mymod-adversarial.json").exists())
+    return ok
+
+
 def main():
     results = [f() for f in (test_merge_rules, test_merge_visual, test_lens_step_gates,
-                             test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round)]
+                             test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round,
+                             test_lens_salvage)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

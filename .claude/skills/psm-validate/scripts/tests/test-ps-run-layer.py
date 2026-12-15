@@ -1107,6 +1107,38 @@ def test_scenario_reuse():
     return ok
 
 
+def test_changed_during_run():
+    """Module diedit selagi lapis Docker jalan -> PERINGATAN di stderr menyebut file-nya."""
+    ok = True
+    pl = mod.plan_layers()
+    lines = []
+    got = mod.warn_if_changed({"a.php": "f:1", "b.php": "f:1"}, {"a.php": "f:2", "b.php": "f:1"},
+                              "flashlight", lines.append, pl)
+    ok &= check("warn_if_changed: file berubah disebut; tanpa perubahan diam",
+                got == ["a.php"] and "SELAMA run flashlight: a.php" in lines[0]
+                and mod.warn_if_changed({"a": "f:1"}, {"a": "f:1"}, "x", lines.append, pl) == []
+                and len(lines) == 1)
+    names = [f"s{i:02d}" for i in range(3)]
+
+    class Editing(ShardChild):
+        def __call__(self, cmd):
+            (Path(cmd[3]) / "mymod.php").write_text("<?php // diedit di tengah run\n",
+                                                    encoding="utf-8")
+            return super().__call__(cmd)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = str(Path(tmp) / "reports")
+        m = _scen_mod_n(tmp, 3)
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--per-version"], Editing(names))
+        ok &= check("run gabungan: module diedit di tengah run -> PERINGATAN menyebut mymod.php",
+                    "PERINGATAN: isi module berubah SELAMA run flashlight+scenario: mymod.php"
+                    in err)
+        rc, err = _run_main(["--layer", "flashlight,scenario", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--per-version"], ShardChild(names))
+        ok &= check("run tanpa edit -> tanpa peringatan", "PERINGATAN" not in err)
+    return ok
+
+
 def test_scenario_shards():
     """Lapis 5 dibagi ke beberapa container per versi: shard 0 = anak utama (flashlight
     gabungan `--scenario-shard 0/n` atau ps-scenario-run `--shard 0/n`), shard 1..n-1 = anak
@@ -5771,6 +5803,7 @@ def main():
                      ("test_combined_flashlight_scenario", test_combined_flashlight_scenario),
                      ("test_scenario_shards", test_scenario_shards),
                      ("test_scenario_reuse", test_scenario_reuse),
+                     ("test_changed_during_run", test_changed_during_run),
                      ("test_shadow_events", test_shadow_events),
                      ("test_merge_only", test_merge_only),
                      ("test_modes_exclusive_and_passthrough", test_modes_exclusive_and_passthrough),
