@@ -63,6 +63,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -247,18 +248,35 @@ def closed_this_session(existing, findings, session):
     return out
 
 
+def full_anchor(existing, base_fp):
+    """`full_reviewed_at` review dasar ronde delta (jangkar rantai delta, cross_session_why di
+    ps-plan-layers): ditulis gabung sebelumnya; review dasar penuh pra-fitur -> `reviewed_at`-nya
+    bila ada. Review dasar lain / tak tercatat -> None (plan berikutnya tak delta lintas sesi)."""
+    rv = (existing or {}).get("reviewed")
+    if not isinstance(rv, dict) or rv.get("layers_fingerprint") != base_fp:
+        return None
+    if rv.get("full_reviewed_at"):
+        return rv["full_reviewed_at"]
+    return rv.get("reviewed_at") if rv.get("mode", "full") == "full" else None
+
+
 def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore, delta=None,
-                 remap=None, module_name="", visual_fp=None, salvaged=False):
+                 remap=None, module_name="", visual_fp=None, salvaged=False, now=None):
     """Aturan Gabung 1-6 (adversarial-lens.md) — MURNI. `lenses` = [payload lensa tervalidasi].
     `delta` (meta pl.read_delta) + `remap` (pl.remap_location) = ronde delta: temuan review
-    dasar (sesi ini, `layers_fingerprint` == dasar delta) di luar hunk dibawa dengan lokasi
-    digeser; yang di dalam hunk dibuang (lensa delta menilai ulang). `salvaged` = kembalian atas
+    dasar (sesi `delta.base_session` — sesi lain bila delta lintas sesi — dan `layers_fingerprint`
+    == dasar delta) di luar hunk dibawa dengan lokasi digeser dan dicap sesi ini; yang di dalam
+    hunk dibuang (lensa delta menilai ulang). `reviewed` mencatat `reviewed_at` dan
+    `full_reviewed_at` (jangkar rantai delta: waktu review penuh terakhir). `salvaged` = kembalian atas
     isi LAMA yang diselamatkan (`layers_fp` = isi saat spawn, `source_fp` None — isi E2E saat itu
     tak diketahui; `visual_fp` = fingerprint E2E sekarang untuk aturan 2). Return payload baru."""
     existing = existing or {}
     visual_fp = source_fp if visual_fp is None else visual_fp
     kept, kept_visual, kept_review = [], False, False
     base_fp = (delta or {}).get("base_layers_fingerprint")
+    base_session = (delta or {}).get("base_session") or session
+    now = datetime.now(timezone.utc) if now is None else now
+    stamp = now.isoformat(timespec="seconds")
     # Ronde delta: lensa menyatakan temuan bawaan (delta.carried_files) selesai oleh diff ini.
     resolved = {r["id"]: r["reason"] for lens in lenses for r in lens.get("resolved") or []
                 if isinstance(r, dict) and isinstance(r.get("id"), str)} if delta else {}
@@ -271,6 +289,12 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
                 kept.append(f)
                 kept_visual = True
             continue
+        if delta and f.get("id") in resolved:                     # aturan 6: dinyatakan selesai
+            # Juga temuan bawaan yang sudah dicap isi ini oleh gabung sebelumnya (gabung diulang):
+            # midtrans 2026-12-15 — `resolved` tak membersihkannya, agen menambal ps-wrap-up.
+            resolved_out.append({"id": f["id"], "reason": resolved[f["id"]],
+                                 "location": f.get("location")})
+            continue
         same_review = (f.get("session") == session
                        and (f.get("layers_fingerprint") == layers_fp
                             or (source_fp is not None
@@ -278,20 +302,31 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
         if same_review:                                           # aturan 1
             kept.append(f)
             kept_review = True
-        elif delta and remap and f.get("session") == session and f.get("layers_fingerprint") == base_fp:
+        elif (delta and remap and f.get("session") == base_session
+              and f.get("layers_fingerprint") == base_fp):
             action, where = remap(f.get("location"), module_name, delta.get("files") or {})
-            if action == "keep" and f.get("id") in resolved:      # aturan 6: dinyatakan selesai
-                resolved_out.append({"id": f["id"], "reason": resolved[f["id"]],
-                                     "location": f.get("location")})
-            elif action == "keep":                                # aturan 6
+            if action == "keep":                                  # aturan 6
                 kept.append({**f, "location": where, "source_fingerprint": source_fp,
-                             "layers_fingerprint": layers_fp, "carried_by_delta": True})
+                             "layers_fingerprint": layers_fp, "session": session,
+                             "carried_by_delta": True})
                 kept_review = True
     added = []
     for lens in lenses:                                           # aturan 3
         for f in lens.get("findings") or []:
             added.append({**f, "origin": "adversarial", "session": session,
                           "source_fingerprint": source_fp, "layers_fingerprint": layers_fp})
+    # Satu id = satu temuan: penilaian lensa ronde ini menggantikan salinan lama id yang sama
+    # (temuan bawaan yang dilaporkan ulang lensa delta, atau gabung yang diulang atas isi sama).
+    # midtrans 2026-12-15: adv-perf-cron-expiry-query-loop tercatat 4x di vonis akhir.
+    fresh_ids = {f.get("id") for f in added}
+    seen, deduped = set(), []
+    for f in kept:
+        fid = f.get("id")
+        if f.get("origin") != "visual" and (fid in fresh_ids or fid in seen):
+            continue
+        seen.add(fid)
+        deduped.append(f)
+    kept = deduped
     scope = _union(*[_versions_list(lens) for lens in lenses])    # aturan 4
     if kept_visual or kept_review:
         scope = _union(_versions_list(existing), scope)
@@ -301,7 +336,11 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
                reviewed={"session": session, "source_fingerprint": source_fp,  # aturan 5
                          "layers_fingerprint": layers_fp, "multistore": multistore,
                          "mode": "delta" if delta else "full",
+                         "reviewed_at": stamp,
+                         "full_reviewed_at": full_anchor(existing, base_fp) if delta else stamp,
                          **({"base_layers_fingerprint": base_fp} if delta else {}),
+                         **({"base_session": base_session}
+                            if delta and base_session != session else {}),
                          **({"resolved_by_delta": resolved_out} if resolved_out else {}),
                          **({"closed_this_session": closed} if closed else {}),
                          **({"salvaged": True} if salvaged else {})})

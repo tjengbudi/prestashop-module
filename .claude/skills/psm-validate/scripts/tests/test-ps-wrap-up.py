@@ -81,9 +81,12 @@ def test_merge_rules():
                                       and f["layers_fingerprint"] == LFP for f in new))
     ok &= check("aturan 4: versions = union lensa (+ lama krn ada yang dipertahankan)",
                 out["versions"] == ["9.1", "1.7.8", "8.1"])
+    rv = dict(out["reviewed"])
+    stamp = rv.pop("reviewed_at", None)
     ok &= check("aturan 5: reviewed {session, source_fp, layers_fp, multistore}",
-                out["reviewed"] == {"session": S, "source_fingerprint": SFP,
-                                    "layers_fingerprint": LFP, "multistore": "ya", "mode": "full"})
+                rv == {"session": S, "source_fingerprint": SFP, "layers_fingerprint": LFP,
+                       "multistore": "ya", "mode": "full", "full_reviewed_at": stamp}
+                and isinstance(stamp, str) and stamp.endswith("+00:00"))
     ok &= check("key lain file adversarial tak dibuang", out.get("note") == "dipertahankan")
     out = wu.merge_lenses({"versions": ["1.7.8", "8.1", "9.1"], "findings": [
         {"id": "adv-old-1", "severity": "error", "message": "lama"}]},
@@ -130,17 +133,17 @@ def make_module(tmp):
     return mod, rep, cfg
 
 
-def write_lenses(rep, mod, payloads):
+def write_lenses(rep, mod, payloads, session=S):
     lfp = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
     for name, payload in payloads.items():
-        pl.lens_path(str(rep), "mymod", name, lfp, S).write_text(json.dumps(payload),
+        pl.lens_path(str(rep), "mymod", name, lfp, session).write_text(json.dumps(payload),
                                                                   encoding="utf-8")
     return lfp
 
 
-def run(mod, rep, cfg, *extra):
+def run(mod, rep, cfg, *extra, session=S):
     return subprocess.run([sys.executable, str(SCRIPT), str(mod), "--reports-dir", str(rep),
-                           "--session", S, "--config", str(cfg), "--multistore", "none", *extra],
+                           "--session", session, "--config", str(cfg), "--multistore", "none", *extra],
                           capture_output=True, text=True)
 
 
@@ -391,11 +394,108 @@ def test_delta_round():
         ok &= check("delta lama dipangkas; hanya delta isi sekarang tersisa",
                     sorted(f.suffix for f in rep.glob("mymod-adversarial-delta-*")) == [".diff", ".json"]
                     and pl.read_delta(str(rep), "mymod", lfp1) is None)
+        (mod / ".gitignore").write_text("/config_*.xml\n")
+        lfp_g = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp_g, S, adv["reviewed"])
+        ok &= check(".gitignore baru = teks yang ditinjau -> tetap delta (bukan 'tanpa snapshot')",
+                    delta is not None and delta["files"][".gitignore"]["status"] == "added")
+        (mod / ".gitignore").unlink()
+        (mod / "logo.gif").write_bytes(b"GIF89a\x00\x01")
+        lfp_l = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp_l, S, adv["reviewed"])
+        ok &= check("aset non-teks berubah -> tetap delta, dicatat di diff (bukan penuh)",
+                    delta is not None and delta["files"]["logo.gif"] == {"status": "added", "hunks": [],
+                                                                       "binary": True}
+                    and "# file non-teks added: logo.gif" in Path(delta["diff_path"]).read_text())
+        (mod / "logo.gif").unlink()
         (mod / "vendor").mkdir()
         (mod / "vendor" / "lib.php").write_text("<?php\n")
         lfp3 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
         delta, why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp3, S, adv["reviewed"])
         ok &= check("delta: file berubah tanpa snapshot teks (vendor/) -> penuh", delta is None)
+    return ok
+
+
+def test_cross_session_delta():
+    """pengiriman 2026-12-15: tiap ronde psm-develop = sesi baru -> Lapis 3 selalu penuh (28 mnt)
+    padahal diff sejak review sesi sebelumnya kecil. Review sesi lain yang baru (<= 6 jam, jangkar
+    review penuh <= 24 jam, bukan rilis) jadi dasar ronde delta."""
+    import time as _t
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    ok = True
+    now = _t.time()
+    iso = lambda sec_ago: (_dt.now(_tz.utc) - _td(seconds=sec_ago)).isoformat(timespec="seconds")
+    p = Path("/nonexistent/adv.json")
+    why = lambda rv, release=False: pl.cross_session_why(p, rv, OTHER, release, now=now)
+    fresh = {"session": S, "mode": "full", "reviewed_at": iso(3 * 3600)}
+    ok &= check("sesi sama -> tak dinilai (None)", pl.cross_session_why(p, fresh, S, False) is None)
+    ok &= check("review penuh sesi lain 3 jam -> boleh delta", why(fresh) is None)
+    ok &= check("mode rilis -> penuh", "rilis" in (why(fresh, True) or ""))
+    ok &= check("review sesi lain 7 jam -> penuh", "6 jam" in (why(dict(fresh, reviewed_at=iso(7 * 3600))) or ""))
+    chain = {"session": S, "mode": "delta", "reviewed_at": iso(3600), "full_reviewed_at": iso(25 * 3600)}
+    ok &= check("rantai delta dgn review penuh 25 jam -> penuh", "24 jam" in (why(chain) or ""))
+    ok &= check("rantai delta dgn review penuh 20 jam -> boleh",
+                why(dict(chain, full_reviewed_at=iso(20 * 3600))) is None)
+    ok &= check("delta tanpa jangkar tercatat (pra-fitur) -> penuh",
+                "jangkar" in (why({"session": S, "mode": "delta", "reviewed_at": iso(60)}) or ""))
+    with tempfile.TemporaryDirectory() as td:
+        legacy = Path(td) / "adv.json"
+        legacy.write_text("{}")
+        ok &= check("file pra-fitur (tanpa reviewed_at, mode absen) -> mtime + penuh = jangkar",
+                    pl.cross_session_why(legacy, {"session": S}, OTHER, False) is None)
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        body = ["<?php", "class Mymod extends Module", "{"] + [f"    public $p{i} = {i};" for i in range(1, 40)] + ["}"]
+        (mod / "mymod.php").write_text("\n".join(body) + "\n", encoding="utf-8")
+        f_out = {"id": "adv-sec-out", "severity": "warning", "message": "di luar",
+                 "location": "modules/mymod/mymod.php:30", "fix": "y", "versions": []}
+        full = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        full["sec"]["findings"] = [f_out]
+        lfp0 = write_lenses(rep, mod, full)
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv0 = json.loads((rep / "mymod-adversarial.json").read_text())
+        ok &= check("gabung penuh mencatat reviewed_at = full_reviewed_at",
+                    r.returncode == 0 and adv0["reviewed"]["full_reviewed_at"]
+                    == adv0["reviewed"]["reviewed_at"])
+        anchor = iso(20 * 3600)   # review penuh 20 jam lalu: masih di dalam batas 24 jam
+        adv0["reviewed"]["full_reviewed_at"] = anchor
+        (rep / "mymod-adversarial.json").write_text(json.dumps(adv0), encoding="utf-8")
+        lines = (mod / "mymod.php").read_text().splitlines()
+        lines[4] = "    public $p2 = 22; // tambal"
+        (mod / "mymod.php").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lfp1 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        st = pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp1, OTHER,
+                                   release_session=OTHER, module_dir=mod.resolve())
+        ok &= check("sesi baru + mode rilis -> penuh dgn alasan rilis",
+                    st["mode"] == "full" and "rilis" in st["delta_reason"]
+                    and st["previous_session"] is not None)
+        st = pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp1, OTHER,
+                                   module_dir=mod.resolve())
+        ok &= check("sesi baru, diff kecil -> delta lintas sesi atas review sesi lama",
+                    st["mode"] == "delta" and st["delta"]["base_session"] == S
+                    and st["delta"]["cross_session"] is True and st["docker_concurrent"] is True
+                    and st["previous_session"] is None
+                    and "sec" in st["delta"]["carried_files"])
+        empty = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        write_lenses(rep, mod, empty, session=OTHER)
+        r = run(mod, rep, cfg, "--lenses-only", session=OTHER)
+        adv1 = json.loads((rep / "mymod-adversarial.json").read_text())
+        by = {f["id"]: f for f in adv1["findings"]}
+        ok &= check("gabung delta lintas sesi: temuan sesi lama dibawa & dicap sesi ini",
+                    r.returncode == 0 and by.get("adv-sec-out", {}).get("session") == OTHER
+                    and by["adv-sec-out"].get("carried_by_delta"))
+        ok &= check("reviewed: sesi ini, base_session lama, jangkar = review penuh lama",
+                    adv1["reviewed"]["session"] == OTHER and adv1["reviewed"]["mode"] == "delta"
+                    and adv1["reviewed"]["base_session"] == S
+                    and adv1["reviewed"]["full_reviewed_at"] == anchor)
+        lines[6] = "    public $p4 = 44; // tambal lagi"
+        (mod / "mymod.php").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lfp2 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        st = pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp2, OTHER,
+                                   module_dir=mod.resolve())
+        ok &= check("ronde berikutnya sesi yang sama: delta biasa, temuan bawaan tetap terbawa",
+                    st["mode"] == "delta" and st["delta"]["base_session"] == OTHER
+                    and st["delta"]["cross_session"] is False and "sec" in st["delta"]["carried_files"])
     return ok
 
 
@@ -576,6 +676,29 @@ def test_delta_resolved():
                           session=S, source_fp=SFP, layers_fp="n" * 64, multistore="none")
     ok &= check("ronde penuh: resolved diabaikan (tak ada temuan bawaan)",
                 "resolved_by_delta" not in out["reviewed"])
+    # midtrans 2026-12-15: gabung delta diulang atas isi yang sama + lensa melapor ulang temuan
+    # bawaan -> id yang sama 4x di vonis; resolved tak membersihkan salinan yang sudah dicap.
+    NFP = "n" * 64
+    delta = {"base_layers_fingerprint": LFP, "base_session": S, "files": {}}
+    carried = {**f_keep, "session": S, "layers_fingerprint": NFP, "carried_by_delta": True}
+    dup = {**f_keep, "location": "mymod.php:36"}
+    out = wu.merge_lenses({"findings": [carried, dict(carried), {**f_out, "session": S,
+                                                                 "layers_fingerprint": NFP}]},
+                          [{"versions": VERS, "findings": [dup]}],
+                          session=S, source_fp=SFP, layers_fp=NFP, multistore="none",
+                          delta=delta, remap=pl.remap_location, module_name="mymod")
+    got = [(f["id"], f["location"]) for f in out["findings"]]
+    ok &= check("satu id = satu temuan: laporan lensa ronde ini menggantikan salinan lama",
+                got.count(("adv-sec-keep", "mymod.php:36")) == 1
+                and [i for i, _ in got].count("adv-sec-keep") == 1 and ("adv-sec-out", "mymod.php:30") in got)
+    out = wu.merge_lenses({"findings": [carried]},
+                          [{"versions": VERS, "findings": [],
+                            "resolved": [{"id": "adv-sec-keep", "reason": "ditambal"}]}],
+                          session=S, source_fp=SFP, layers_fp=NFP, multistore="none",
+                          delta=delta, remap=pl.remap_location, module_name="mymod")
+    ok &= check("gabung delta diulang: resolved membersihkan temuan bawaan yang sudah dicap isi ini",
+                out["findings"] == []
+                and [r["id"] for r in out["reviewed"].get("resolved_by_delta", [])] == ["adv-sec-keep"])
     return ok
 
 
@@ -656,7 +779,7 @@ def main():
                              test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round,
                              test_lens_salvage, test_lens_identity,
                              test_delta_resolved, test_closed_this_session,
-                             test_commit_scope)]
+                             test_commit_scope, test_cross_session_delta)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

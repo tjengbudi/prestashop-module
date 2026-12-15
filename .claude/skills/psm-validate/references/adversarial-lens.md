@@ -116,7 +116,7 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   lensa), bukan di alat. Isinya murni source module, jadi konteks bersih tak tercemar. Indeks
   absen (skrip gagal) → spawn tanpa baris ini;
 - **bila plan memberi `adversarial.mode` = `delta`**: path `adversarial.delta.diff_path` dan perintah:
-  review penuh atas module ini sudah dilakukan di sesi ini; tinjau HANYA perubahan di diff itu —
+  review atas module ini sudah dilakukan (sesi ini atau sesi sebelumnya yang baru); tinjau HANYA perubahan di diff itu —
   hunk yang berubah, plus kode yang memanggil atau dipanggil hunk itu sejauh perlu untuk menilai
   akibatnya (buka source di sana). Temuan wajib berada di kode yang berubah atau disebabkan
   olehnya; jangan melaporkan ulang hal di luar itu. Bentuk kembalian sama. Bila
@@ -165,19 +165,23 @@ Wrap-up menegakkan cek identitas yang sama saat menggabung. `ps-wrap-up.py` (rin
    `layers_fingerprint` (cacat visual sesi ini digabung **sesudahnya**, di wrap-up).
 4. `versions` top-level = union cakupan peninjau (+ cakupan lama hanya bila ada temuan yang
    dipertahankan).
-5. Cap `reviewed: {"session", "source_fingerprint", "layers_fingerprint", "multistore"}` —
+5. Cap `reviewed: {"session", "source_fingerprint", "layers_fingerprint", "multistore", "reviewed_at",
+   "full_reviewed_at"}` (`full_reviewed_at` = waktu review PENUH terakhir rantai delta-nya) —
    `layers_fingerprint` membuat plan menilai kesegaran review dari isi; `multistore` = keputusan
    efektif yang diterima lensa (file tanpa key ini = pra-fitur, tak pernah reuse di bawah
    `--multistore`); mode rilis hanya menerima `reviewed.session` sesi ini. Ditulis utuh & atomik;
    file yang tak terbaca tak pernah ditimpa (exit 2).
 
 6. **Ronde delta** (ada meta delta untuk isi sekarang, `pl.read_delta`): temuan review dasar —
-   sesi ini, `layers_fingerprint` = `base_layers_fingerprint` delta — yang lokasinya di luar hunk
-   dibawa dengan nomor baris digeser ke penomoran baru (`carried_by_delta: true`, dicap isi
-   sekarang); yang di dalam hunk atau di file yang dihapus dibuang, karena lensa delta menilainya
+   sesi `delta.base_session` (sesi lain bila delta lintas sesi), `layers_fingerprint` =
+   `base_layers_fingerprint` delta — yang lokasinya di luar hunk dibawa dengan nomor baris digeser
+   ke penomoran baru (`carried_by_delta: true`, dicap isi dan sesi sekarang); yang di dalam hunk atau di file yang dihapus dibuang, karena lensa delta menilainya
    ulang. Temuan bawaan yang id-nya ada di `resolved` lensa delta (hanya ronde delta; id wajib
    berawalan lensa itu) tak dibawa — dicatat di `reviewed.resolved_by_delta` (`id`, `reason`,
-   `location` lama). `reviewed.mode` = `delta` + `base_layers_fingerprint`; review penuh = `mode: full`.
+   `location` lama) — juga salinan yang sudah dicap isi ini oleh gabung sebelumnya (gabung diulang).
+   Satu id = satu temuan: temuan yang dilaporkan lensa ronde ini menggantikan salinan lama ber-id
+   sama (midtrans 2026-12-15: satu warning tercatat 4x). `reviewed.mode` = `delta` +
+   `base_layers_fingerprint` (+ `base_session` bila lintas sesi); review penuh = `mode: full`.
    Sesudah tiap gabung, wrap-up menyimpan snapshot source teks yang baru ditinjau
    (`<psm_reports_dir>/psm-adversarial-base/<module>/`) sebagai dasar ronde delta berikutnya.
 
@@ -201,11 +205,16 @@ Wrap-up menegakkan cek identitas yang sama saat menggabung. `ps-wrap-up.py` (rin
    tertulis; `unmerged_round.launched` false) pesannya turun jadi `CATATAN: ronde lensa Lapis 3 …`
    — plan yang cuma diinspeksi lalu module diedit (whatsappchat 2026-12-15) bukan ronde hangus.
 
-Kapan delta (ps-plan-layers, satu pemilik): review terakhir dari **sesi yang sama** dan snapshot-nya
-cocok, semua file yang berubah adalah source teks di luar `vendor/`/`node_modules/`, dan diff ≤ 600
-baris serta ≤ 25 % baris source. Selain itu `full` dengan `delta_reason`. Review pertama tiap sesi
-(termasuk mode rilis) selalu penuh. Alasannya: bankwire 1.0.37 menjalankan 4 review penuh atas
-module 17 ribu baris dalam satu hari hanya karena tambalan kecil di antaranya.
+Kapan delta (ps-plan-layers, satu pemilik): ada review terakhir dan snapshot-nya cocok, tak ada file
+berubah di `vendor/`/`node_modules/`, dan diff teks ≤ 600 baris serta ≤ 25 % baris source. Aset
+non-teks (gambar, font, arsip) yang berubah tak memaksa penuh: diff mencatatnya sebagai baris
+`# file non-teks <status>: <path>` (`delta.files[...].binary`) — lensa memeriksa rujukannya di kode
+bila relevan; `.gitignore`/`.htaccess` ditinjau sebagai teks. Review terakhir milik **sesi lain** juga boleh jadi dasar (`delta.cross_session`
+true) bila berumur ≤ 6 jam, review penuh terakhir rantai delta-nya ≤ 24 jam, dan bukan mode rilis —
+mode rilis selalu penuh di review pertama sesinya. Selain itu `full` dengan `delta_reason`. Alasannya:
+bankwire 1.0.37 menjalankan 4 review penuh atas module 17 ribu baris dalam satu hari hanya karena
+tambalan kecil di antaranya; pengiriman 2026-12-15: tiap ronde psm-develop membuka sesi baru, jadi
+Lapis 3 penuh 28 menit atas diff 3 % sejak review sesi sebelumnya (delta: 5-7 menit).
 Ronde delta juga membawa `docker_concurrent: true`: Lapis 2/5 versi tuan rumah boleh jalan
 bersamaan dengan lensa (`references/run-phases.md` > Fase 0 langkah 2); ronde penuh tetap serial.
 
