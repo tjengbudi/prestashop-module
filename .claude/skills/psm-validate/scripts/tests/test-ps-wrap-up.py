@@ -290,6 +290,20 @@ def test_remap_location():
     ok &= check("remap: file dihapus -> drop", r("gone.php:2")[0] == "drop")
     ok &= check("remap: file tak berubah / tanpa baris -> apa adanya",
                 r("b.php:4") == ("keep", "b.php:4") and r("a.php") == ("keep", "a.php"))
+    # Subfolder bernama sama dengan module (views/templates/admin/<module>/...): dulu terpotong
+    # di kemunculan pertama `<module>/`, file tak ketemu, temuan lama tertahan di baris basi.
+    nested = {"views/templates/admin/mymod/list.tpl": {"status": "modified",
+                                                       "hunks": [[3, 1, 3, 2]]}}
+    rn = lambda loc: pl.remap_location(loc, "mymod", nested)  # noqa: E731
+    ok &= check("remap: subfolder senama module — relatif, ber-root project, dan absolut "
+                "semuanya ketemu & bergeser",
+                rn("views/templates/admin/mymod/list.tpl:5")
+                == ("keep", "views/templates/admin/mymod/list.tpl:6")
+                and rn("modules/mymod/views/templates/admin/mymod/list.tpl:5")
+                == ("keep", "modules/mymod/views/templates/admin/mymod/list.tpl:6")
+                and rn("/srv/p/modules/mymod/views/templates/admin/mymod/list.tpl:3")[0] == "drop"
+                and rn("mymod/views/templates/admin/mymod/list.tpl:5")
+                == ("keep", "mymod/views/templates/admin/mymod/list.tpl:6"))
     return ok
 
 
