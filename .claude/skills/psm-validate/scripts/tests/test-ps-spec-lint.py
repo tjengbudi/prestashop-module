@@ -52,6 +52,76 @@ def _run(argv):
     return rc, out.getvalue(), err.getvalue()
 
 
+def test_php_lint():
+    """Cek sintaks PHP: ekstraksi `php -r` dari `sh` (tokenisasi sh) & aksi php; php -l per image
+    (docker dipalsukan); lewati bila docker/image absen; catatan membuat clean false."""
+    import subprocess
+    from unittest import mock
+    ok = True
+    sh = ("php -r 'define(\"A\", 1); $a = \"X\\\\Y\"; echo 1;'; IDX=$(find /x) && "
+          "php -d memory_limit=1G -r \"echo 2;\" | grep x; echo php -r")
+    ok &= check("php_r_codes: argumen -r persis seperti sh (kutip tunggal/ganda, opsi -d)",
+                mod.php_r_codes(sh) == ['define("A", 1); $a = "X\\\\Y"; echo 1;', "echo 2;"])
+    ok &= check("php_r_codes: kutip tak tertutup -> None", mod.php_r_codes("php -r 'x") is None)
+    with tempfile.TemporaryDirectory() as td:
+        m = _module(td, scenarios={"a.json": {"name": "a", "given": [{"sh": sh}, "UPDATE x"],
+                                              "when": "upgrade", "then": []}},
+                    e2e={"b.json": {"name": "b", "steps": [{"action": "php", "code": "echo 3;"}]}})
+        sn = mod.php_snippets(m)
+        ok &= check("php_snippets: lokasi spec + langkah, dua dari sh, satu aksi php",
+                    [w for w, _ in sn] == ["tests/scenarios/a.json: given[0] sh php -r",
+                                           "tests/scenarios/a.json: given[0] sh php -r",
+                                           "tests/e2e/b.json: steps[0] php"])
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            ref = cmd[cmd.index("-c") - 1]
+            lint_dir = Path(cmd[cmd.index("-v") + 1].split(":")[0])
+            bad = sorted(lint_dir.glob("*.php"))[1].name   # potongan ke-2 rusak di image 9.1
+            out = (f"{bad}\tPHP Parse error: syntax error in /lint/{bad} on line 1 Errors\n"
+                   if ref.endswith("9.1.4-nginx") else "")
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        res = mod.php_lint(sn, {"8.1": "img:8.1.6-nginx", "9.1": "img:9.1.4-nginx"}, run=fake_run)
+        ok &= check("php_lint: satu container per image, --network none, mount read-only",
+                    len(calls) == 2 and all("--network" in c and "none" in c
+                                            and any(x.endswith(":/lint:ro") for x in c)
+                                            for c in calls))
+        ok &= check("php_lint: catatan menyebut spec/langkah, pesan (path diganti), versi image",
+                    res["checked"] == 3 and res["versions"] == ["8.1", "9.1"]
+                    and res["notes"] == ["tests/scenarios/a.json: given[0] sh php -r: PHP Parse "
+                                         "error: syntax error in potongan on line 1 Errors "
+                                         "(PHP image 9.1)"])
+        fl = mod.load_sibling(mod._HERE / "ps-flashlight-run.py", "ps_flashlight_run")
+        with mock.patch.object(mod, "load_sibling", lambda *a: fl), \
+                mock.patch.object(fl, "docker_available", lambda: False):
+            r = mod.lint_php(m)
+        ok &= check("lint_php: docker absen -> skipped, tanpa catatan",
+                    r.get("skipped") and r["notes"] == [])
+        with mock.patch.object(mod, "load_sibling", lambda *a: fl), \
+                mock.patch.object(fl, "docker_available", lambda: True), \
+                mock.patch.object(fl, "image_present", lambda ref: False):
+            r = mod.lint_php(m)
+        ok &= check("lint_php: image absen -> skipped menyebut image, tak di-pull",
+                    "tak ada lokal" in r.get("skipped", ""))
+        clean_m = _module(Path(td) / "bersih")
+        rc0, out0, _ = _run([str(clean_m), "--no-php-lint"])
+        with mock.patch.object(mod, "lint_php",
+                               lambda md, cfg=None: {"checked": 1, "versions": ["9.1"],
+                                                     "notes": ["x: Parse error"]}):
+            rc, out, _ = _run([str(clean_m)])
+        ok &= check("main: module bersih + catatan php -> clean false, exit 1",
+                    rc0 == 0 and rc == 1 and json.loads(out)["clean"] is False
+                    and json.loads(out)["php_lint"]["notes"] == ["x: Parse error"])
+        rc, out, _ = _run([str(m), "--no-php-lint"])
+        ok &= check("--no-php-lint: tanpa bagian php_lint", "php_lint" not in json.loads(out))
+    with tempfile.TemporaryDirectory() as td:
+        m = _module(td)
+        ok &= check("module tanpa potongan PHP -> checked 0 tanpa Docker",
+                    mod.lint_php(m) == {"checked": 0, "versions": [], "notes": []})
+    return ok
+
+
 def main():
     ok = True
     print("\n[ps-spec-lint]")
@@ -92,6 +162,7 @@ def main():
         ok &= check("bankwire bersih (5 spec E2E, 3 skenario Lapis 5)",
                     rc == 0 and len(res["e2e"]["scenarios"]) == 5
                     and len(res["scenario"]["scenarios"]) == 3)
+    ok &= test_php_lint()
     print("\nSEMUA TEST LOLOS" if ok else "\nADA TEST GAGAL")
     return 0 if ok else 1
 
