@@ -1487,6 +1487,8 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
     tanpa kegagalan tercatat). Di langkah 4–7 sel not-gradeable dihitung punya bukti lulus. Lalu filter cakupan
     run: `e2e_next_cells` hanya sel di dalam scope_versions x scope_browsers; bila langkah
     ber-tier tersaring kosong -> `blocked-by-scope` (tier langkah yang diblok).
+    `cold-version` = sel versi fokus yang belum berbukti lulus (not-gradeable dihitung lulus) +
+    sel fokus — sel se-versi yang sudah lulus gate-grade atas isi sekarang tak diulang.
 
     Return {e2e_step, e2e_tier, e2e_focus_cell, e2e_focus_recorded_failure, e2e_next_cells,
     e2e_required_cells, e2e_cells_arg, e2e_blocked_causes, e2e_scenarios, e2e_warm}.
@@ -1542,7 +1544,13 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
             step, required = "gate", [c for c in cells if not ok47[c]]
         elif focus != canary and is_pass(newest_fresh_conclusive(focus)):
             fver = split_cell(focus)[0]
-            step, required = "cold-version", [c for c in cells if split_cell(c)[0] == fver]
+            # Sel versi itu yang SUDAH berbukti lulus gate-grade atas isi sekarang (atau
+            # not-gradeable) tak di-drive ulang — sama dgn cold-canary. Bukti lulus dinilai per
+            # sel; tak ada syarat "semua browser satu run". pengiriman/whatsappchat 2026-12-15:
+            # firefox flake / gagal -> chromium yang sudah lulus atas isi yang sama diulang
+            # (~7-8 menit). Sel fokus selalu ikut (pass terbarunya warm/partial).
+            step, required = "cold-version", [c for c in cells if split_cell(c)[0] == fver
+                                              and (c == focus or not ok47[c])]
         elif (not any(failing[c] for c in cells if c != canary)
               and not all(ok47[c] for c in group)
               and (ok47[canary]
