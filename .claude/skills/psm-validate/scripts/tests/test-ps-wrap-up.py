@@ -245,6 +245,14 @@ def test_full_wrap_up():
                     == pl.source_fingerprint(mod.resolve(), str(rep), scope="layers"))
         ok &= check("wrap-up: vonis 9.1 memuat temuan visual pemblokir",
                     "vis-1" in json.dumps((verdict or {}).get("versions", {}).get("9.1", {})))
+        sm = last.get("summary") or {}
+        ok &= check("wrap-up stdout: summary = field vonis wajib (ready, release_mode, blocking "
+                    "ber-versi, per_version)",
+                    sm.get("ready") is False and sm.get("release_mode") == "harian"
+                    and sm.get("release_grade") is None
+                    and any(b["id"] == "vis-1" and "9.1" in b["versions"] for b in sm["blocking"])
+                    and sm["per_version"]["9.1"]["errors"] == verdict["versions"]["9.1"]["errors"]
+                    and isinstance(sm.get("closed_this_session"), list))
         # Kedua kalinya: Lapis 3 segar (reuse) -> tanpa lensa pun lolos gerbang
         (rep / "mymod-static.json").unlink()
         r = run(mod, rep, cfg)
@@ -290,6 +298,16 @@ def test_remap_location():
     ok &= check("remap: file dihapus -> drop", r("gone.php:2")[0] == "drop")
     ok &= check("remap: file tak berubah / tanpa baris -> apa adanya",
                 r("b.php:4") == ("keep", "b.php:4") and r("a.php") == ("keep", "a.php"))
+    # Sisipan murni (o_len 0) masuk SEBELUM baris lama o_start: di dalam rentang -> drop;
+    # tepat di awal rentang / sesudahnya -> bergeser utuh.
+    ins = {"b.php": {"status": "modified", "hunks": [[361, 0, 361, 14]]}}
+    ri = lambda loc: pl.remap_location(loc, "mymod", ins)  # noqa: E731
+    ok &= check("remap: sisipan di tengah rentang -> drop; di awal rentang / sebelum -> geser",
+                ri("b.php:354-363")[0] == "drop" and ri("b.php:360-361")[0] == "drop"
+                and ri("b.php:361-363") == ("keep", "b.php:375-377")
+                and ri("b.php:361") == ("keep", "b.php:375")
+                and ri("b.php:360") == ("keep", "b.php:360")
+                and ri("b.php:350-360") == ("keep", "b.php:350-360"))
     # Subfolder bernama sama dengan module (views/templates/admin/<module>/...): dulu terpotong
     # di kemunculan pertama `<module>/`, file tak ketemu, temuan lama tertahan di baris basi.
     nested = {"views/templates/admin/mymod/list.tpl": {"status": "modified",
@@ -327,6 +345,11 @@ def test_delta_round():
                     and (pl.snapshot_root(str(rep), "mymod") / "files" / "mymod.php").is_file())
         reviewed = json.loads((rep / "mymod-adversarial.json").read_text())["reviewed"]
         ok &= check("review penuh dicap mode full", reviewed.get("mode") == "full")
+        subprocess.run(["git", "init", "-q", str(td)], check=True)
+        st = subprocess.run(["git", "-C", str(td), "status", "--porcelain", "--untracked-files=all"],
+                            capture_output=True, text=True).stdout
+        ok &= check("snapshot dasar lensa tak pernah muncul di git status (.gitignore '*')",
+                    "rep/mymod-adversarial.json" in st and "psm-adversarial-base" not in st)
         # tambalan: ganti baris 5 + sisip 2 baris sesudah baris 10
         lines = (mod / "mymod.php").read_text().splitlines()
         lines[4] = "    public $p2 = 22; // tambal"
@@ -458,10 +481,182 @@ def test_lens_salvage():
     return ok
 
 
+def test_lens_identity():
+    """Kembalian bersalah-alamat (id lensa lain / location di module lain) -> exit 2, tak ada
+    yang digabung; unit location_file/location_exists."""
+    ok = True
+    ok &= check("location_file: path:line, path tanpa baris, non-path",
+                wu.location_file("a/b.php:12-20") == "a/b.php"
+                and wu.location_file("classes/X.php") == "classes/X.php"
+                and wu.location_file("mymod.php:3, x.php:4") == "mymod.php"
+                and wu.location_file("global") is None
+                and wu.location_file("Module::install()") is None
+                and wu.location_file("") is None and wu.location_file(None) is None)
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        ok &= check("location_exists: relatif, berawalan <module>/, modules/<module>/, absolut",
+                    all(wu.location_exists(x, mod, "mymod") for x in (
+                        "mymod.php", "./mymod.php", "mymod/mymod.php", "modules/mymod/mymod.php",
+                        "/home/x/prestashop/P/modules/mymod/mymod.php"))
+                    and not wu.location_exists("modules/pengiriman/pengiriman.php", mod, "mymod")
+                    and not wu.location_exists("/etc/passwd", mod, "mymod"))
+        adv = rep / "mymod-adversarial.json"
+        good = {k: lens(k) for k in pl.LENSES}
+        wrong_id = dict(good, xver=lens("sec"))           # kembalian lensa sec di file xver
+        write_lenses(rep, mod, wrong_id)
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("id lensa lain di file xver -> exit 2 menyebut lensa xver & awalan",
+                    r.returncode == 2 and "lensa xver" in r.stderr and "adv-xver-" in r.stderr
+                    and not adv.exists())
+        foreign = lens("xver")
+        foreign["findings"][0]["location"] = "modules/pengiriman/pengiriman.php:40"
+        write_lenses(rep, mod, dict(good, xver=foreign))
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("location di module lain -> exit 2 menyebut module, tak digabung",
+                    r.returncode == 2 and "tak ada di module mymod" in r.stderr
+                    and not adv.exists())
+        write_lenses(rep, mod, good)
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("kembalian sah -> digabung", r.returncode == 0 and adv.exists())
+    return ok
+
+
+def test_delta_resolved():
+    """Ronde delta: plan menulis temuan bawaan per lensa (carried_files), lensa delta boleh
+    mengembalikan `resolved` -> temuan itu tak dibawa, dicatat di reviewed.resolved_by_delta."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        body = ["<?php", "class Mymod extends Module", "{"] + [f"    public $p{i} = {i};" for i in range(1, 40)] + ["}"]
+        (mod / "mymod.php").write_text("\n".join(body) + "\n", encoding="utf-8")
+        f_in = {"id": "adv-cart-in", "severity": "error", "message": "di hunk",
+                "location": "mymod.php:5", "fix": "x", "versions": []}
+        f_out = {"id": "adv-sec-out", "severity": "error", "message": "di luar",
+                 "location": "mymod.php:30", "fix": "y", "versions": []}
+        f_keep = {"id": "adv-sec-keep", "severity": "warning", "message": "tetap",
+                  "location": "mymod.php:35", "fix": "z", "versions": []}
+        full = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        full["cart"]["findings"], full["sec"]["findings"] = [f_in], [f_out, f_keep]
+        write_lenses(rep, mod, full)
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv0 = json.loads((rep / "mymod-adversarial.json").read_text())
+        lines = (mod / "mymod.php").read_text().splitlines()
+        lines[4] = "    public $p2 = 22; // tambal (memperbaiki juga adv-sec-out lewat pemanggil)"
+        (mod / "mymod.php").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lfp1 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        delta, _why = pl.plan_delta(mod.resolve(), str(rep), "mymod", lfp1, S, adv0["reviewed"],
+                                    adv0["findings"])
+        cf = (delta or {}).get("carried_files") or {}
+        sec = json.loads(Path(cf["sec"]).read_text())["carried"] if "sec" in cf else []
+        ok &= check("plan_delta: carried_files hanya lensa yang punya temuan bawaan (sec), "
+                    "lokasi digeser, temuan di hunk (cart) tak dikirim",
+                    r.returncode == 0 and set(cf) == {"sec"}
+                    and [(f["id"], f["location"]) for f in sec]
+                    == [("adv-sec-out", "mymod.php:30"), ("adv-sec-keep", "mymod.php:35")]
+                    and pl.read_delta(str(rep), "mymod", lfp1)["carried_files"] == cf)
+        new = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        new["sec"]["resolved"] = [{"id": "adv-cart-in", "reason": "salah lensa"}]
+        write_lenses(rep, mod, new)
+        r = run(mod, rep, cfg, "--lenses-only")
+        ok &= check("resolved ber-id lensa lain -> exit 2, tak digabung",
+                    r.returncode == 2 and "'resolved'" in r.stderr)
+        new["sec"]["resolved"] = [{"id": "adv-sec-out", "reason": "diff menambal pemanggilnya"}]
+        write_lenses(rep, mod, new)
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv = json.loads((rep / "mymod-adversarial.json").read_text())
+        ids_ = [f["id"] for f in adv["findings"]]
+        ok &= check("resolved -> tak dibawa, dicatat dgn alasan; temuan bawaan lain tetap",
+                    r.returncode == 0 and "adv-sec-out" not in ids_ and "adv-sec-keep" in ids_
+                    and adv["reviewed"].get("resolved_by_delta") == [
+                        {"id": "adv-sec-out", "reason": "diff menambal pemanggilnya",
+                         "location": "mymod.php:30"}])
+    out = wu.merge_lenses({"findings": [{**f_keep, "session": S, "layers_fingerprint": LFP}]},
+                          [{"versions": VERS, "findings": [],
+                            "resolved": [{"id": "adv-sec-keep", "reason": "x"}]}],
+                          session=S, source_fp=SFP, layers_fp="n" * 64, multistore="none")
+    ok &= check("ronde penuh: resolved diabaikan (tak ada temuan bawaan)",
+                "resolved_by_delta" not in out["reviewed"])
+    return ok
+
+
+def test_closed_this_session():
+    """Error Lapis 3 sesi ini yang hilang di ronde berikutnya -> reviewed.closed_this_session,
+    diakumulasi lintas ronde; sesi lain / visual / warning tak dihitung; muncul lagi -> dikeluarkan."""
+    base = {"reviewed": {"session": S},
+            "findings": [{"id": "adv-sec-a", "severity": "error", "message": "a", "location": "x.php:1",
+                          "session": S, "layers_fingerprint": "o" * 64},
+                         {"id": "adv-sec-w", "severity": "warning", "message": "w", "session": S},
+                         {"id": "adv-sec-o", "severity": "error", "message": "o", "session": OTHER},
+                         {"id": "vis-1", "severity": "error", "message": "v", "session": S,
+                          "origin": "visual", "source_fingerprint": "q" * 64}]}
+    r1 = wu.merge_lenses(base, [{"versions": VERS, "findings": [
+        {"id": "adv-sec-b", "severity": "error", "message": "b"}]}],
+        session=S, source_fp=SFP, layers_fp=LFP, multistore="none")
+    c1 = r1["reviewed"].get("closed_this_session") or []
+    ok = check("ronde 2: error sesi ini yang hilang tercatat (bukan warning/sesi lain/visual)",
+               [c["id"] for c in c1] == ["adv-sec-a"] and c1[0]["location"] == "x.php:1")
+    r2 = wu.merge_lenses(r1, [{"versions": VERS, "findings": []}],
+                         session=S, source_fp="2" * 64, layers_fp="m" * 64, multistore="none")
+    ok &= check("ronde 3: diakumulasi (a dari ronde 2 + b ronde ini)",
+                [c["id"] for c in r2["reviewed"].get("closed_this_session") or []] == ["adv-sec-a", "adv-sec-b"])
+    r3 = wu.merge_lenses(r2, [{"versions": VERS, "findings": [
+        {"id": "adv-sec-a", "severity": "error", "message": "kambuh"}]}],
+        session=S, source_fp="3" * 64, layers_fp="k" * 64, multistore="none")
+    ok &= check("id yang muncul lagi dikeluarkan dari daftar",
+                [c["id"] for c in r3["reviewed"].get("closed_this_session") or []] == ["adv-sec-b"])
+    r4 = wu.merge_lenses(r3, [{"versions": VERS, "findings": []}],
+                         session=OTHER, source_fp="4" * 64, layers_fp="j" * 64, multistore="none")
+    ok &= check("sesi baru: akumulasi sesi lama tak diwarisi",
+                [c["id"] for c in r4["reviewed"].get("closed_this_session") or []] == [])
+    return ok
+
+
+def test_commit_scope():
+    """commit_scope: bukti vs scratch di reports dir; perubahan module sesi ini vs yang sudah kotor
+    sebelum sesi (catatan plan pertama sesi)."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        g = lambda *a: subprocess.run(["git", "-C", td, *a], capture_output=True, text=True)
+        g("init", "-q")
+        g("-c", "user.email=t@t", "-c", "user.name=t", "add", "mymod")
+        g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "awal")
+        (mod / "index.php").write_text("<?php // tambalan sesi lain\n", encoding="utf-8")
+        start = pl.record_session_start(str(rep), "mymod", mod, S)
+        again = pl.record_session_start(str(rep), "mymod", mod, S)
+        ok &= check("record_session_start: git status awal sesi tercatat sekali per sesi",
+                    start["git_dirty"] == [" M mymod/index.php"] and again == start)
+        (mod / "mymod.php").write_text("<?php // tambalan sesi ini\n", encoding="utf-8")
+        (mod / "index.php").write_text("<?php // diubah lagi\n", encoding="utf-8")
+        for n in ("mymod-adversarial.json", "mymod-static-9.1.json", "mymod-e2e-9.1-chromium.jsonl",
+                  "mymod-e2e.json", "mymod-20261215-101010.json", "mymod-lens-sec-x-y.json",
+                  "mymod-flashlight-9.1.progress.log", "mymod-e2e-9.1.json", "lain-static.json"):
+            (rep / n).write_text("{}", encoding="utf-8")
+        cs = wu.commit_scope(pl, str(rep), mod, S, str(rep / "mymod-20261215-101010.json"))
+        ok &= check("evidence: kanonik/per-versi/histori/tampilan/vonis; module lain tak ikut",
+                    cs["evidence"] == ["mymod-20261215-101010.json", "mymod-adversarial.json",
+                                       "mymod-e2e-9.1-chromium.jsonl", "mymod-e2e.json",
+                                       "mymod-static-9.1.json"])
+        ok &= check("scratch: lensa, log kemajuan, e2e per-versi lama, session-start",
+                    set(cs["scratch"]) == {"mymod-lens-sec-x-y.json",
+                                           "mymod-flashlight-9.1.progress.log",
+                                           "mymod-e2e-9.1.json", "mymod-session-start.json"})
+        ok &= check("module: berubah sesi ini vs sudah kotor sebelum sesi",
+                    cs["module_changed_this_session"] == ["mymod/mymod.php"]
+                    and cs["module_dirty_before_session"] == ["mymod/index.php"])
+        cs2 = wu.commit_scope(pl, str(rep), mod, OTHER, None)
+        ok &= check("sesi lain (catatan awal bukan sesinya) -> module_changed + catatan",
+                    "module_note" in cs2 and sorted(cs2["module_changed"])
+                    == ["mymod/index.php", "mymod/mymod.php"])
+    return ok
+
+
 def main():
     results = [f() for f in (test_merge_rules, test_merge_visual, test_lens_step_gates,
                              test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round,
-                             test_lens_salvage)]
+                             test_lens_salvage, test_lens_identity,
+                             test_delta_resolved, test_closed_this_session,
+                             test_commit_scope)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

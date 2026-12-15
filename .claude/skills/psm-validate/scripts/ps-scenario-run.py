@@ -374,6 +374,9 @@ def query_scalar(session, sql):
     return True, first.split("\t")[0] if first else ""
 
 
+DEPRECATED_LINE = re.compile(r"^\s*(?:PHP\s+)?Deprecated:")
+
+
 def _step_detail(cp, limit=DETAIL_LIMIT):
     """Detail langkah shell: stdout DAN stderr, terpotong dari ekor.
 
@@ -381,8 +384,24 @@ def _step_detail(cp, limit=DETAIL_LIMIT):
     (parse error, permission denied) di stderr sementara stdout terisi keluaran lain, jadi
     langkah terbaca baik padahal programnya tidak pernah jalan.
     """
-    parts = [p for p in ((cp.stdout or "").strip(), (cp.stderr or "").strip()) if p]
-    return "\n".join(parts)[-limit:]
+    dropped = 0
+    parts = []
+    for text in (cp.stdout or "", cp.stderr or ""):
+        keep = []
+        for line in text.splitlines():
+            if DEPRECATED_LINE.match(line):
+                dropped += 1
+            else:
+                keep.append(line)
+        if "\n".join(keep).strip():
+            parts.append("\n".join(keep).strip())
+    body = "\n".join(parts)
+    # Noise Deprecated core/module lain (ps_mbo: ratusan baris Guzzle) dulu mengisi seluruh ekor
+    # 2000 karakter dan menenggelamkan sentinel langkahnya (pengiriman 2026-12-15, ~6 menit).
+    note = f"[{dropped} baris Deprecated dibuang]" if dropped else ""
+    if note:
+        body = f"{note}\n{body[-(limit - len(note) - 1):]}" if body else note
+    return body[-limit:] if not note else body
 
 
 def _core_abort(detail):
@@ -873,7 +892,7 @@ def _emit(result, output):
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if output:
         Path(output).write_text(out, encoding="utf-8")
-        print(f"ditulis: {output}", file=sys.stderr)
+        print(fl.written_line(output), file=sys.stderr)
     else:
         print(out)
 

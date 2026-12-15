@@ -2479,6 +2479,19 @@ def add_progress_args(ap, append=False):
                          f"pull {PROGRESS_SLOW_AFTER_PHASE['pull']})")
 
 
+TMP_LAYER_PREFIX = "psm-layer-"  # tempfile.mkdtemp ps-run-layer untuk output anak
+
+
+def written_line(path):
+    """Baris stderr sesudah menulis output. Output anak ps-run-layer (di folder sementara
+    `psm-layer-*`) digabung lalu DIHAPUS: menyebutnya "ditulis:" membuat agen membacanya sebagai
+    bukti (pengiriman 2026-12-15: FileNotFoundError atas /tmp/psm-layer-*/9.1-chromium.json)."""
+    if any(part.startswith(TMP_LAYER_PREFIX) for part in Path(str(path)).parts):
+        return (f"hasil sementara anak (digabung ps-run-layer ke bukti di reports dir lalu "
+                f"dihapus — jangan dibaca): {path}")
+    return f"ditulis: {path}"
+
+
 def apply_config_file(args, parser, path):
     """Isi argumen yang TAK diberikan eksplisit dari JSON resolve-psm-config.py.
 
@@ -2684,7 +2697,7 @@ def main():
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")
-        print(f"ditulis: {args.output}", file=sys.stderr)
+        print(written_line(args.output), file=sys.stderr)
     else:
         print(out)
     if sresult is not None:
@@ -2695,7 +2708,7 @@ def main():
 
 def _write_json(path, payload):
     Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"ditulis: {path}", file=sys.stderr)
+    print(written_line(path), file=sys.stderr)
 
 
 if __name__ == "__main__":

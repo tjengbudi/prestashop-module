@@ -306,6 +306,7 @@ uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium \
 #      folder yang sama & bisa terbaca sebagai bukti run sekarang.
 #      Retensi: tiap run baru memangkas folder run-* lama, menyisakan 10 terbaru (folder yang
 #      disentuh < 24 jam tak pernah dihapus); PSM_E2E_SHOT_RUNS_KEEP=<n> mengubahnya, 0 = semua.
+#      Folder run yang di-track git (baseline yang sengaja dikapalkan) tak pernah dihapus.
 
 # 2) Error JS/console: selalu ditangkap (advisory, non-blok) -> field "console_errors" +
 #    browser_notes. Untuk menegakkan, taruh {"action":"expect_no_console_error"} di skenario.
@@ -321,7 +322,8 @@ Screenshot yang kamu tinjau **tak punya jalan ke vonis** kecuali lewat file lapi
 adversarial (`<psm_reports_dir>/<module>-adversarial.json`) — `ps-aggregate.py` tak pernah
 melihat gambar. Di psm-validate cacat visual yang kamu yakini masuk dulu ke
 `<psm_reports_dir>/<module>-visual-pending.json` (bentuk sama, tiap entri bertanda `session` dan
-`source_fingerprint`), lalu wrap-up menggabungkannya ke file adversarial sesudah Lapis 3, SEBELUM
+`source_fingerprint`; tulis lewat `next_commands.visual_save[<ver>:<browser>]` plan — ia mencap
+keduanya dari rekaman sel itu dan menegakkan aturan di bawah), lalu wrap-up menggabungkannya ke file adversarial sesudah Lapis 3, SEBELUM
 agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
 
 - **Tambahkan** ke `findings` yang sudah ada — jangan timpa: di file itu ada temuan keempat

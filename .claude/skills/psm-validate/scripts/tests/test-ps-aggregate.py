@@ -182,9 +182,44 @@ class Env:
         return rc, err, out
 
 
+def test_verdict_summary():
+    v = {"ready": False, "pass": False, "release": True, "release_mode": "rilis",
+         "release_grade": False, "required_layers": ["static"],
+         "layers_run": {"static": True, "e2e": False},
+         "versions": {
+             "8.1": {"pass": False, "ready": False, "errors": 1, "warnings": 2, "e2e_state": "fail",
+                     "reason": "fail", "conclusive": True, "flashlight_conclusive": False,
+                     "release_notes": ["static: x"],
+                     "blocking": [{"source": "adversarial", "id": "adv-sec-1", "severity": "error",
+                                   "message": "m" * 900, "location": "a.php:3", "fix": "f"}]},
+             "9.1": {"pass": False, "errors": 1, "warnings": 0,
+                     "blocking": [{"source": "adversarial", "id": "adv-sec-1", "message": "m",
+                                   "location": "a.php:3"}]}},
+         "e2e_cells": {"8.1": {"chromium": {"state": "fail", "gate_grade": True, "reason": "fail"},
+                               "firefox": {"state": "pass", "gate_grade": True}},
+                       "9.1": {"chromium": {"state": "pass", "gate_grade": False, "reason": "warm"}}},
+         "not_run_cells": ["9.1:firefox"], "e2e_smoke_only": False,
+         "e2e_screenshot_dir": ["shots"], "e2e_scenario_notes": ["a", "b"]}
+    sm = mod.verdict_summary(v)
+    ok = check("summary: blocking digabung per id lintas versi, teks dipotong",
+               len(sm["blocking"]) == 1 and sm["blocking"][0]["versions"] == ["8.1", "9.1"]
+               and len(sm["blocking"][0]["message"]) == mod.SUMMARY_TEXT_CAP)
+    ok &= check("summary: per versi + konklusivitas false + release_notes",
+                sm["per_version"]["8.1"]["not_conclusive"] == ["flashlight_conclusive"]
+                and sm["per_version"]["8.1"]["release_notes"] == ["static: x"]
+                and sm["per_version"]["9.1"]["errors"] == 1)
+    ok &= check("summary: sel tak terbukti (gagal / tak gate-grade), layers_not_run, mode",
+                [c["cell"] for c in sm["e2e_unproven_cells"]] == ["8.1:chromium", "9.1:chromium"]
+                and sm["layers_not_run"] == ["e2e"] and sm["release_mode"] == "rilis"
+                and sm["release_grade"] is False and sm["not_run_cells"] == ["9.1:firefox"]
+                and sm["e2e_scenario_notes"] == 2)
+    return ok
+
+
 def main():
     ok = True
     TV = ["1.7.8", "8.1", "9.1"]
+    ok &= test_verdict_summary()
 
     # 1. Static bersih, tanpa flashlight/adversarial -> lolos, tapi flashlight tak konklusif
     static = static_result({v: [] for v in TV})
@@ -1521,7 +1556,7 @@ def main():
         rc, err, out = env.run("--session", SESSION)
         ok &= check("non-rilis: static tanpa cap tetap ready True, release False",
                     out is not None and out["ready"] is True and out["release"] is False
-                    and "release_grade" not in out)
+                    and out["release_grade"] is None and out["release_mode"] == "harian")
         rc, err, out = env.run("--session", SESSION, "--release")
         ok &= check("rilis: static tanpa cap evidence -> ready False + release_notes static",
                     out is not None and out["ready"] is False and out["release_grade"] is False

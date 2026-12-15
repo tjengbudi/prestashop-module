@@ -3940,6 +3940,24 @@ def _cek_shot_retention():
                     Path(stamped).parent == base and mod.run_shot_dir(stamped) == stamped)
         ok &= check("retensi: base tak ada -> [] tanpa exception",
                     mod.prune_shot_runs(Path(td) / "tak-ada", keep=3) == [])
+    # Folder run yang di-track git = baseline project: tak pernah dihapus diam-diam.
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "e2e-shots"
+        names = [f"run-202601{d:02d}-120000" for d in range(1, 6)]
+        for n in names:
+            (base / n).mkdir(parents=True)
+            (base / n / "x.png").write_bytes(b"x")
+            for q in (base / n / "x.png", base / n):
+                os.utime(q, (1000, 1000))
+        subprocess.run(["git", "init", "-q", td], check=True)
+        subprocess.run(["git", "-C", td, "add", f"e2e-shots/{names[0]}"], check=True)
+        removed = mod.prune_shot_runs(base, keep=2)
+        ok &= check("retensi: run ter-track git dilewati, run tak ter-track tetap dipangkas",
+                    names[0] not in removed and (base / names[0]).is_dir()
+                    and removed == names[1:4] and mod.git_tracked_children(base) == {names[0]})
+    with tempfile.TemporaryDirectory() as td2:
+        ok &= check("git_tracked_children: bukan repo -> set kosong",
+                    mod.git_tracked_children(td2) == set())
     return ok
 
 

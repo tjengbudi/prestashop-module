@@ -1182,6 +1182,10 @@ def test_unmerged_lens_warning():
         (Path(m) / "mymod.php").write_text("<?php // ditambal dari temuan lensa\n",
                                            encoding="utf-8")
         rc, err = _run_main(base + ["--session", SESSION], ShardChild(names))
+        ok &= check("isi berubah, tanpa bukti lensa diluncurkan -> CATATAN (bukan PERINGATAN)",
+                    "CATATAN: ronde lensa Lapis 3" in err and "PERINGATAN: ronde lensa" not in err)
+        Path(pl.lens_path(rep, "mymod", "sec", old_fp, SESSION)).write_text("{}", encoding="utf-8")
+        rc, err = _run_main(base + ["--session", SESSION], ShardChild(names))
         ok &= check("isi berubah sesudah ronde diminta, belum digabung -> PERINGATAN + path "
                     "kembalian bercap isi lama + lenses_merge",
                     f"PERINGATAN: ronde lensa Lapis 3 atas isi {old_fp[:16]}" in err
@@ -1795,10 +1799,17 @@ def test_e2e_ac3():
                     sorted(p.name for p in Path(rep).glob("*.jsonl"))
                     == ["mymod-e2e-9.1-chromium.jsonl", "mymod-e2e-9.1-firefox.jsonl"])
         ok &= check("AC3: tak ada <module>-e2e*.json", _no_layer_files(rep))
+        cells = line.pop("cells", None) or {}
         ok &= check("baris output: ran, appended, fingerprint = source_fingerprint sekarang",
                     line == {"e2e_status": "ran", "reason": None,
                              "appended": ["9.1:chromium", "9.1:firefox"],
                              "source_fingerprint": PL.source_fingerprint(m, rep)})
+        ok &= check("baris output: cells = vonis per sel run ini + path histori .jsonl-nya",
+                    sorted(cells) == ["9.1:chromium", "9.1:firefox"]
+                    and all(c["history"].endswith(f"mymod-e2e-{k.replace(':', '-')}.jsonl")
+                            and Path(c["history"]).is_file()
+                            and c["state"] == _hist(rep, *k.split(":"))[-1]["state"]
+                            for k, c in cells.items()))
         ok &= check("baris output adalah satu-satunya isi stdout", len(out.strip().splitlines()) == 1)
     return ok
 
@@ -1999,7 +2010,8 @@ def test_e2e_child_exit2():
                                          == ("not-run", False, "input-error after 1.7.8")
                                          for r in nr))
         ok &= check("anak exit 2 -> baris output ran, appended = sel not-run",
-                    _line(out) == {"e2e_status": "ran", "reason": None,
+                    {k: v for k, v in _line(out).items() if k != "cells"}
+                    == {"e2e_status": "ran", "reason": None,
                                    "appended": ["8.1:chromium", "9.1:firefox"],
                                    "source_fingerprint": PL.source_fingerprint(m, rep)})
         ok &= check("anak exit 2 -> log versi antre = satu baris DONE rc=not-run <reason>",
@@ -2226,7 +2238,8 @@ def test_e2e_screenshots_line():
                     and Path(got[0]).parent == Path(shots))
         ok &= check("semua anak menerima folder berstempel yang SAMA", len(set(got)) == 1)
         ok &= check("baris output tetap berbentuk kontrak",
-                    set(_line(out)) == {"e2e_status", "reason", "appended", "source_fingerprint"})
+                    set(_line(out)) == {"e2e_status", "reason", "appended", "cells",
+                                        "source_fingerprint"})
     return ok
 
 

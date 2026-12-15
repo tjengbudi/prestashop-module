@@ -73,8 +73,10 @@ import os
 import re
 import secrets
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -253,6 +255,109 @@ def e2e_code_fingerprint(module_dir, reports_dir=None, extra_modules=None, class
         ["extra", e["name"], source_fingerprint(e["path"], scope="layers")]
         for e in sorted(extra_modules, key=lambda e: e["name"])]
     return _fingerprint_of(parts)
+
+
+def e2e_browser_mode(config_path):
+    """psm_e2e_browser_mode dari --config: `shared` atau (default/absen/tak terbaca) `isolated` —
+    menentukan nama log kemajuan E2E: per versi (shared) atau per SEL (isolated,
+    ps-run-layer.e2e_progress_file). Validasi ketatnya milik ps-run-layer."""
+    try:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8")) if config_path else {}
+    except (OSError, json.JSONDecodeError):
+        return "isolated"
+    mode = cfg.get("psm_e2e_browser_mode") if isinstance(cfg, dict) else None
+    return "shared" if str(mode or "").strip() == "shared" else "isolated"
+
+
+def non_evidence_e2e_files(reports_dir, module_name):
+    """`<module>-e2e-*.json` di reports dir: BUKAN bukti (format lama per-versi / output -o ad-hoc;
+    agregat tak membacanya — bukti Lapis 4 = histori `<module>-e2e-<ver>-<browser>.jsonl`,
+    tampilan = `<module>-e2e.json`). pengiriman 2026-12-15: `-e2e-9.1.json` 24 Nov (12 temuan
+    lama) dibaca tiga kali sebagai hasil run, ~7 menit."""
+    try:
+        return sorted(f.name for f in Path(reports_dir).glob(f"{module_name}-e2e-*.json")
+                      if f.is_file())
+    except OSError:
+        return []
+
+
+def git_dirty(path):
+    """`git status --porcelain` atas `path` (path relatif akar repo) -> [baris], atau None bila
+    bukan repo / git tak ada. Best-effort."""
+    try:
+        cp = subprocess.run(["git", "-C", str(path), "status", "--porcelain",
+                             "--untracked-files=all", "--", "."],
+                            capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if cp.returncode != 0:
+        return None
+    return [ln for ln in cp.stdout.splitlines() if ln.strip()]
+
+
+def session_start_path(reports_dir, module_name):
+    return Path(reports_dir) / f"{module_name}-session-start.json"
+
+
+def record_session_start(reports_dir, module_name, module_dir, session):
+    """Plan PERTAMA sebuah sesi mencatat keadaan worktree module (`git status`) sebelum sesi
+    menyentuh apa pun -> dict yang tersimpan. paymentconfirmation 2026-12-15: tambalan sesi lain
+    yang belum di-commit ikut masuk commit sesi ini atas namanya. ps-wrap-up memakai catatan ini
+    untuk `commit_scope` (berubah sesi ini vs sudah kotor sebelum sesi)."""
+    path = session_start_path(reports_dir, module_name)
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(cur, dict) and cur.get("session") == session:
+            return cur
+    except (OSError, json.JSONDecodeError):
+        pass
+    rec = {"session": session,
+           "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "git_dirty": git_dirty(module_dir)}
+    try:
+        path.write_text(json.dumps(rec, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return rec
+
+
+PROJECT_CONFIG_FILES = ("config.yaml", "config.user.yaml")  # masukan resolve-psm-config.py
+
+
+def stale_config_note(config_path, module_path=None):
+    """PERINGATAN bila `_bmad/config.yaml`/`config.user.yaml` project lebih baru dari salinan
+    `--config` (psm-config.json) -> None bila segar/tak terlacak. whatsappchat 2026-12-15:
+    psm_incremental_classes diaktifkan 14:01, sesi terus memakai psm-config.json 12:19 -> kelas
+    baru tak pernah berlaku. Project = leluhur pertama (dari --config, lalu module) yang punya
+    `_bmad/config.yaml`."""
+    if not config_path:
+        return None
+    cfg = Path(config_path)
+    try:
+        cfg_mtime = cfg.stat().st_mtime
+    except OSError:
+        return None
+    root = None
+    for start in (cfg.resolve().parent, Path(module_path).resolve() if module_path else None):
+        for d in ([start, *start.parents] if start else []):
+            if (d / "_bmad" / "config.yaml").is_file():
+                root = d
+                break
+        if root:
+            break
+    if root is None:
+        return None
+    newer = [(f, (root / "_bmad" / f).stat().st_mtime) for f in PROJECT_CONFIG_FILES
+             if (root / "_bmad" / f).is_file()
+             and (root / "_bmad" / f).stat().st_mtime > cfg_mtime + 1]
+    if not newer:
+        return None
+    when = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
+    files = ", ".join(f"_bmad/{f} ({when(t)})" for f, t in newer)
+    resolver = Path(__file__).resolve().parents[2] / "psm-setup" / "scripts" / "resolve-psm-config.py"
+    return (f"PERINGATAN: config project berubah sesudah {cfg} dibuat ({when(cfg_mtime)}): "
+            f"{files} — setelan barunya belum berlaku. Resolve ulang dulu: uv run {resolver} "
+            f"--project-root {root} > {cfg}")
 
 
 def config_extra_modules(config_path):
@@ -736,6 +841,23 @@ def is_scenario_spec(rel):
     (tak rekursif — fixture di sub-folder bukan spec)."""
     tail = rel[len(SCENARIO_SPEC_DIR):] if rel.startswith(SCENARIO_SPEC_DIR) else ""
     return bool(tail) and "/" not in tail and tail.endswith(".json")
+
+
+def has_scenario_specs(module_dir):
+    """Module mengapalkan spec Lapis 5 (`tests/scenarios/*.json`, aturan yang sama dgn
+    discover_scenarios & ps-wrap-up)? Tanpa spec Lapis 5 tak menggerbang (ps-aggregate) dan run-nya
+    cuma menghasilkan galat 'tak menilai apa pun' -> plan tak menyuruh menjalankannya."""
+    d = Path(module_dir) / "tests" / "scenarios"
+    return d.is_dir() and any(f.is_file() for f in d.glob("*.json"))
+
+
+def scenario_not_applicable(path):
+    """Entri plan Lapis 5 untuk module tanpa spec: reuse (tak pernah masuk `rerun`/perintah run).
+    paymentconfirmation 2026-12-15: plan terus mendaftar `scenario` basi untuk module tanpa
+    skenario -> boot container yang tak membuktikan apa pun."""
+    return {"reuse": True, "not_applicable": True, "path": str(path),
+            "reason": "module tanpa spec tests/scenarios/*.json — Lapis 5 tak berlaku "
+                      "(tak menggerbang; tak perlu dijalankan)"}
 
 
 def scenario_subset(entry, old_manifest, new_manifest):
@@ -1682,7 +1804,8 @@ def prov_for(layer, versions, ruleset, tag_map):
 
 
 def plan_per_version(reports_dir, module_name, requested, src_mtime, rel, ruleset, tag_map, *,
-                     e2e_cells, current=None, release_session=None, shadow_ctx=None):
+                     e2e_cells, current=None, release_session=None, shadow_ctx=None,
+                     scenario_na=False):
     """Vonis reuse/rerun tiap (lapis, versi) atas file per-versi, tiap versi DINILAI SENDIRI.
 
     Inti siklus version-first: file per-versi 9.1 yang basi tak menyeret file 8.1 yang segar ke
@@ -1703,6 +1826,9 @@ def plan_per_version(reports_dir, module_name, requested, src_mtime, rel, rulese
                 layers[layer] = dict(e2e_cells.get(ver) or {})
                 continue
             path = per_version_path(reports_dir, module_name, layer, ver)
+            if layer == "scenario" and scenario_na:
+                layers[layer] = scenario_not_applicable(path)
+                continue
             layers[layer] = plan_layer(path, [ver], src_mtime, rel,
                                        provenance=prov_for(layer, [ver], ruleset, tag_map),
                                        current=current, release_session=release_session)
@@ -1738,6 +1864,20 @@ def canonical_e2e_layer(e2e_cells):
     return out
 
 
+def mirror_adversarial(per_version, adversarial):
+    """`per_version[V].layers.adversarial` = cermin status Lapis 3 KANONIK (satu review
+    lintas-versi; file per-versi tak pernah ada) dan `rerun` V memuatnya hanya bila review
+    kanonik tak reuse. Dulu menunjuk `<module>-adversarial-<V>.json` ("file lapis belum ada"),
+    jadi `rerun` selalu memuat adversarial walau `adversarial.reuse` true (midtrans
+    2026-12-15: agen bingung di plan terakhir)."""
+    for entry in per_version.values():
+        entry["layers"]["adversarial"] = {
+            "reuse": bool(adversarial.get("reuse")), "canonical": True,
+            "path": adversarial.get("path"),
+            "reason": f"cermin `adversarial` top-level: {adversarial.get('reason')}"}
+        entry["rerun"] = _rerun_list(entry["layers"])
+
+
 def per_version_rollup(per_version, e2e_cells):
     """Roll-up Fase 2: `all_reuse` + matriks (lapis, versi[, browser]) yang masih rerun.
 
@@ -1753,8 +1893,8 @@ def per_version_rollup(per_version, e2e_cells):
     Entri lapis non-e2e dibatasi versi di `per_version` (--versions), urut versi lalu LAYERS.
     Entri `e2e` menyusul, meliputi SETIAP sel terkonfigurasi di `e2e_cells` yang tak punya
     bukti lulus, berapa pun --versions (urut versi numerik lalu psm_e2e_browsers), dan
-    membawa `browser` + `reason`. `all_reuse` = tiap `per_version[V].rerun` kosong —
-    informatif saja (mode per-versi selalu memuat `adversarial`).
+    membawa `browser` + `reason`. `all_reuse` = tiap `per_version[V].rerun` kosong
+    (`adversarial` di sana = cermin status kanonik, mirror_adversarial).
     """
     matrix = []
     for ver, entry in per_version.items():
@@ -1817,7 +1957,7 @@ def _scenario_shape_notes(payload, ver):
             for i, sc in enumerate(scen) if "steps" in sc and not _list_of_objects(sc["steps"])]
 
 
-def version_clean(reports_dir, module_name, ver):
+def version_clean(reports_dir, module_name, ver, skip=()):
     """`per_version[V].clean` untuk V yang phase1_reuse-nya true: tak satu pun file per-versi
     Lapis 1, 2, 5 V memuat temuan pemblokir (severity `error`) menurut fungsi lapis
     ps-aggregate; lapis inconclusive tanpa temuan seperti itu = bersih.
@@ -1831,6 +1971,8 @@ def version_clean(reports_dir, module_name, ver):
                 "scenario": agg.scenario_layer}
     blocking = False
     for layer, keys in CLEAN_LAYERS:
+        if layer in skip:  # Lapis 5 tak berlaku (module tanpa spec): tak ada file yang dinilai
+            continue
         path = per_version_path(reports_dir, module_name, layer, ver)
         try:
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -1923,6 +2065,14 @@ def lens_files(reports_dir, module_name, layers_fp, session):
 LENS_INDEX_DIR = "psm-lens-index"   # di temp sistem: DI LUAR folder laporan (konteks bersih lensa)
 
 
+CORE_SRC_DIR = "psm-core"
+
+
+def core_src_dir(tag):
+    """Folder salinan source core PrestaShop image flashlight `<tag>` (ps-core-src.py)."""
+    return Path(tempfile.gettempdir()) / CORE_SRC_DIR / tag
+
+
 def lens_index_files(module_name, layers_fp):
     """{lensa: path indeks} — cermin ps-lens-index.index_path; tag = 16 hex awal fingerprint isi,
     jadi indeks dipakai ulang selama isi module tak berubah."""
@@ -1954,6 +2104,20 @@ DELTA_MAX_RATIO = 0.25       # atau > 25% baris source teks berubah -> review pe
 
 def snapshot_root(reports_dir, module_name):
     return Path(reports_dir) / SNAPSHOT_DIR / module_name
+
+
+def ignore_snapshot_dir(reports_dir):
+    """`<reports>/psm-adversarial-base/.gitignore` = `*`: salinan source scratch tak pernah ikut
+    `git add` walau folder laporan di-track (paymentconfirmation 2026-12-15: 316 file, 3,5 MB
+    tersapu commit, agen reset dua kali). Best-effort."""
+    gi = Path(reports_dir) / SNAPSHOT_DIR / ".gitignore"
+    try:
+        if not gi.is_file():
+            gi.parent.mkdir(parents=True, exist_ok=True)
+            gi.write_text("# scratch psm-validate (snapshot dasar lensa Lapis 3) — jangan di-commit\n*\n",
+                          encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _snapshotable(rel):
@@ -2038,17 +2202,25 @@ def unmerged_lens_round(reports_dir, module_name, session, current_fp):
         return None
     fp, t = newest
     files = {lens: str(lens_path(reports_dir, module_name, lens, fp, session)) for lens in LENSES}
+    written = sorted(lens for lens, f in files.items() if Path(f).is_file())
+    # Bukti lensa benar-benar diluncurkan: indeks kanonik isi itu (next_commands.lens_index)
+    # atau kembalian yang sudah tertulis. Tanpa bukti = plan hanya diinspeksi lalu module
+    # diedit (whatsappchat 15:03/15:16) -> catatan lunak, bukan PERINGATAN.
+    launched = bool(written) or any(Path(f).is_file()
+                                    for f in lens_index_files(module_name, fp).values())
     return {"layers_fingerprint": fp,
             "spawned_at": datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds"),
-            "lens_files": files,
-            "written": sorted(lens for lens, f in files.items() if Path(f).is_file())}
+            "lens_files": files, "written": written, "launched": launched}
 
 
 def unmerged_round_note(info, merge_cmd):
     """Kalimat peringatan untuk unmerged_lens_round (plan & ps-run-layer memakai yang sama)."""
     written = ", ".join(info["written"]) or "belum ada"
     paths = "; ".join(f"{k}={v}" for k, v in info["lens_files"].items())
-    return (f"PERINGATAN: ronde lensa Lapis 3 atas isi {info['layers_fingerprint'][:16]} (plan "
+    head = ("PERINGATAN: ronde lensa Lapis 3" if info.get("launched", True)
+            else "CATATAN: ronde lensa Lapis 3 (tak ada tanda lensanya diluncurkan: indeks "
+                 "kanonik & kembalian tak ada)")
+    return (f"{head} atas isi {info['layers_fingerprint'][:16]} (plan "
             f"memintanya {info['spawned_at']}) belum digabung, dan isi module sudah berubah sejak "
             f"itu. Bila lensanya sudah diluncurkan: tulis keempat kembaliannya APA ADANYA ke "
             f"{paths} (sudah tertulis: {written}), lalu jalankan {merge_cmd} — wrap-up "
@@ -2094,6 +2266,8 @@ def save_review_snapshot(module_dir, reports_dir, module_name, layers_fp, sessio
     if fp != layers_fp:
         return None  # isi berubah sejak lensa di-spawn: tak ada snapshot yang jujur
     root = Path(root) if root is not None else snapshot_root(reports_dir, module_name)
+    if root.parent.name == SNAPSHOT_DIR:
+        ignore_snapshot_dir(root.parent.parent)
     tmp = root.with_name(root.name + f".tmp-{os.getpid()}")
     shutil.rmtree(tmp, ignore_errors=True)
     (tmp / "files").mkdir(parents=True)
@@ -2154,9 +2328,35 @@ def _read_lines(path):
         return []
 
 
-def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed):
+def carried_findings(findings, module_name, files, session, base_fp):
+    """{lensa: [temuan]} yang akan DIBAWA ronde delta (aturan Gabung 6: review dasar sesi ini, di
+    luar hunk) — lokasi sudah digeser. Pengelompokan dari awalan id `adv-<lensa>-`; tanpa awalan
+    lensa = tak dikirim ke lensa mana pun (tetap dibawa)."""
+    out = {}
+    for f in findings or []:
+        if not (isinstance(f, dict) and f.get("origin") != "visual"
+                and f.get("session") == session and f.get("layers_fingerprint") == base_fp):
+            continue
+        action, where = remap_location(f.get("location"), module_name, files)
+        lens = next((x for x in LENSES if str(f.get("id", "")).startswith(f"adv-{x}-")), None)
+        if action == "keep" and lens:
+            out.setdefault(lens, []).append(
+                {k: f[k] for k in ("id", "severity", "message", "fix", "versions") if k in f}
+                | {"location": where})
+    return out
+
+
+def carried_path(reports_dir, module_name, layers_fp, lens):
+    return Path(reports_dir) / f"{module_name}-adversarial-delta-{layers_fp[:16]}-carried-{lens}.json"
+
+
+def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed, findings=None):
     """(delta_info, None) bila review ulang cukup atas diff; (None, alasan) bila harus penuh.
-    Menulis `<module>-adversarial-delta-<fp16>.diff` (unified, konteks 3) dan `.json` (hunk)."""
+    Menulis `<module>-adversarial-delta-<fp16>.diff` (unified, konteks 3) dan `.json` (hunk), plus
+    `…-carried-<lensa>.json` per lensa yang punya temuan yang akan dibawa (`carried_files`):
+    lensa delta menilai apakah diff menyelesaikannya dan boleh mengembalikan `resolved`.
+    paymentconfirmation 2026-12-15: temuan yang sudah ditambal (tambalannya di luar hunk lokasi
+    temuan) dibawa terus -> 2 ronde ekstra, ~27 menit."""
     import difflib
     if not isinstance(reviewed, dict) or reviewed.get("session") != session:
         return None, "tak ada review penuh sesi ini"
@@ -2190,12 +2390,23 @@ def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewe
         return None, f"diff terlalu besar ({changed_lines} baris berubah dari {total})"
     diff_path, meta_path = delta_paths(reports_dir, module_name, layers_fp)
     for old_file in Path(reports_dir).glob(f"{module_name}-adversarial-delta-*"):
-        if old_file not in (diff_path, meta_path):
+        if not old_file.name.startswith(f"{module_name}-adversarial-delta-{layers_fp[:16]}"):
             old_file.unlink(missing_ok=True)   # hanya delta isi sekarang yang bermakna
     diff_path.write_text("\n".join(diff_parts) + "\n", encoding="utf-8")
-    info = {"base_layers_fingerprint": reviewed.get("layers_fingerprint"), "base_session": session,
+    base_fp = reviewed.get("layers_fingerprint")
+    carried = carried_findings(findings, module_name, files, session, base_fp)
+    carried_files = {}
+    for lens in LENSES:
+        cp = carried_path(reports_dir, module_name, layers_fp, lens)
+        if carried.get(lens):
+            cp.write_text(json.dumps({"carried": carried[lens]}, indent=1, ensure_ascii=False),
+                          encoding="utf-8")
+            carried_files[lens] = str(cp)
+        else:
+            cp.unlink(missing_ok=True)
+    info = {"base_layers_fingerprint": base_fp, "base_session": session,
             "layers_fingerprint": layers_fp, "changed_lines": changed_lines, "files": files,
-            "diff_path": str(diff_path)}
+            "diff_path": str(diff_path), "carried_files": carried_files}
     meta_path.write_text(json.dumps(info, indent=1), encoding="utf-8")
     return info, None
 
@@ -2248,7 +2459,13 @@ def remap_location(location, module_name, files):
     end_m = re.match(r"^-(\d+)", m.group("rest") or "")
     end = max(line, int(end_m.group(1))) if end_m else line
     for o_start, o_len, _n_start, n_len in sorted(info["hunks"]):
-        if o_len and o_start <= end and line < o_start + o_len:
+        # Hunk ganti/hapus menimpa baris lama [o_start, o_start+o_len); sisipan murni (o_len 0)
+        # masuk SEBELUM baris lama o_start, jadi ia di dalam rentang bila line < o_start <= end.
+        # Dulu sisipan di tengah rentang tak dihitung: temuan yang diperbaiki dgn menyisipkan
+        # baris tetap terbawa, dan orkestrator menyunting kosmetik demi menyentuh barisnya
+        # (whatsappchat & paymentconfirmation, Des 2026).
+        if (o_len and o_start <= end and line < o_start + o_len) or (
+                not o_len and line < o_start <= end):
             return "drop", f"baris {line}{f'-{end}' if end != line else ''} bersinggungan dengan hunk yang berubah"
         if line >= o_start + o_len:      # hunk seluruhnya sebelum baris ini (sisipan murni: o_len 0)
             shift += n_len - o_len
@@ -2258,6 +2475,37 @@ def remap_location(location, module_name, files):
 def _shift_range(rest, shift):
     m = re.match(r"^-(\d+)(.*)$", rest or "")
     return f"-{int(m.group(1)) + shift}{m.group(2)}" if m else (rest or "")
+
+
+PREVIOUS_SESSION_MAX_AGE = 6 * 3600
+
+
+def previous_session(path, session, now=None):
+    """Review Lapis 3 terakhir dari sesi LAIN yang masih baru -> {session, reviewed_at} atau None.
+    pengiriman 2026-12-15: token sesi hilang sesudah kompaksi, agen mencetak token baru, plan
+    menjawab "tak ada review penuh sesi ini" -> 4 lensa penuh (~15-20 menit) padahal ronde delta
+    atas review sesi yang sama cukup. Petunjuk ini memberi token lamanya untuk dipulihkan."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        mtime = Path(path).stat().st_mtime
+    except (OSError, json.JSONDecodeError):
+        return None
+    reviewed = data.get("reviewed") if isinstance(data, dict) else None
+    prev = reviewed.get("session") if isinstance(reviewed, dict) else None
+    now = time.time() if now is None else now
+    if not (isinstance(prev, str) and valid_session(prev) and prev != session
+            and now - mtime <= PREVIOUS_SESSION_MAX_AGE):
+        return None
+    return {"session": prev,
+            "reviewed_at": datetime.fromtimestamp(mtime, timezone.utc).isoformat(timespec="seconds")}
+
+
+def previous_session_note(info, plan_cmd_hint="--session"):
+    return (f"PERINGATAN: review Lapis 3 terakhir milik sesi {info['session']} "
+            f"({info['reviewed_at']}), bukan sesi ini. Bila token sesi hilang (mis. sesudah "
+            f"kompaksi) dan review itu milik percakapan ini: JANGAN spawn lensa penuh — ulangi plan "
+            f"dengan {plan_cmd_hint} {info['session']} (ronde delta, bukti sesi itu tetap berlaku). "
+            f"Abaikan bila ini memang sesi baru.")
 
 
 def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, layers_fp, session,
@@ -2289,6 +2537,7 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
         if got != multistore:
             entry.update(reuse=False, reason=f"keputusan multistore review ({got or 'absen'}) "
                                              f"!= keputusan efektif ({multistore})")
+    entry["previous_session"] = None if entry["reuse"] else previous_session(path, session)
     # Dinilai SEBELUM snapshot spawn baru disimpan: sesudahnya snapshot terbaru = isi sekarang.
     entry["unmerged_round"] = unmerged_lens_round(reports_dir, module_name, session, layers_fp)
     pending = pending_lenses(reports_dir, module_name, layers_fp, session)
@@ -2309,10 +2558,12 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
         delta = read_delta(reports_dir, module_name, layers_fp) if pending else None
         if delta is None and not pending:
             try:
-                reviewed = json.loads(path.read_text(encoding="utf-8")).get("reviewed")
+                prev = json.loads(path.read_text(encoding="utf-8"))
+                reviewed, prev_findings = prev.get("reviewed"), prev.get("findings")
             except (OSError, json.JSONDecodeError, AttributeError):
-                reviewed = None
-            delta, why = plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed)
+                reviewed, prev_findings = None, None
+            delta, why = plan_delta(module_dir, reports_dir, module_name, layers_fp, session,
+                                    reviewed, prev_findings)
         elif delta is None:
             why = "lensa yang tertunda di-spawn penuh"
         if delta is not None:
@@ -2451,9 +2702,15 @@ def build_next_commands(ctx, per_version, tier, adversarial):
                               if interactive else [])
         if passthrough:
             args += ["--", *passthrough]
-        vers = list(dict.fromkeys(split_cell(x)[0] for x in tier["e2e_next_cells"]))
+        # Mode isolated menulis log per SEL (`-e2e-<ver>-<engine>.progress.log`), shared per versi.
+        # Dulu watch selalu per versi: di isolated ia menonton file yang tak pernah ditulis ->
+        # `STALL sunyi` palsu lalu job dihentikan tangan (paymentconfirmation, Des 2026).
+        if ctx.get("e2e_browser_mode", "isolated") == "shared":
+            units = list(dict.fromkeys(split_cell(x)[0] for x in tier["e2e_next_cells"]))
+        else:
+            units = ["-".join(split_cell(x)) for x in tier["e2e_next_cells"]]
         out["e2e"] = {"cmd": _cmd("ps-run-layer.py", *args),
-                      "watch": _watch_cmd(r, m, [("e2e", v) for v in vers])}
+                      "watch": _watch_cmd(r, m, [("e2e", u) for u in units])}
     else:
         out["e2e"] = None
 
@@ -2468,6 +2725,23 @@ def build_next_commands(ctx, per_version, tier, adversarial):
     else:
         out["lenses_merge"] = out["wrap_up"] = None
     out["lens_files"] = adversarial["lens_files"]
+    # Simpan kembalian tiap lensa (ps-lens-save.py): ekstrak JSON-nya, cek bentuk + identitas
+    # (id adv-<lensa>-, location ada di module), tulis ke lens_files — kembalian dikirim lewat stdin.
+    out["lens_save"] = {lens: _cmd("ps-lens-save.py", m, "--lens", lens, "--to", path,
+                                   *(["--config", ctx["config"]] if ctx.get("config") else []),
+                                   "--from", "-")
+                        for lens, path in (adversarial.get("lens_files") or {}).items()}
+    # Cacat visual Lapis 4 -> visual-pending (ps-visual-save.py): satu perintah per sel; temuan
+    # lewat stdin, session & fingerprint dari rekaman terbaru sel itu (bukan diketik).
+    out["visual_save"] = {cell: _cmd("ps-visual-save.py", m, "--reports-dir", r, "--session", t,
+                                     *(["--config", c] if c else []), "--cell", cell,
+                                     "--from", "-")
+                          for cell in ctx.get("cells") or []}
+    # Source core per versi target (ps-core-src.py, dari image flashlight lokal): path-nya
+    # (adversarial.core_src_dirs) masuk prompt lensa — verifikasi core dgn grep, bukan web.
+    out["core_src"] = (_cmd("ps-core-src.py", "--versions", ",".join(ctx["requested"]),
+                            *(["--config", c] if c else []), *tags)
+                       if adversarial.get("spawn") else None)
     # Indeks per lensa (ps-lens-index.py): dibuat sebelum spawn, path-nya masuk prompt lensa.
     out["lens_index"] = (_cmd("ps-lens-index.py", m, "--out-dir",
                               str(Path(tempfile.gettempdir()) / LENS_INDEX_DIR),
@@ -2691,14 +2965,17 @@ def main(argv=None):
         pv = plan_per_version(args.reports_dir, module_dir.name, requested,
                               src_mtime, rel, ruleset, tag_map, e2e_cells=e2e_cells,
                               current=layers_fp, release_session=release_session,
-                              shadow_ctx=shadow_ctx)
+                              shadow_ctx=shadow_ctx, scenario_na=not has_scenario_specs(module_dir))
         # phase1_reuse per versi = tak ada lapis selain e2e/adversarial yang rerun; clean hanya
         # dimuat bila phase1_reuse V true (file Lapis 1/2/5 V lewat fungsi lapis ps-aggregate).
         try:
             for ver, entry in pv.items():
                 entry["phase1_reuse"] = phase1_reuse_of(entry["rerun"])
                 entry["clean"] = (entry["phase1_reuse"]
-                                  and version_clean(args.reports_dir, module_dir.name, ver))
+                                  and version_clean(args.reports_dir, module_dir.name, ver,
+                                                    skip=("scenario",)
+                                                    if entry["layers"]["scenario"]
+                                                    .get("not_applicable") else ()))
         except PlanInputError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -2711,10 +2988,15 @@ def main(argv=None):
                                          release_session=release_session,
                                          multistore=args.multistore, module_dir=module_dir,
                                          shadow_ctx=shadow_ctx)
+        mirror_adversarial(pv, adversarial)
+        adversarial["core_src_dirs"] = {v: str(core_src_dir(fl.resolve_tag(tag_map, v)))
+                                        for v in requested}
         ctx = {"module_path": args.module_path, "reports_dir": args.reports_dir,
                "session": args.session, "config": args.config, "release": bool(args.release),
                "headless": bool(args.headless), "multistore": args.multistore,
                "explicit": explicit, "requested": requested, "cfg_versions": cfg_versions,
+               "e2e_browser_mode": e2e_browser_mode(args.config),
+               "cells": [f"{v}:{b}" for v in requested for b in (e2e_cells.get(v) or {})],
                "host": host_version(requested, cfg_versions, tier.get("e2e_focus_cell"),
                                     args.host)}
         result = {"module": module_dir.name, "versions": requested,
@@ -2733,6 +3015,9 @@ def main(argv=None):
                 plans[layer] = canonical_e2e_layer(e2e_cells)
                 continue
             path = Path(args.reports_dir) / f"{module_dir.name}-{layer}.json"
+            if layer == "scenario" and not has_scenario_specs(module_dir):
+                plans[layer] = scenario_not_applicable(path)
+                continue
             plans[layer] = plan_layer(path, requested, src_mtime, rel,
                                       provenance=prov_for(layer, requested, ruleset, tag_map),
                                       current=layers_fp, release_session=release_session)
@@ -2748,6 +3033,8 @@ def main(argv=None):
             args.reports_dir, module_dir.name, requested, src_mtime, rel, layers_fp,
             args.session, release_session=release_session, multistore=args.multistore,
             module_dir=module_dir, shadow_ctx=shadow_ctx)
+        plans["adversarial"]["core_src_dirs"] = {
+            v: str(core_src_dir(fl.resolve_tag(tag_map, v))) for v in requested}
         plans["adversarial"]["lenses_merge"] = lenses_merge_cmd(
             args.module_path, args.reports_dir, args.session, args.config, args.multistore)
         rerun = [l for l in LAYERS if l != "e2e" and not plans[l]["reuse"]]
@@ -2772,8 +3059,25 @@ def main(argv=None):
                  or lenses_merge_cmd(args.module_path, args.reports_dir, args.session,
                                      args.config, args.multistore))
         note = unmerged_round_note(adv["unmerged_round"], merge)
-        result["warnings"] = [note]
+        result.setdefault("warnings", []).append(note)
         print(note, file=sys.stderr)
+    if adv.get("previous_session"):
+        note = previous_session_note(adv["previous_session"])
+        result.setdefault("warnings", []).append(note)
+        print(note, file=sys.stderr)
+    if args.session:
+        record_session_start(args.reports_dir, module_dir.name, module_dir, args.session)
+    legacy = non_evidence_e2e_files(args.reports_dir, module_dir.name)
+    if legacy:
+        result["e2e_non_evidence_files"] = legacy
+        print(f"CATATAN: {len(legacy)} file {module_dir.name}-e2e-*.json di reports dir BUKAN bukti "
+              f"(mis. {legacy[0]}) — jangan dibaca; hasil run E2E = baris `e2e_status.cells`, "
+              f"bukti = histori .jsonl per sel. Pindahkan/hapus bila tak diperlukan.",
+              file=sys.stderr)
+    stale = stale_config_note(args.config, args.module_path)
+    if stale:
+        result.setdefault("warnings", []).append(stale)
+        print(stale, file=sys.stderr)
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")

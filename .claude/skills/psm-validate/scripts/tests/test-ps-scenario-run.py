@@ -297,6 +297,20 @@ def main():
     ok &= check("galat stderr langkah `given` ikut tercatat walau stdout terisi",
                 any(s["phase"] == "given" and "syntax error" in s["detail"] for s in r["steps"]))
 
+    # --- detail langkah: noise Deprecated (ps_mbo/Guzzle) tak menenggelamkan sentinel ---
+    noise = "\n".join(f"PHP Deprecated:  GuzzleHttp\\Promise\\each() is deprecated in /x.php on line {i}"
+                      for i in range(80))
+    d = mod._step_detail(_CP(1, "PSM_NOT_PRICED_ABOVE_ZERO carrier=7", noise + "\nDeprecated: lain"))
+    ok &= check("detail: baris Deprecated dibuang & dihitung, sentinel stdout tetap terbaca",
+                "PSM_NOT_PRICED_ABOVE_ZERO" in d and "Guzzle" not in d
+                and d.startswith("[81 baris Deprecated dibuang]"))
+    d = mod._step_detail(_CP(1, "", "x" * 5000))
+    ok &= check("detail tanpa Deprecated: tetap ekor sepanjang batas", d == "x" * mod.DETAIL_LIMIT)
+    d = mod._step_detail(_CP(1, "y" * 5000, "Deprecated: a"))
+    ok &= check("detail panjang + Deprecated: tak melebihi batas, catatan di depan",
+                len(d) <= mod.DETAIL_LIMIT and d.startswith("[1 baris Deprecated dibuang]")
+                and d.endswith("y"))
+
     # --- guard abort-core: console mati di core bukan kegagalan produk ---
     calls, restore = _install_fakes([("prestashop:module", _CP(1, "Notice: Undefined index: number_upgraded")),
                                      ("-N -B", _CP(0, "0"))])

@@ -98,7 +98,12 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
 
 **Isi prompt tiap subagent** — hanya ini, tak lebih:
 
-- path module dan versi target (juga saat cakupan dipersempit);
+- path module dan versi target **sebagai daftar token persis** (juga saat cakupan dipersempit),
+  mis. `versi target (satu-satunya token sah di "versions", top-level maupun per temuan; bentuk
+  major "8" juga sah): ["1.7.8", "8.1", "9.1"]`. Versi di luar daftar (1.6, 7.x, `PS8`, rentang
+  `1.7-9`) membuat kembalian ditolak (exit 2) — sebut versi lain di `message` bila relevan.
+  paymentconfirmation 2026-12-15: lensa `xver` menandai temuan dengan versi di luar target,
+  ditolak, diulang 11 menit;
 - **nama lensanya** (satu dari empat di atas) dan perintah membaca file ini:
   sikap, lensa itu, "Multistore (shop scoping)", "Aturan peninjau", dan "Bentuk kembalian";
 - `{project-root}/_bmad/psm/memory/ecommerce/adversarial-checks.md` bila ada, sebagai
@@ -114,8 +119,18 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   review penuh atas module ini sudah dilakukan di sesi ini; tinjau HANYA perubahan di diff itu —
   hunk yang berubah, plus kode yang memanggil atau dipanggil hunk itu sejauh perlu untuk menilai
   akibatnya (buka source di sana). Temuan wajib berada di kode yang berubah atau disebabkan
-  olehnya; jangan melaporkan ulang hal di luar itu. Bentuk kembalian sama. Mode `full` → baris ini
-  tak ditulis;
+  olehnya; jangan melaporkan ulang hal di luar itu. Bentuk kembalian sama. Bila
+  `adversarial.delta.carried_files[<lensa>]` ada: path itu juga, dengan perintah — ini temuan lensa
+  ini dari review sebelumnya yang akan **dibawa** (lokasi sudah digeser); untuk tiap temuan yang
+  diff ini terbukti menyelesaikan (baca source di lokasinya), kembalikan
+  `"resolved": [{"id": "<id persis>", "reason": "<bagian diff yang menyelesaikannya>"}]`; yang tak
+  terbukti selesai jangan disebut. Hanya file lensa itu sendiri — jangan beri lensa lain temuan
+  lensa lain. Mode `full` → baris ini tak ditulis;
+- `adversarial.core_src_dirs` (versi → folder source core PrestaShop versi itu, dari
+  `next_commands.core_src`; isinya `classes/ controllers/ src/ config/`) dan perintah: verifikasi
+  signature, hook, dan perilaku core dengan grep/baca di folder itu — web hanya fallback bila
+  folder versi itu `null`, dan hanya untuk versi target. midtrans 2026-12-15: lensa xver tanpa ini
+  memakai 59 pencarian web + 14 HTTP 404 dan membaca branch `develop` (versi salah), ~15 menit;
 - `{project-root}/_bmad/psm/memory/projects/<module>.md` bila ada (konvensi module);
 - baris keputusan multistore efektif (SKILL.md > On Activation #3), persis salah satu:
   `multistore: ya (source: keputusan)`, `multistore: tidak (source: keputusan)`,
@@ -133,8 +148,11 @@ lensa lain. Satu kalimat "Lapis 1 hijau" saja sudah mencemari konteks yang dibay
 
 **Gabung (skrip: `next_commands.lenses_merge` di akhir Fase 0, `next_commands.wrap_up` bila Fase 2
 men-spawn).** Tulis tiap kembalian lensa **apa adanya** ke `adversarial.lens_files[<lensa>]` plan saat
-spawn — jangan menyunting, menggabung, atau menulis `<psm_reports_dir>/<module>-adversarial.json`
-sendiri. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap "Bentuk kembalian"
+spawn lewat `next_commands.lens_save[<lensa>]` (kembalian lensa ke stdin-nya; ia mengambil objek
+JSON terakhir ber-`findings`, menolak — exit 2, tak menulis — bentuk tak sah, id tanpa awalan
+`adv-<lensa>-`, atau `location` yang filenya tak ada di module) — jangan menyunting, menggabung,
+menulis lewat skrip sendiri, atau menulis `<psm_reports_dir>/<module>-adversarial.json` sendiri.
+Wrap-up menegakkan cek identitas yang sama saat menggabung. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap "Bentuk kembalian"
 (gagal = exit 2 menyebut lensanya, tak ada yang ditulis), menolak set yang belum lengkap tanpa
 `--inline`, lalu menerapkan aturan Gabung atas file adversarial yang ada:
 
@@ -157,7 +175,9 @@ sendiri. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap
    sesi ini, `layers_fingerprint` = `base_layers_fingerprint` delta — yang lokasinya di luar hunk
    dibawa dengan nomor baris digeser ke penomoran baru (`carried_by_delta: true`, dicap isi
    sekarang); yang di dalam hunk atau di file yang dihapus dibuang, karena lensa delta menilainya
-   ulang. `reviewed.mode` = `delta` + `base_layers_fingerprint`; review penuh = `mode: full`.
+   ulang. Temuan bawaan yang id-nya ada di `resolved` lensa delta (hanya ronde delta; id wajib
+   berawalan lensa itu) tak dibawa — dicatat di `reviewed.resolved_by_delta` (`id`, `reason`,
+   `location` lama). `reviewed.mode` = `delta` + `base_layers_fingerprint`; review penuh = `mode: full`.
    Sesudah tiap gabung, wrap-up menyimpan snapshot source teks yang baru ditinjau
    (`<psm_reports_dir>/psm-adversarial-base/<module>/`) sebagai dasar ronde delta berikutnya.
 
@@ -176,7 +196,10 @@ sendiri. `ps-wrap-up.py` (rincian: `--help`) memvalidasi tiap kembalian terhadap
    plan `warnings` + `adversarial.unmerged_round` (`layers_fingerprint`, `lens_files` bercap isi
    itu, `written`), dan `PERINGATAN: ronde lensa Lapis 3 …` di awal tiap run `ps-run-layer`
    ber-`--session`. Tanggapi sebelum apa pun: tulis kembalian ke `unmerged_round.lens_files` lalu
-   `lenses_merge` — atau abaikan bila lensanya memang tak pernah diluncurkan.
+   `lenses_merge` — atau abaikan bila lensanya memang tak pernah diluncurkan. Tanpa tanda
+   peluncuran (indeks kanonik isi itu dari `next_commands.lens_index` tak ada, kembalian belum
+   tertulis; `unmerged_round.launched` false) pesannya turun jadi `CATATAN: ronde lensa Lapis 3 …`
+   — plan yang cuma diinspeksi lalu module diedit (whatsappchat 2026-12-15) bukan ronde hangus.
 
 Kapan delta (ps-plan-layers, satu pemilik): review terakhir dari **sesi yang sama** dan snapshot-nya
 cocok, semua file yang berubah adalah source teks di luar `vendor/`/`node_modules/`, dan diff ≤ 600
@@ -233,6 +256,9 @@ Aturan kembalian yang ditegakkan skrip agregat (pelanggaran = exit 2, bukan voni
   di bawahnya; bentuk minor **tidak** menjangkau minor tetangganya — `"9.0"` tak lagi
   ikut memblok 9.1 (dan sebaliknya), jadi batasi ke minor hanya bila memang khas minor itu.
 - `findings` harus list of object.
+- Versi di luar target tak punya tempat di `versions` mana pun — tulis di `message`.
+- `resolved` (opsional, hanya ronde delta yang memberi `carried_files`): list
+  `{"id", "reason"}` — id temuan bawaan lensa ini (`adv-<lensa>-…`), reason tak kosong.
 
 `versions` top-level = cakupan yang kamu tinjau (beda dari `versions` per temuan =
 versi terpengaruh). Nyatakan JUJUR: versi yang tak kamu tinjau ditandai **tak konklusif**
