@@ -181,7 +181,8 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
 
 - **Cakupan run** = versi × browser pilihan On Activation langkah 2 (headless: semua sel di
   `<cfg>`). Sel di luarnya tetap wajib dan tak terbukti.
-- **Tier milik plan** (`ps-plan-layers.py --help`): tier 0 = `focus` (sel fokus), `cold-version`
+- **Tier milik plan** (`ps-plan-layers.py --help`): tier 0 = `focus` (sel fokus; bila ia jalan dingin
+  penuh — tanpa warm/failed-only, selalu di headless — sel se-versi lain yang gagal ikut serentak), `cold-version`
   (versi sel fokus × browser yang belum berbukti lulus atas isi sekarang, plus sel fokus), `cold-canary` (**grup canary** = versi canary × semua browser terkonfigurasi yang belum berbukti
   lulus, termasuk run canary pertama; satu container per sel, serentak, jadi waktunya = satu sel);
   tier 1 = `gate` (sel versi LAIN yang belum terbukti — versi canary tak pernah di-boot lagi di
@@ -317,7 +318,13 @@ diperbaiki **per versi** (dari `per_version[V]`), tapi run versi-versi itu tumpa
 1. **Lapis 1** basi di versi mana pun → `next_commands.static` (sekali, semua versi).
 2. **Tuan rumah H belum bersih** → jalankan tiap perintah `next_commands.host_layers` di latar
    (Lapis 2+5 H basi bersama = satu run gabungan, satu container) + `host_watch`; sesudah `ALL-DONE`, plan lagi. H tak
-   bersih → patch temuan pemblokir H (atau stop konvergensi), ulangi iterasi.
+   bersih → patch temuan pemblokir H (atau stop konvergensi), ulangi iterasi. Run yang gagal
+   mencetak sebabnya di stderr, satu baris per sebab: `GAGAL <lapis> <versi>: …` (error phpstan
+   + 3 pesan pertama, skenario gagal + langkah pertamanya, galat) — baca itu, buka file bukti
+   hanya untuk rincian; jangan merakit jq sendiri. Di run gabungan, error phpstan yang memblok
+   membuat skenario di container itu **dilewati** (Lapis 5 tak konklusif, galat `skenario
+   dilewati: …`): tambalannya toh membasikan Lapis 5 atas isi itu, dan plan sesudah patch
+   menjadwalkannya ulang (midtrans 2026-12-15: 29 skenario ~7,7 menit di atas 7 error phpstan).
 3. **H bersih** → serentak, di latar: langkah E2E tier 0 (`next_commands.e2e`, bila ada; `focus`,
    `cold-version`, `cold-canary`) **dan** Lapis 2/5 basi versi lain (`next_commands.other_layers`,
    semua versi lain sekaligus), masing-masing dengan watch-nya. Plan

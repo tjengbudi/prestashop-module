@@ -49,7 +49,8 @@ tanpa konteks bersih.
 ## Langkah E2E: berhenti di langkah tak bersih pertama
 
 Alur dua fase sama dengan interaktif (`references/run-phases.md`), tanpa operator: tak ada patch,
-tak ada tanya sebab infra, tak ada warm container — `e2e_warm` dan `e2e_scenarios` diabaikan
+tak ada tanya sebab infra, tak ada warm container — plan `--headless` memberi `e2e_warm: false` dan
+`e2e_scenarios: full` (langkah `focus` dingin penuh ikut men-drive sel se-versi lain yang gagal, serentak)
 (tak pernah `--warm` atau `--scenarios-from-failed`, tak pernah `--keep-warm`/`--use-warm` di
 passthrough), tiap run dingin dan skenario penuh, jadi tiap langkah meninggalkan bukti gate-grade.
 Penghentian keeper otomatis tiap run E2E tanpa `--warm` hanya menyasar keeper milik `--session`

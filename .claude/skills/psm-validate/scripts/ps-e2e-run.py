@@ -1764,7 +1764,7 @@ def run_steps(page, steps, ctx):
                 else:
                     ok, out = _exec_in_shop(exec_spec, code, int(exec_spec.get("timeout", 120)))
                     results.append(_res(action, bool(ok), True,
-                                        "php ok" if ok else f"php gagal: {str(out)[:160]}",
+                                        "php ok" if ok else f"php gagal: {php_fail_detail(out)}",
                                         "shop"))
             else:
                 # Backstop discover_scenarios: aksi tak dikenal TIDAK boleh terbaca lolos —
@@ -2750,6 +2750,24 @@ def _step_error(sub_phase, reason):
     return f"{sub_phase}: {' '.join(str(reason).split())[:200]}"
 
 
+DEPRECATED_LINE = re.compile(r"^\s*(?:PHP\s+)?Deprecated:")
+PHP_FAIL_DETAIL_LIMIT = 400
+
+
+def php_fail_detail(out, limit=PHP_FAIL_DETAIL_LIMIT):
+    """Detail langkah `php` yang gagal: baris `Deprecated:` dibuang (dihitung), sisanya dari
+    EKOR — fatal/exception PHP ada di akhir. paymentconfirmation 2026-12-15: 160 karakter pertama
+    hanya berisi Deprecated psshipping/Raven, sebab sebenarnya baru terlihat di sandbox buatan
+    agen (~10 menit). Pola sama dgn ps-scenario-run._step_detail."""
+    lines = str(out or "").splitlines()
+    keep = [ln for ln in lines if not DEPRECATED_LINE.match(ln)]
+    dropped = len(lines) - len(keep)
+    body = "\n".join(keep).strip()
+    note = f"[{dropped} baris Deprecated dibuang] " if dropped else ""
+    room = max(0, limit - len(note))
+    return note + (("…" + body[-(room - 1):]) if len(body) > room else body)
+
+
 def _exec_in_shop(exec_spec, code, timeout):
     """Jalankan potongan PHP (tanpa `<?php`) di container PS — infrastruktur langkah `php`.
 
@@ -2763,7 +2781,9 @@ def _exec_in_shop(exec_spec, code, timeout):
         cp = fl._exec(exec_spec, {"PSM_PHP_CODE": code}, 'php -r "$PSM_PHP_CODE"', timeout)
     except subprocess.TimeoutExpired:
         return False, f"timeout {timeout}s menjalankan php di container"
-    return cp.returncode == 0, ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+    # Ekor lebar: pemanggil (php_fail_detail) membuang Deprecated dulu baru memotong — dipotong
+    # 400 di sini, ekor itu bisa berisi Deprecated saja.
+    return cp.returncode == 0, ((cp.stdout or "") + (cp.stderr or "")).strip()[-20000:]
 
 
 # Satu entri SQL `given`: `{prefix}` diganti prefix tabel instalasi ($DBX dari DB_PRELUDE) di

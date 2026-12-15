@@ -3681,6 +3681,45 @@ def run_layers(args, versions, extra, log):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+FAILURE_LINES_PER_VERSION = 5
+
+
+def failure_lines(layer, pairs):
+    """Ringkasan SEBAB lapis 2/5 tak lolos per versi, dari payload anak -> [baris]. Dulu run
+    gagal hanya mencetak `ditulis:` + exit 1 dan agen merakit jq sendiri untuk mencari sebabnya,
+    kadang atas bentuk yang salah (midtrans 2026-12-15: `state: null, conclusive: null`)."""
+    out = []
+    for ver, payload in pairs:
+        res = ((payload or {}).get("versions") or {}).get(ver) or {}
+        if not isinstance(res, dict) or res.get("pass") is True:
+            continue
+        lines = [f"galat: {e}" for e in res.get("errors") or []]
+        if layer == "flashlight":
+            inst = res.get("install") or {}
+            if inst and inst.get("ok") is False:
+                lines.append("install module gagal")
+            cs = res.get("coding_standard") or {}
+            if cs.get("errors"):
+                msgs = cs.get("error_messages") or []
+                lines.append(f"phpstan {cs['errors']} error: " + "; ".join(
+                    f"{Path(str(m.get('file') or '')).name}:{m.get('line')} {m.get('message')}"
+                    for m in msgs[:3]) + (" …" if len(msgs) > 3 else ""))
+        elif layer == "scenario":
+            bad = [sc for sc in res.get("scenarios") or [] if isinstance(sc, dict) and not sc.get("ok")]
+            for sc in bad:
+                step = next((st for st in sc.get("steps") or [] if not st.get("ok")), {})
+                lines.append(f"skenario {sc.get('name')}: {step.get('phase', '?')} "
+                             f"{str(step.get('step') or '')[:60]} -> "
+                             f"{str(step.get('detail') or sc.get('note') or '')[:160]}")
+        if not lines:
+            continue
+        more = len(lines) - FAILURE_LINES_PER_VERSION
+        out += [f"GAGAL {layer} {ver}: {ln}" for ln in lines[:FAILURE_LINES_PER_VERSION]]
+        if more > 0:
+            out.append(f"GAGAL {layer} {ver}: … {more} lagi (rincian di file bukti)")
+    return out
+
+
 def settle_layer(args, layer, plan, codes, versions, *, agg, pl, mod_name, layers_fp,
                  layers_manifest, change_classes, started, log):
     """Bukti SATU lapis dari anak yang sudah selesai: tolak/gerbang bentuk, cap `evidence`,
@@ -3770,6 +3809,9 @@ def settle_layer(args, layer, plan, codes, versions, *, agg, pl, mod_name, layer
     for ver in missing:
         log(f"versi {ver}: tak menghasilkan bukti {layer} per-versi — dihilangkan dari file "
             "lapis (agregat menandainya tak konklusif, ready jatuh)")
+    if not result.get("pass") or missing:
+        for line in failure_lines(layer, pairs):
+            log(line)
     if missing:
         return 1, False
     return (0 if result.get("pass") else 1), False

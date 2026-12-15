@@ -1971,7 +1971,8 @@ def test_combined_with_scenarios():
     saved = {n: getattr(mod, n) for n in names}
 
     def run(*, install=install_out, residue="PSM_RESIDUE_OK", phpstan_timeout=False,
-            scenarios=(spec_ok,), healthy=True, bring_err=None, snap_ok=True):
+            scenarios=(spec_ok,), healthy=True, bring_err=None, snap_ok=True,
+            phpstan_out=phpstan_out):
         calls = []
 
         def fake_exec(session, env, inner, timeout):
@@ -2049,6 +2050,14 @@ def test_combined_with_scenarios():
         ok &= check("penjaga residu gagal: skenario TAK dijalankan, Lapis 5 galat (tak konklusif)",
                     "then" not in calls[:calls.index("|")] and sres["conclusive"] is False
                     and any("sisa phpstan" in e for e in sres["errors"]))
+        res, sres, _solo, calls = run(phpstan_out=phpstan_out.replace("PSM_PHPSTAN_GEN=1",
+                                                                      "PSM_PHPSTAN_GEN=0"))
+        ok &= check("phpstan error memblok (neon module): skenario dilewati, Lapis 5 tak konklusif "
+                    "menyebut jumlah error; Lapis 2 tetap dinilai",
+                    "then" not in calls[:calls.index("|")] and "residue" not in calls[:calls.index("|")]
+                    and res["coding_standard"]["errors"] == 2 and res["pass"] is False
+                    and sres["conclusive"] is False
+                    and any("2 error phpstan" in e for e in sres["errors"]))
         res, sres, _solo, calls = run(phpstan_timeout=True)
         ok &= check("phpstan timeout: Lapis 2 galat timeout, skenario tak jalan di container itu",
                     "then" not in calls[:calls.index("|")]

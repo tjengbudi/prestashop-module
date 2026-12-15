@@ -35,3 +35,11 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    bertahan lintas sesi (batasnya disebut skill pemanggil). Batas tercapai: berhenti, tulis
    diagnosis yang bertahan ke rencana, dan serahkan ke Budi (headless: `butuh intervensi`) — jangan
    berputar tanpa henti.
+7. **Vonis segar sebelum lolos atau commit.** Vonis berlaku hanya untuk isi yang divonis. Tepat
+   sebelum menyatakan lolos ke Budi, menulis status lolos ke rencana, atau menawarkan commit,
+   jalankan `next_commands.verdict_fresh` (`ps-verdict-fresh.py <module-path> --reports-dir
+   <dir> --config <cfg>`): exit 0 = vonis terbaru masih atas isi sekarang; exit 1 = basi (source
+   atau spec E2E berubah sesudahnya — `stale_scopes`, `changed_since_verdict`) → validasi ulang
+   lewat alur biasa (plan → lapis basi → wrap-up), baru nyatakan lolos. Paymentconfirmation
+   2026-12-15: marker controller admin dan enam spec E2E ditambah sesudah vonis `ready: true`,
+   lalu di-commit dengan vonis itu.

@@ -84,7 +84,7 @@ Bila ada error tersisa, **pisahkan dulu terhadap baseline** `ps-static-scan` dar
 
 **Batasi loop rancang-ulang → apply → validate ke 3 percobaan** (`verify_attempts` di `.psm-develop-plan.md`, kontrak pemanggil #6). Reset `verify_attempts` ke 0 saat rencana baru/revisi disetujui pasca-intervensi — cap membatasi satu loop rancang-ulang, bukan seumur hidup module.
 
-Ringkas ke Budi: fungsi apa yang ditambahkan, dan status lolos per versi. Setelah lolos, tawarkan satu commit untuk perubahan run ini (pesan menyebut fungsi yang ditambah) agar jaring undo run berikutnya mulai bersih (headless: jangan commit — catat ke memlog bahwa tree memuat perubahan ter-apply belum di-commit, dan sertakan fakta itu di return).
+Ringkas ke Budi: fungsi apa yang ditambahkan, dan status lolos per versi. Setelah lolos — dan `next_commands.verdict_fresh` exit 0 (kontrak pemanggil #7; basi → validasi ulang dulu) — tawarkan satu commit untuk perubahan run ini (pesan menyebut fungsi yang ditambah) agar jaring undo run berikutnya mulai bersih (headless: jangan commit — catat ke memlog bahwa tree memuat perubahan ter-apply belum di-commit, dan sertakan fakta itu di return).
 
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-develop --type decision --text "<satu baris>"` (auto-init bila belum ada; ada perbaikan jalur cepat → sertakan jumlahnya per kelas). Satu entri per run — ini bukan laporan; satu-satunya pengecualian: catatan skip di **Multistore**.
 

@@ -130,7 +130,12 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   `next_commands.core_src`; isinya `classes/ controllers/ src/ config/`) dan perintah: verifikasi
   signature, hook, dan perilaku core dengan grep/baca di folder itu — web hanya fallback bila
   folder versi itu `null`, dan hanya untuk versi target. midtrans 2026-12-15: lensa xver tanpa ini
-  memakai 59 pencarian web + 14 HTTP 404 dan membaca branch `develop` (versi salah), ~15 menit;
+  memakai 59 pencarian web + 14 HTTP 404 dan membaca branch `develop` (versi salah), ~15 menit.
+  Tulis daftar folder itu **persis** (bukan induknya `/tmp/psm-core/`) dan tambahkan: hanya folder
+  ini yang boleh dibaca — folder core versi lain di mesin yang sama bukan cakupan run ini, jangan
+  dibandingkan. midtrans 2026-12-15 (ronde berikutnya): target 9.1 saja, lensa xver tetap
+  membandingkan core 8.1 yang kebetulan ter-cache di `/tmp/psm-core` — 481 panggilan alat, 35 menit,
+  memanjangkan ronde penuh ~15 menit;
 - `{project-root}/_bmad/psm/memory/projects/<module>.md` bila ada (konvensi module);
 - baris keputusan multistore efektif (SKILL.md > On Activation #3), persis salah satu:
   `multistore: ya (source: keputusan)`, `multistore: tidak (source: keputusan)`,

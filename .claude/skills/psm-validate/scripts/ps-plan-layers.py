@@ -1471,7 +1471,7 @@ def e2e_cells_arg(cells):
 
 
 def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fingerprint,
-                    tag_map, session, *, current_notes=None):
+                    tag_map, session, *, current_notes=None, cold_only=False):
     """Turunkan langkah tier E2E dari histori sel — MURNI (tanpa I/O). Return semua field tier.
 
     `histories` = {"<ver>:<browser>": records | (records, corrupt_tail)} yang sudah dibaca;
@@ -1489,6 +1489,10 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
     ber-tier tersaring kosong -> `blocked-by-scope` (tier langkah yang diblok).
     `cold-version` = sel versi fokus yang belum berbukti lulus (not-gradeable dihitung lulus) +
     sel fokus — sel se-versi yang sudah lulus gate-grade atas isi sekarang tak diulang.
+    `focus` yang jalan dingin & penuh (tanpa warm/failed-only; `cold_only` = headless, yang tak
+    pernah memakai keduanya) ikut men-drive sel se-versi lain yang gagal (`failing`) dan belum
+    lulus, serentak: run dingin penuh itu gate-grade, jadi `cold-version` sesudahnya tak perlu
+    mengulang mereka satu per satu (midtrans 2026-12-15: chromium lalu firefox, ~2,6 menit).
 
     Return {e2e_step, e2e_tier, e2e_focus_cell, e2e_focus_recorded_failure, e2e_next_cells,
     e2e_required_cells, e2e_cells_arg, e2e_blocked_causes, e2e_scenarios, e2e_warm}.
@@ -1565,7 +1569,7 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
     focus_recs = hist[focus][0]
     recorded = has_recorded_failure(focus_recs)
     warm, scenarios = False, "full"
-    if step == "focus" and recorded and not diverges(focus_recs, fingerprint):
+    if step == "focus" and recorded and not cold_only and not diverges(focus_recs, fingerprint):
         # Keeper per versi (lookup module+versi+owner): warm-reset/keeper-start sesi ini di SEL
         # MANA PUN versi sel fokus memblok warm (sisa review CAP-5, diputuskan Budi 2026-11-30).
         fver = split_cell(focus)[0]
@@ -1574,6 +1578,10 @@ def derive_e2e_step(histories, cells, canary, scope_versions, scope_browsers, fi
         latest_full = failed_set_record(focus_recs)
         if latest_full is not None and failed_set(latest_full):
             scenarios = "failed-only"
+    if step == "focus" and not warm and scenarios == "full":
+        fver = split_cell(focus)[0]
+        required = [focus] + [c for c in cells if c != focus and split_cell(c)[0] == fver
+                              and failing[c] and not ok47[c]]
 
     tier = E2E_STEP_TIER.get(step)
     next_cells = []
@@ -2805,6 +2813,9 @@ def build_next_commands(ctx, per_version, tier, adversarial):
         out["e2e"] = None
 
     out["spec_lint"] = _cmd("ps-spec-lint.py", m, *(["--config", c] if c else []))
+    # Cek terakhir sebelum menyatakan lolos/commit: vonis terbaru masih atas isi sekarang?
+    out["verdict_fresh"] = _cmd("ps-verdict-fresh.py", m, "--reports-dir", r,
+                                *(["--config", c] if c else []))
     if ctx["multistore"]:
         wrap = [m, "--reports-dir", r, *common, "--multistore", ctx["multistore"],
                 "--versions", ",".join(ctx["requested"])]
@@ -3049,7 +3060,8 @@ def main(argv=None):
         return 2
     # Tier E2E: diturunkan murni dari histori yang sama (cakupan run = requested x scope_browsers).
     tier = derive_e2e_step(histories, list(histories), canary, requested, scope_browsers,
-                           fingerprint, tag_map, args.session, current_notes=notes)
+                           fingerprint, tag_map, args.session, current_notes=notes,
+                           cold_only=bool(args.headless))
 
     if args.per_version:
         pv = plan_per_version(args.reports_dir, module_dir.name, requested,

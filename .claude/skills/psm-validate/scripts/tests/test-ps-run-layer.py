@@ -5821,6 +5821,44 @@ def test_group_e_uv_exit2():
     return ok
 
 
+def test_failure_lines():
+    """Run Lapis 2/5 gagal -> baris `GAGAL <lapis> <versi>: <sebab>` (midtrans 2026-12-15: hanya
+    `ditulis:` + exit 1, agen merakit jq atas bentuk yang salah)."""
+    ok = True
+    fl = {"versions": {"9.1": {"pass": False, "errors": [], "install": {"ok": True},
+                               "coding_standard": {"errors": 7, "error_messages": [
+                                   {"file": "/var/www/html/modules/m/classes/A.php", "line": 12,
+                                    "message": "Undefined variable $x"}] * 4}}}}
+    sc = {"versions": {"9.1": {"pass": False, "errors": ["boom"], "scenarios": [
+        {"name": "ok-one", "ok": True, "steps": []},
+        {"name": "rows", "ok": False, "steps": [
+            {"phase": "given", "step": "sql", "ok": True, "detail": ""},
+            {"phase": "then", "step": "SELECT COUNT(*)", "ok": False,
+             "detail": "dapat='0' harap='1'"}]}]}}}
+    good = {"versions": {"8.1": {"pass": True, "errors": []}}}
+    lines = mod.failure_lines("flashlight", [("9.1", fl), ("8.1", good)])
+    ok &= check("flashlight: jumlah error phpstan + 3 pesan pertama (nama file:baris), versi lolos diam",
+                len(lines) == 1 and lines[0].startswith("GAGAL flashlight 9.1: phpstan 7 error: A.php:12 Undefined")
+                and lines[0].endswith(" …"))
+    lines = mod.failure_lines("scenario", [("9.1", sc)])
+    ok &= check("scenario: galat + skenario gagal dgn langkah pertama yang gagal",
+                lines == ["GAGAL scenario 9.1: galat: boom",
+                          "GAGAL scenario 9.1: skenario rows: then SELECT COUNT(*) -> dapat='0' harap='1'"])
+    many = {"versions": {"9.1": {"pass": False, "errors": [f"e{i}" for i in range(8)]}}}
+    lines = mod.failure_lines("scenario", [("9.1", many)])
+    ok &= check("dibatasi 5 baris per versi + baris sisa", len(lines) == 6 and "3 lagi" in lines[-1])
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = tmp, _mod_dir(tmp)
+        fake = FakeChildren(payload_for=lambda ver: {"module": "m", "status": "ran", "pass": False,
+                                                     **fl},
+                            code_for=lambda ver: 1)
+        rc, err = _run_main(["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep], fake)
+        ok &= check("run gagal -> stderr memuat baris GAGAL penyebabnya (terpasang di settle_layer)",
+                    rc == 1 and "GAGAL flashlight 9.1: phpstan 7 error" in err)
+    return ok
+
+
 def test_shadow_events():
     """Mode bayangan: run penuh dibandingkan dgn bukti yang AKAN dipakai ulang (kelas tpl)."""
     ok = True
@@ -5975,7 +6013,8 @@ def main():
                      ("test_e2e_warm_bad_input", test_e2e_warm_bad_input),
                      ("test_e2e_warm_liveness_helper", test_e2e_warm_liveness_helper),
                      ("test_e2e_warm_review_patches", test_e2e_warm_review_patches),
-                     ("test_help_prints_docstring", test_help_prints_docstring)):
+                     ("test_help_prints_docstring", test_help_prints_docstring),
+                     ("test_failure_lines", test_failure_lines)):
         print(f"{name}:")
         ok &= fn()
     print()

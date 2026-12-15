@@ -2132,7 +2132,9 @@ def run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen, sc
     (PHPSTAN_SH) -> `phpstan-residue` (PHPSTAN_RESIDUE_SH) -> skenario (tiap skenario restore
     snapshot + kuras var/cache, seperti mandiri). Snapshot diambil SEBELUM phpstan, jadi DB &
     cache yang dilihat skenario = keadaan pasca-install run Lapis 5 mandiri; file module yang
-    disentuh phpstan dipulihkan penjaga residu. Penjaga gagal = Lapis 5 tak konklusif (galat),
+    disentuh phpstan dipulihkan penjaga residu. phpstan memberi error yang memblok -> skenario
+    dilewati (Lapis 5 tak konklusif): tambalannya membasikan Lapis 5 atas isi ini. Penjaga gagal =
+    Lapis 5 tak konklusif (galat),
     bukan skenario yang dinilai di atas pohon yang berbeda. Galat boot/health/install = galat
     kedua lapis. `scen` = modul ps-scenario-run (fl-nya diarahkan ke modul ini)."""
     sres = scen.new_version_res(full_ver, tag)
@@ -2203,6 +2205,15 @@ def run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen, sc
         _fill_flashlight(res, (cpi.stdout or "") + (cpp.stdout or "")
                          + (cpi.stderr or "") + (cpp.stderr or ""))
         if ctx is None:
+            return res, sres
+        cs = res.get("coding_standard") or {}
+        if cs.get("available") and cs.get("parse_ok") is not False and cs.get("errors", 0) > 0:
+            # Error phpstan yang memblok -> source akan ditambal, jadi skenario atas isi ini
+            # basi sebelum sempat dipakai: lewati (tak konklusif, plan menjadwalkannya ulang).
+            # midtrans 2026-12-15: 7 error phpstan, lalu 29 skenario tetap jalan ~7,7 menit.
+            sres["errors"].append(f"skenario dilewati: Lapis 2 menemukan {cs['errors']} error "
+                                  f"phpstan di container ini — tambal dulu, plan berikutnya "
+                                  f"menjadwalkan Lapis 5 ulang")
             return res, sres
         try:
             with phase("phpstan-residue", op_timeout):
