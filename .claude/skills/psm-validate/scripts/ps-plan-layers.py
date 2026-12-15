@@ -2722,7 +2722,7 @@ def build_next_commands(ctx, per_version, tier, adversarial):
     else:
         out["e2e"] = None
 
-    out["spec_lint"] = _cmd("ps-spec-lint.py", m)
+    out["spec_lint"] = _cmd("ps-spec-lint.py", m, *(["--config", c] if c else []))
     if ctx["multistore"]:
         wrap = [m, "--reports-dir", r, *common, "--multistore", ctx["multistore"],
                 "--versions", ",".join(ctx["requested"])]
