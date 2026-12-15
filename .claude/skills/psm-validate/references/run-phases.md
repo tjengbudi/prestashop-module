@@ -273,7 +273,7 @@ ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
    Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]` lewat
    `next_commands.lens_save[<lensa>]` (kembalian ke stdin; exit 2 = kembalian tak sah atau
    bukan milik lensa/module itu → ulangi lensa itu sekali). `adversarial.mode`
-   `delta` (sudah ada review penuh sesi ini, perubahannya kecil) → prompt menyebut
+   `delta` (sudah ada review baru — sesi ini atau sesi lain ≤ 6 jam — perubahannya kecil) → prompt menyebut
    `adversarial.delta.diff_path` dan lensa meninjau diff-nya saja (`adversarial-lens.md` >
    Delegasi, Gabung 6); sebutkan mode-nya di ringkasan.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan

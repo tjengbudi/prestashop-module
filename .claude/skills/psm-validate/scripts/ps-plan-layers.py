@@ -48,8 +48,8 @@ canary berbukti lulus (atau not-gradeable) dan tak ada sel gagal, jadi tier 1 = 
 Orkestrator (additif, mode `--per-version`): `adversarial` = reuse Lapis 3 kanonik (+ cek
 `reviewed.multistore` bila `--multistore`), `pending_lenses`, `lens_files`, `lens_index_files`
 (indeks per lensa, ps-lens-index.py; dibuat lewat `next_commands.lens_index` bila spawn), `spawn`,
-`mode` (`delta` = tinjau diff sejak review penuh sesi ini, `delta.diff_path` + hunk; `full` +
-`delta_reason`); dan
+`mode` (`delta` = tinjau diff sejak review terakhir — sesi ini, atau sesi lain yang baru:
+`delta.cross_session` — `delta.diff_path` + hunk; `full` + `delta_reason`); dan
 `next_commands` = baris perintah persis langkah berikutnya (plan ulang dgn `--host`, Lapis 1
 satu pass, Lapis 2/5 versi tuan rumah & versi lain + `ps-watch.py`, langkah E2E, gabung lensa,
 wrap-up). `--headless` membuang flag interaktif-saja dari perintah itu. Satu panggilan plan
@@ -2105,6 +2105,10 @@ def pending_lenses(reports_dir, module_name, layers_fp, session):
 SNAPSHOT_DIR = "psm-adversarial-base"
 SNAPSHOT_SUFFIXES = (".php", ".tpl", ".twig", ".js", ".css", ".yml", ".yaml", ".xml", ".json",
                      ".sql", ".html", ".neon", ".ini", ".txt", ".csv")
+# File teks tanpa sufiks di atas yang tetap ditinjau sebagai teks (nama persis, folder mana pun).
+# pengiriman 2026-12-15: .gitignore baru di module -> "file berubah tanpa snapshot teks" -> Lapis 3
+# penuh (~28 menit) untuk 8 baris pola git.
+SNAPSHOT_NAMES = (".gitignore", ".htaccess")
 SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
 DELTA_MAX_LINES = 600        # baris +/- di atas ini -> review penuh
 DELTA_MAX_RATIO = 0.25       # atau > 25% baris source teks berubah -> review penuh
@@ -2130,7 +2134,7 @@ def ignore_snapshot_dir(reports_dir):
 
 def _snapshotable(rel):
     parts = rel.split("/")
-    return (rel.lower().endswith(SNAPSHOT_SUFFIXES)
+    return ((rel.lower().endswith(SNAPSHOT_SUFFIXES) or parts[-1] in SNAPSHOT_NAMES)
             and not any(p in ("vendor", "node_modules") for p in parts[:-1]))
 
 
@@ -2337,8 +2341,8 @@ def _read_lines(path):
 
 
 def carried_findings(findings, module_name, files, session, base_fp):
-    """{lensa: [temuan]} yang akan DIBAWA ronde delta (aturan Gabung 6: review dasar sesi ini, di
-    luar hunk) — lokasi sudah digeser. Pengelompokan dari awalan id `adv-<lensa>-`; tanpa awalan
+    """{lensa: [temuan]} yang akan DIBAWA ronde delta (aturan Gabung 6: temuan review dasar —
+    `session` = sesi review dasar, bisa sesi lain bila delta lintas sesi — di luar hunk) — lokasi sudah digeser. Pengelompokan dari awalan id `adv-<lensa>-`; tanpa awalan
     lensa = tak dikirim ke lensa mana pun (tetap dibawa)."""
     out = {}
     for f in findings or []:
@@ -2358,19 +2362,25 @@ def carried_path(reports_dir, module_name, layers_fp, lens):
     return Path(reports_dir) / f"{module_name}-adversarial-delta-{layers_fp[:16]}-carried-{lens}.json"
 
 
-def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed, findings=None):
+def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewed, findings=None,
+               cross_session_why="tak ada review penuh sesi ini"):
     """(delta_info, None) bila review ulang cukup atas diff; (None, alasan) bila harus penuh.
     Menulis `<module>-adversarial-delta-<fp16>.diff` (unified, konteks 3) dan `.json` (hunk), plus
     `…-carried-<lensa>.json` per lensa yang punya temuan yang akan dibawa (`carried_files`):
     lensa delta menilai apakah diff menyelesaikannya dan boleh mengembalikan `resolved`.
     paymentconfirmation 2026-12-15: temuan yang sudah ditambal (tambalannya di luar hunk lokasi
-    temuan) dibawa terus -> 2 ronde ekstra, ~27 menit."""
+    temuan) dibawa terus -> 2 ronde ekstra, ~27 menit.
+    Review dasar milik sesi LAIN -> delta hanya bila `cross_session_why` None (cross_session_why()
+    menilainya); selain itu alasannya jadi `delta_reason`."""
     import difflib
-    if not isinstance(reviewed, dict) or reviewed.get("session") != session:
+    base_session = reviewed.get("session") if isinstance(reviewed, dict) else None
+    if not isinstance(base_session, str) or not base_session:
         return None, "tak ada review penuh sesi ini"
+    if base_session != session and cross_session_why:
+        return None, cross_session_why
     snap = read_snapshot(reports_dir, module_name)
     if not snap or snap.get("layers_fingerprint") != reviewed.get("layers_fingerprint") \
-            or snap.get("session") != session:
+            or snap.get("session") != base_session:
         return None, "snapshot review terakhir tak ada/tak cocok"
     fp, manifest = file_manifest(module_dir, reports_dir, scope="layers")
     if fp != layers_fp:
@@ -2385,12 +2395,21 @@ def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewe
         total += len(_read_lines(snapshot_root(reports_dir, module_name) / "files" / rel))
     for rel in changed:
         in_old, in_new = rel in old_manifest, rel in manifest
-        if in_old and rel not in snap_files or in_new and not _snapshotable(rel):
+        status = "added" if not in_old else "deleted" if not in_new else "modified"
+        if any(p in ("vendor", "node_modules") for p in rel.split("/")[:-1]):
+            return None, f"file berubah tanpa snapshot teks: {rel}"
+        if not _snapshotable(rel):
+            # Aset non-teks (gambar, font, arsip): tak ada yang bisa ditinjau sebagai teks, jadi
+            # tak memaksa review penuh — dicatat di diff agar lensa memeriksa rujukannya.
+            # pengiriman 2026-12-15: logo.gif dihapus -> Lapis 3 penuh ~28 menit.
+            files[rel] = {"status": status, "hunks": [], "binary": True}
+            diff_parts.append(f"# file non-teks {status}: {rel} (isi tak ditampilkan)")
+            continue
+        if in_old and rel not in snap_files:
             return None, f"file berubah tanpa snapshot teks: {rel}"
         old = _read_lines(snapshot_root(reports_dir, module_name) / "files" / rel) if in_old else []
         new = _read_lines(Path(module_dir) / rel) if in_new else []
         hunks = _hunks(old, new)
-        status = "added" if not in_old else "deleted" if not in_new else "modified"
         files[rel] = {"status": status, "hunks": hunks}
         changed_lines += sum(h[1] + h[3] for h in hunks)
         diff_parts += difflib.unified_diff(old, new, f"a/{rel}", f"b/{rel}", lineterm="", n=3)
@@ -2402,7 +2421,7 @@ def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewe
             old_file.unlink(missing_ok=True)   # hanya delta isi sekarang yang bermakna
     diff_path.write_text("\n".join(diff_parts) + "\n", encoding="utf-8")
     base_fp = reviewed.get("layers_fingerprint")
-    carried = carried_findings(findings, module_name, files, session, base_fp)
+    carried = carried_findings(findings, module_name, files, base_session, base_fp)
     carried_files = {}
     for lens in LENSES:
         cp = carried_path(reports_dir, module_name, layers_fp, lens)
@@ -2412,7 +2431,8 @@ def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewe
             carried_files[lens] = str(cp)
         else:
             cp.unlink(missing_ok=True)
-    info = {"base_layers_fingerprint": base_fp, "base_session": session,
+    info = {"base_layers_fingerprint": base_fp, "base_session": base_session,
+            "cross_session": base_session != session,
             "layers_fingerprint": layers_fp, "changed_lines": changed_lines, "files": files,
             "diff_path": str(diff_path), "carried_files": carried_files}
     meta_path.write_text(json.dumps(info, indent=1), encoding="utf-8")
@@ -2516,6 +2536,57 @@ def previous_session_note(info, plan_cmd_hint="--session"):
             f"Abaikan bila ini memang sesi baru.")
 
 
+CROSS_SESSION_FULL_MAX_AGE = 24 * 3600
+
+
+def _iso_ts(value):
+    try:
+        return datetime.fromisoformat(str(value)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def review_anchor_times(path, reviewed):
+    """(waktu review terakhir, waktu review PENUH terakhir di rantai delta-nya) sebagai epoch.
+    `reviewed_at`/`full_reviewed_at` ditulis ps-wrap-up; file pra-fitur: waktu review = mtime
+    file, jangkar = waktu itu bila review-nya penuh (`mode` absen = pra-delta = penuh), selain itu
+    None (rantai delta yang jangkarnya tak tercatat)."""
+    at = _iso_ts(reviewed.get("reviewed_at"))
+    if at is None:
+        try:
+            at = Path(path).stat().st_mtime
+        except OSError:
+            return None, None
+    full = _iso_ts(reviewed.get("full_reviewed_at"))
+    if full is None and reviewed.get("mode", "full") == "full":
+        full = at
+    return at, full
+
+
+def cross_session_why(path, reviewed, session, release, now=None):
+    """None = review dasar dari sesi LAIN boleh jadi dasar ronde delta; selain itu alasannya.
+    pengiriman 2026-12-15: tiap ronde psm-develop membuka sesi baru, jadi Lapis 3 selalu penuh
+    (4 lensa, 28 menit atas 14.790 baris) padahal diff sejak review sesi sebelumnya (3,5 jam)
+    488 baris = 3,3 % — ronde delta di sesi yang sama 5-7 menit. Batas: review dasar <= 6 jam,
+    review PENUH terakhir rantainya <= 24 jam (rantai delta tak hanyut tanpa batas), dan mode
+    rilis tetap penuh (gerbang rilis menuntut review penuh sesi rilis itu)."""
+    if not isinstance(reviewed, dict) or reviewed.get("session") == session:
+        return None
+    if release:
+        return "mode rilis: review pertama sesi rilis selalu penuh"
+    now = time.time() if now is None else now
+    at, full = review_anchor_times(path, reviewed)
+    if at is None or now - at > PREVIOUS_SESSION_MAX_AGE:
+        return (f"review dasar milik sesi lain dan lebih tua dari "
+                f"{PREVIOUS_SESSION_MAX_AGE // 3600} jam")
+    if full is None:
+        return "review dasar sesi lain tanpa jangkar review penuh tercatat"
+    if now - full > CROSS_SESSION_FULL_MAX_AGE:
+        return (f"review penuh terakhir rantai delta lebih tua dari "
+                f"{CROSS_SESSION_FULL_MAX_AGE // 3600} jam")
+    return None
+
+
 def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, layers_fp, session,
                        *, release_session=None, multistore=None, module_dir=None,
                        shadow_ctx=None):
@@ -2526,7 +2597,8 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     None -> tak dicek (`multistore_checked: false`, orkestrator membandingkan sendiri).
     `spawn` = keempat lensa perlu di-spawn: tak reuse dan belum ada kembalian lensa atas isi
     sekarang (lensa yang masih jalan = state orkestrator, tak terlihat di sini).
-    `mode` = "delta" (tinjau diff sejak review penuh sesi ini: `delta` berisi path diff + hunk) atau
+    `mode` = "delta" (tinjau diff sejak review terakhir, sesi ini atau sesi lain yang baru —
+    cross_session_why: `delta` berisi path diff + hunk) atau
     "full" (`delta_reason` menyebut kenapa bukan delta); butuh `module_dir`, tanpa itu selalu full.
     `docker_concurrent` = mode delta: Lapis 2/5 versi tuan rumah boleh jalan bersamaan dengan lensa.
     `shadow_ctx` (incremental_context / ctx plan) -> saklar kelas (apply_adversarial_shadow):
@@ -2572,7 +2644,9 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
             except (OSError, json.JSONDecodeError, AttributeError):
                 reviewed, prev_findings = None, None
             delta, why = plan_delta(module_dir, reports_dir, module_name, layers_fp, session,
-                                    reviewed, prev_findings)
+                                    reviewed, prev_findings,
+                                    cross_session_why(path, reviewed, session,
+                                                      release_session is not None))
         elif delta is None:
             why = "lensa yang tertunda di-spawn penuh"
         if delta is not None:
@@ -2583,6 +2657,8 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     # isi yang sudah ditinjau, peluang lensa memaksa tambalan rendah; ronde penuh tetap serial.
     # Inferensi lensa memakai model lokal di mesin lain, jadi container tak memperlambatnya.
     entry["docker_concurrent"] = mode == "delta"
+    if delta and delta.get("cross_session"):
+        entry["previous_session"] = None   # review sesi lain sudah dipakai sebagai dasar delta
     return entry
 
 
