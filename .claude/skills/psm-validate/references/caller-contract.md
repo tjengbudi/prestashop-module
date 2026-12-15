@@ -9,7 +9,11 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    yang dipantau lewat log kemajuan; jangan menjalankan uji atau perintah `docker` sendiri di luar
    psm-validate. Bila harus menghentikan, hanya `ps-flashlight-run.py --stop-job <id>` atas job
    yang dimulai run ini — tak pernah pkill/`docker rm` berdasarkan nama
-   (`references/run-phases.md` > Job ID).
+   (`references/run-phases.md` > Job ID). "Panggil" = jalankan alur SKILL.md psm-validate apa
+   adanya: plan selalu `--per-version` dan perintahnya dari `next_commands` (gabung lensa,
+   Lapis 2/5, E2E, wrap-up) — bukan merakit langkah sendiri dari `--help`. Bankwire 2026-12-15:
+   plan kanonik tanpa `next_commands`, kembalian lensa tak digabung sebelum menambal, run
+   Lapis 2+5 jalan selagi source diedit → Lapis 3 penuh dan Lapis 5 diulang.
 2. **Vonis dibaca apa adanya.** Status lolos per versi adalah vonis JSON psm-validate — jangan
    menilai sendiri. Siap **hanya bila `ready` true di 1.7.x, 8.x, dan 9.x** — `ready`, bukan
    `pass`: `pass` sengaja tak diblok oleh lapis yang tak pernah jalan, jadi ia hijau juga di runner

@@ -1962,14 +1962,88 @@ def _snapshotable(rel):
             and not any(p in ("vendor", "node_modules") for p in parts[:-1]))
 
 
-def save_review_snapshot(module_dir, reports_dir, module_name, layers_fp, session):
-    """Simpan salinan source teks yang BARU SAJA ditinjau (dipanggil ps-wrap-up sesudah gabung).
-    Ditulis ke folder sementara lalu di-rename: snapshot setengah jadi tak pernah terbaca."""
+SPAWN_SNAPSHOT_KEEP = 3      # snapshot isi saat spawn per module (dasar penyelamatan lensa)
+
+
+def spawn_snapshot_root(reports_dir, module_name, layers_fp):
+    """Salinan isi saat keempat lensa di-spawn (`<module>.spawn-<fp16>`): bila source diubah
+    SEBELUM kembaliannya digabung, ps-wrap-up masih bisa menggabungnya sebagai review atas isi
+    ITU, dan ronde berikutnya jadi delta atas perubahan sesudahnya (salvage_lens_set)."""
+    return Path(reports_dir) / SNAPSHOT_DIR / f"{module_name}.spawn-{layers_fp[:16]}"
+
+
+def save_spawn_snapshot(module_dir, reports_dir, module_name, layers_fp, session):
+    """Simpan snapshot isi saat spawn (sekali per fingerprint & sesi), pangkas ke
+    SPAWN_SNAPSHOT_KEEP terbaru. Gagal tak fatal (penyelamatan saja yang hilang). Return path."""
+    import shutil
+    root = spawn_snapshot_root(reports_dir, module_name, layers_fp)
+    meta = read_snapshot_at(root)
+    if meta and meta.get("layers_fingerprint") == layers_fp and meta.get("session") == session:
+        return root
+    try:
+        got = save_review_snapshot(module_dir, reports_dir, module_name, layers_fp, session,
+                                   root=root)
+        mine = sorted((d for d in root.parent.glob(f"{module_name}.spawn-*") if d.is_dir()),
+                      key=lambda d: d.stat().st_mtime, reverse=True)
+        for old in mine[SPAWN_SNAPSHOT_KEEP:]:
+            shutil.rmtree(old, ignore_errors=True)
+        return got
+    except (OSError, PlanInputError):
+        return None
+
+
+def promote_spawn_snapshot(reports_dir, module_name, layers_fp):
+    """Jadikan snapshot spawn fingerprint ini snapshot review (dasar delta). Return bool."""
+    import shutil
+    src = spawn_snapshot_root(reports_dir, module_name, layers_fp)
+    if read_snapshot_at(src) is None:
+        return False
+    root = snapshot_root(reports_dir, module_name)
+    tmp = root.with_name(root.name + f".tmp-{os.getpid()}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(src, tmp)
+    shutil.rmtree(root, ignore_errors=True)
+    os.replace(tmp, root)
+    return True
+
+
+def stale_lens_sets(reports_dir, module_name, session, current_fp):
+    """Set LENGKAP (keempat lensa) kembalian sesi ini atas isi LAIN yang snapshot spawn-nya ada
+    -> [(layers_fp penuh, mtime terbaru, {lensa: path})], terbaru dulu. Set tak lengkap atau
+    tanpa snapshot tak bisa diselamatkan (isi yang ditinjau tak diketahui)."""
+    groups = {}
+    for f in Path(reports_dir).glob(f"{module_name}-lens-*-{session}-*.json"):
+        parts = f.name[len(module_name) + len("-lens-"):-len(".json")].split("-")
+        if len(parts) != 3 or parts[0] not in LENSES or parts[1] != session:
+            continue
+        if parts[2] == current_fp[:16]:
+            continue
+        groups.setdefault(parts[2], {})[parts[0]] = f
+    out = []
+    for fp16, files in groups.items():
+        if set(files) != set(LENSES):
+            continue
+        meta = read_snapshot_at(spawn_snapshot_root(reports_dir, module_name, fp16))
+        if not meta or meta.get("session") != session \
+                or not str(meta.get("layers_fingerprint", "")).startswith(fp16):
+            continue
+        try:
+            newest = max(f.stat().st_mtime for f in files.values())
+        except OSError:
+            continue
+        out.append((meta["layers_fingerprint"], newest, {k: str(v) for k, v in files.items()}))
+    return sorted(out, key=lambda x: x[1], reverse=True)
+
+
+def save_review_snapshot(module_dir, reports_dir, module_name, layers_fp, session, root=None):
+    """Simpan salinan source teks yang BARU SAJA ditinjau (dipanggil ps-wrap-up sesudah gabung;
+    `root` lain = snapshot spawn). Ditulis ke folder sementara lalu di-rename: snapshot setengah
+    jadi tak pernah terbaca."""
     import shutil
     fp, manifest = file_manifest(module_dir, reports_dir, scope="layers")
     if fp != layers_fp:
         return None  # isi berubah sejak lensa di-spawn: tak ada snapshot yang jujur
-    root = snapshot_root(reports_dir, module_name)
+    root = Path(root) if root is not None else snapshot_root(reports_dir, module_name)
     tmp = root.with_name(root.name + f".tmp-{os.getpid()}")
     shutil.rmtree(tmp, ignore_errors=True)
     (tmp / "files").mkdir(parents=True)
@@ -1997,7 +2071,10 @@ def save_review_snapshot(module_dir, reports_dir, module_name, layers_fp, sessio
 
 
 def read_snapshot(reports_dir, module_name):
-    root = snapshot_root(reports_dir, module_name)
+    return read_snapshot_at(snapshot_root(reports_dir, module_name))
+
+
+def read_snapshot_at(root):
     try:
         meta = json.loads((root / "snapshot.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -2152,6 +2229,11 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
                  lens_index_files=lens_index_files(module_name, layers_fp),
                  lens_index_tag=layers_fp[:16],
                  spawn=not entry["reuse"] and not pending)
+    if entry["spawn"] and module_dir is not None:
+        # Isi yang akan ditinjau lensa: bila source diubah sebelum kembaliannya digabung,
+        # ps-wrap-up masih bisa menggabungnya atas isi ini (lalu ronde berikutnya delta).
+        entry["spawn_snapshot"] = bool(save_spawn_snapshot(module_dir, reports_dir, module_name,
+                                                           layers_fp, session))
     mode, delta, why = "full", None, "tak dinilai (module_dir tak diberikan)"
     if entry["reuse"]:
         why = "reuse"
@@ -2581,17 +2663,19 @@ def main(argv=None):
             plans[layer] = apply_shadow(plans[layer], path, layer, requested, shadow_ctx)
             if layer == "scenario":
                 plans[layer] = apply_scenario_reuse(plans[layer], path, requested, shadow_ctx)
-            elif layer == "adversarial" and release_session is None:
-                plans[layer] = apply_adversarial_shadow(plans[layer], path, shadow_ctx)
-        if args.multistore is not None:
-            # Cek multistore yang sama dgn output per-versi (`adversarial`), satu pemilik.
-            adv = adversarial_status(args.reports_dir, module_dir.name, requested, src_mtime,
-                                     rel, layers_fp, args.session,
-                                     release_session=release_session,
-                                     multistore=args.multistore, shadow_ctx=shadow_ctx)
-            if not adv["reuse"] and plans["adversarial"]["reuse"]:
-                plans["adversarial"] = dict(plans["adversarial"], reuse=False,
-                                            reason=adv["reason"])
+        # Lapis 3 kanonik = status LENGKAP yang sama dgn output per-versi (satu pemilik):
+        # spawn, mode/delta, lens_files, kembalian yang menunggu, snapshot spawn, cek multistore.
+        # Dulu hanya {reuse, reason, path}: orkestrator yang memanggil plan tanpa --per-version
+        # tak pernah melihat lens_files/mode, lalu menambal sebelum menggabung (bankwire
+        # 2026-12-15: 4 kembalian lensa hangus, Lapis 3 penuh diulang).
+        plans["adversarial"] = adversarial_status(
+            args.reports_dir, module_dir.name, requested, src_mtime, rel, layers_fp,
+            args.session, release_session=release_session, multistore=args.multistore,
+            module_dir=module_dir, shadow_ctx=shadow_ctx)
+        plans["adversarial"]["lenses_merge"] = _cmd(
+            "ps-wrap-up.py", args.module_path, "--reports-dir", args.reports_dir,
+            "--session", args.session, *(["--config", args.config] if args.config else []),
+            "--multistore", args.multistore or "<ya|tidak|none>", "--lenses-only")
         rerun = [l for l in LAYERS if l != "e2e" and not plans[l]["reuse"]]
         if any(not c["reuse"] for row in e2e_cells.values() for c in row.values()):
             rerun = sorted(rerun + ["e2e"], key=LAYERS.index)
@@ -2600,7 +2684,11 @@ def main(argv=None):
                   "layers_fingerprint": layers_fp, "release": bool(args.release),
                   "incremental_classes": sorted(enabled_classes),
                   "layers": plans, "rerun": rerun,
-                  "phase1_reuse": phase1_reuse_of(rerun), **tier}
+                  "phase1_reuse": phase1_reuse_of(rerun), **tier,
+                  "next_commands": None,
+                  "next_commands_note": "perintah persis tiap lapis (Lapis 2/5 gabungan, E2E, "
+                                        "lenses_merge, wrap_up) hanya di --per-version — alur "
+                                        "psm-validate memakai --per-version"}
 
     if notes:
         result["e2e_scenario_notes"] = notes
