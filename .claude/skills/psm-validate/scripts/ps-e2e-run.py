@@ -257,6 +257,16 @@ ASSERT_ACTIONS = tuple(a for a in SUPPORTED_ACTIONS
 # konklusif tanpa login BO: markup `<link>`/`<script>` tak punya box layout — tak bisa dinilai
 # lewat keluarganya expect_visible — tapi ada di body yang captured.
 SESSION_INDEPENDENT_ACTIONS = ("goto", "expect_no_fatal", "expect_html", "expect_no_html")
+# Ambang SLOW fase `browser:<engine>` = detik per skenario (minimal PROGRESS_SLOW_AFTER). Dulu
+# fase ini memakai 180 dtk umum, padahal 14 skenario sehat butuh ±250 dtk — SLOW palsu tiap run,
+# dan orkestrator yang patuh "SLOW = tawarkan hentikan" bertanya ke operator lalu menunggu
+# jawaban walau job selesai semenit kemudian (whatsappchat, Des 2026: rata-rata ±18 dtk/skenario).
+E2E_SLOW_PER_SCENARIO = 30
+
+
+def browser_slow_after(n_scenarios):
+    """Ambang SLOW fase browser untuk `n_scenarios` skenario (detik)."""
+    return max(fl.PROGRESS_SLOW_AFTER, int(n_scenarios) * E2E_SLOW_PER_SCENARIO)
 # Aksi PENGGERAK yang membangun state yang dipakai langkah sesudahnya (form terisi, tombol
 # tertekan, premis DB terpasang). Bila salah satunya GAGAL, sisa langkah skenario itu menilai
 # halaman yang keadaannya tak dimaksud spec — dulu tiap langkah tetap dieksekusi dan
@@ -2380,7 +2390,8 @@ def worker_main(spec_path):
                             spec["step_dir"], spec.get("parent_pid"))
         ctx["scenario_hook"] = hook
         scenarios = spec["scenarios"]
-        with fl.phase(f"browser:{engine}", None, f"{len(scenarios)} skenario (worker paralel)"):
+        with fl.phase(f"browser:{engine}", None, f"{len(scenarios)} skenario (worker paralel)",
+                      slow_after=browser_slow_after(len(scenarios))):
             started = utc_now()
             eng = drive_engine(engine, scenarios, ctx, headed=bool(spec.get("headed")))
             finished = utc_now()
@@ -3072,7 +3083,8 @@ def _drive_parallel(res, full_ver, browsers, scenarios, ctx, *, headed, ver_shot
                    f"{', '.join(login_ok)} sukses — pass pertama dibuang, {engine} di-drive "
                    "ulang sendiri")
             print(f"versi {full_ver}: {msg}", file=sys.stderr)
-            with fl.phase(f"browser:{engine}", None, msg):
+            with fl.phase(f"browser:{engine}", None, msg,
+                          slow_after=browser_slow_after(len(scenarios))):
                 eng = drive_engine(engine, scenarios, cctx, headed=headed)
             finished = utc_now()
             _fill_cell(cell, eng, full_ver, scenarios)  # temuan & inconclusive pass ini saja
@@ -3110,7 +3122,8 @@ def _drive_sequential(res, full_ver, browsers, scenarios, ctx, *, headed, sequen
         spans = ScenarioSpans()
         detail = f"{len(scenarios)} skenario" + (f"; {notice}" if idx == 0 and notice else "")
         cell["started_at"] = utc_now()
-        with fl.phase(f"browser:{engine}", None, detail):
+        with fl.phase(f"browser:{engine}", None, detail,
+                      slow_after=browser_slow_after(len(scenarios))):
             eng = drive_engine(engine, scenarios, dict(ctx, scenario_hook=spans), headed=headed)
         cell["finished_at"] = utc_now()
         _fill_cell(cell, eng, full_ver, scenarios)

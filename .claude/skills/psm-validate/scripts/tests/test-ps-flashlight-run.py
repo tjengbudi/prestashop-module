@@ -1176,6 +1176,32 @@ def test_progress_log():
             ok &= check("progress: denyut ALIVE lalu SLOW setelah ambang",
                         "ALIVE" in toks and "SLOW" in toks
                         and toks.index("ALIVE") < toks.index("SLOW"))
+            # Ambang per fase (browser E2E sebanding skenario): tanpa --slow-after, fase dgn
+            # slow_after besar TIDAK SLOW pada ambang umum; --slow-after operator tetap menang.
+            mod._PROGRESS["slow_after"] = None
+            saved_sa = mod.PROGRESS_SLOW_AFTER
+            mod.PROGRESS_SLOW_AFTER = 0.15
+            try:
+                n0 = len(lines(log))
+                with mod.phase("browser:chromium", None, "14 skenario", slow_after=60):
+                    _t.sleep(0.4)
+                t_custom = [ln.split()[5] for ln in lines(log)[n0:]]
+                n1 = len(lines(log))
+                with mod.phase("browser:firefox", None, "14 skenario"):
+                    _t.sleep(0.4)
+                t_default = [ln.split()[5] for ln in lines(log)[n1:]]
+                mod._PROGRESS["slow_after"] = 0.15
+                n2 = len(lines(log))
+                with mod.phase("browser:webkit", None, "14 skenario", slow_after=60):
+                    _t.sleep(0.4)
+                t_override = [ln.split()[5] for ln in lines(log)[n2:]]
+            finally:
+                mod.PROGRESS_SLOW_AFTER = saved_sa
+            ok &= check("phase(slow_after=60): melewati ambang umum tanpa SLOW (ALIVE saja)",
+                        "ALIVE" in t_custom and "SLOW" not in t_custom)
+            ok &= check("phase tanpa slow_after: ambang umum tetap berlaku (SLOW)",
+                        "SLOW" in t_default)
+            ok &= check("--slow-after operator menang atas slow_after fase", "SLOW" in t_override)
             ok &= check("progress: baris memuat pid/run/versi/fase",
                         all(f"pid={mod.OWNER_PID}" in ln and f"run={mod.RUN_ID}" in ln
                             and " v=9.1 " in ln and "install+phpstan" in ln for ln in ls))
