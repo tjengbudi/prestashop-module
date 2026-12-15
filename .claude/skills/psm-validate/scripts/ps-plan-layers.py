@@ -2172,8 +2172,24 @@ def remap_location(location, module_name, files):
         return "keep", location
     path = m.group("path")
     marker = f"{module_name}/"
-    rel = path.split(marker, 1)[1] if marker in path else path
-    info = files.get(rel)
+    # Kunci `files` relatif ke root module. Path temuan bisa relatif (`views/x.tpl`), berawalan
+    # nama module (`mymod/views/x.tpl`), atau ber-root project (`modules/mymod/views/x.tpl`).
+    # Coba path apa adanya DULU: memotong di kemunculan pertama `<module>/` merusak path
+    # relatif yang punya subfolder bernama sama dengan module (`views/templates/admin/
+    # whatsappchat/...` -> `helpers/...`, file tak ketemu, temuan lama tertahan di baris basi —
+    # ditemukan & ditambal lokal di project whatsappchat, Des 2026).
+    candidates = [path]
+    if path.startswith(marker):
+        candidates.append(path[len(marker):])
+    if f"/{marker}" in path:
+        candidates.append(path.split(f"/{marker}", 1)[1])
+    if marker in path:
+        candidates.append(path.split(marker, 1)[1])
+    rel, info = path, None
+    for candidate in candidates:
+        if candidate in files:
+            rel, info = candidate, files[candidate]
+            break
     if info is None:
         return "keep", location
     if info["status"] == "deleted":
