@@ -3921,13 +3921,50 @@ def _cek_given():
     with mock.patch.object(mod, "run_steps", fire):
         out, _auth = mod._drive_page(_FakeBrowser(pg), "chromium", [sc], dict(_ctx(), nav_timeout=1000))
     got = [(e["text"], e.get("scope")) for e in out[0]["console_errors"]]
+
+    # Penerusan module yang diuji (ctx['mod']) ke penyaring: tanpanya error module lain kembali
+    # 'page' dan memblok, tanpa test unit console_scope/pageerror_scope mana pun yang tahu.
+    class _PErr(Exception):
+        def __init__(self, stack):
+            super().__init__("ps_accounts boom")
+            self.stack = stack
+
+    def fire_other(page, steps, ctx):
+        page._handlers["console"](_Msg("error", "akun", "http://fo/modules/ps_accounts/views/js/n.js"))
+        page._handlers["pageerror"](_PErr("TypeError: r is null\n"
+                                          "f@http://fo/modules/ps_accounts/views/js/n.js:1:2\n"))
+        return real_run_steps(page, steps, ctx)
+    with mock.patch.object(mod, "run_steps", fire_other):
+        out_o, _a = mod._drive_page(_FakeBrowser(FakePage()), "chromium", [sc], dict(_ctx(), nav_timeout=1000))
+    res_o = [r for r in out_o[0]["results"] if r["action"] == "expect_no_console_error"][0]
+    ok &= check("_drive_page: module diuji diteruskan -> console & pageerror module lain = other-module, tak memblok",
+                [e.get("scope") for e in out_o[0]["console_errors"]] == ["other-module", "other-module"]
+                and res_o["ok"] and "2 dari pihak ketiga/theme/module lain tak dinilai" in res_o["message"])
     ok &= check("_drive_page: tiap error console diberi scope (pihak ketiga/theme/page/pageerror)",
                 got == [("snap", "third-party"), ("tema", "theme"), ("modul", "page"),
                         ("boom", "page")])
     res = [r for r in out[0]["results"] if r["action"] == "expect_no_console_error"][0]
     ok &= check("_drive_page: expect_no_console_error menilai 2 error page, 2 lainnya disebut",
                 not res["ok"] and "2 error" in res["message"]
-                and "2 dari pihak ketiga/theme tak dinilai" in res["message"])
+                and "2 dari pihak ketiga/theme/module lain tak dinilai" in res["message"])
+
+    # pageerror_scope: cakupan dari URL di stack; diturunkan hanya bila seluruh frame di luar halaman.
+    class _Err(Exception):
+        def __init__(self, stack):
+            super().__init__("x")
+            self.stack = stack
+    orig = {("http", "fo")}
+    ff_theme = ('TypeError: r is null\nfn@http://fo/themes/hummingbird/assets/js/theme.js?v=1:1:2345\n'
+                'g@http://fo/themes/hummingbird/assets/js/theme.js?v=1:1:99\n')
+    cr_mixed = ('TypeError: x\n    at a (http://fo/themes/hummingbird/assets/js/theme.js:1:2)\n'
+                '    at b (http://fo/modules/m/views/js/a.js:3:4)')
+    ok &= check("pageerror_scope: stack seluruhnya theme -> theme; campur module -> page; tanpa URL/stack -> page; CDN -> third-party",
+                mod.pageerror_scope(_Err(ff_theme), orig) == "theme"
+                and mod.pageerror_scope(_Err(cr_mixed), orig) == "page"
+                and mod.pageerror_scope(_Err("TypeError: y\n@debugger eval code:1:1"), orig) == "page"
+                and mod.pageerror_scope(RuntimeError("boom"), orig) == "page"
+                and mod.pageerror_scope(_Err("e\n    at z (https://cdn.example/x.js:1:1)"), orig) == "third-party"
+                and mod.pageerror_scope(_Err("e\nf@http://fo/themes/hb/modules/m/x.js:1:1"), orig) == "page")
     return ok
 
 
@@ -4071,12 +4108,27 @@ def _cek_ignore_dan_ulang_ambil():
     ok &= check("console_scope: aset theme/core -> theme, override module di theme tetap page",
                 sc("http://shop.local:8080/themes/classic/assets/js/theme.js") == "theme"
                 and sc("http://shop.local:8080/themes/classic/modules/midtrans/views/js/a.js") == "page")
+    scm = lambda u: mod.console_scope(u, orig, "midtrans")
+    ok &= check("console_scope: aset module lain -> other-module (hanya bila module diuji diberikan); module sendiri & override-nya tetap page",
+                scm("http://shop.local:8080/modules/ps_accounts/views/js/notifications.js?ctx=x") == "other-module"
+                and scm("http://shop.local:8080/themes/classic/modules/ps_accounts/x.js") == "other-module"
+                and scm("http://shop.local:8080/modules/midtrans/views/js/a.js") == "page"
+                and scm("http://shop.local:8080/themes/classic/modules/midtrans/a.js") == "page"
+                and sc("http://shop.local:8080/modules/ps_accounts/views/js/n.js") == "page"
+                and scm("http://shop.local:8080/js/jquery/jquery.js") == "page")
+    class _E(Exception):
+        def __init__(self, stack):
+            super().__init__("x")
+            self.stack = stack
+    ok &= check("pageerror_scope: stack seluruhnya di module lain -> other-module; ada frame module diuji -> page",
+                mod.pageerror_scope(_E("TypeError: r is null\n    at a (http://shop.local:8080/modules/ps_accounts/views/js/notifications.js?ctx=1:1:2)"), orig, "midtrans") == "other-module"
+                and mod.pageerror_scope(_E("e\n    at a (http://shop.local:8080/modules/ps_accounts/x.js:1:2)\n    at b (http://shop.local:8080/modules/midtrans/y.js:3:4)"), orig, "midtrans") == "page")
     ok &= check("console_scope: tanpa URL sumber / tanpa origin (inline, blob:) -> page",
                 sc("") == "page" and sc(None) == "page" and sc("blob:abc") == "page")
     g = _console([{"text": "snap gagal", "scope": "third-party"},
                   {"text": "theme rusak", "scope": "theme"}], None)
     ok &= check("expect_no_console_error: error pihak ketiga/theme tak memblok tapi disebut",
-                g["ok"] and "2 dari pihak ketiga/theme tak dinilai" in g["message"])
+                g["ok"] and "2 dari pihak ketiga/theme/module lain tak dinilai" in g["message"])
     g = _console([{"text": "snap gagal", "scope": "third-party"},
                   {"text": "TypeError modul", "scope": "page"}, {"text": "lama tanpa scope"}], None)
     ok &= check("expect_no_console_error: error page (dan entri lama tanpa scope) tetap memblok",
