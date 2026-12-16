@@ -274,7 +274,7 @@ ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
    Tulis tiap kembalian **apa adanya** ke `adversarial.lens_files[<lensa>]` lewat
    `next_commands.lens_save[<lensa>]` (kembalian ke stdin; exit 2 = kembalian tak sah atau
    bukan milik lensa/module itu → ulangi lensa itu sekali). `adversarial.mode`
-   `delta` (sudah ada review baru — sesi ini atau sesi lain ≤ 6 jam — perubahannya kecil) → prompt menyebut
+   `delta` (sudah ada review baru — sesi ini atau sesi lain ≤ 24 jam — perubahannya kecil) → prompt menyebut
    `adversarial.delta.diff_path` dan lensa meninjau diff-nya saja (`adversarial-lens.md` >
    Delegasi, Gabung 6); sebutkan mode-nya di ringkasan.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan
@@ -325,6 +325,10 @@ diperbaiki **per versi** (dari `per_version[V]`), tapi run versi-versi itu tumpa
    membuat skenario di container itu **dilewati** (Lapis 5 tak konklusif, galat `skenario
    dilewati: …`): tambalannya toh membasikan Lapis 5 atas isi itu, dan plan sesudah patch
    menjadwalkannya ulang (midtrans 2026-12-15: 29 skenario ~7,7 menit di atas 7 error phpstan).
+   Kecuali skenario dibagi ke beberapa shard: shard lain tetap jalan penuh di container-nya,
+   jadi bagian container utama juga dijalankan — melewatinya tak mempercepat run dan hanya
+   membuang sepertiga hasil (iqitelementor 2026-12-16). Baca kegagalan skenarionya bersama
+   error phpstan dan tambal keduanya dalam satu putaran.
 3. **H bersih** → serentak, di latar: langkah E2E tier 0 (`next_commands.e2e`, bila ada; `focus`,
    `cold-version`, `cold-canary`) **dan** Lapis 2/5 basi versi lain (`next_commands.other_layers`,
    semua versi lain sekaligus), masing-masing dengan watch-nya. Plan

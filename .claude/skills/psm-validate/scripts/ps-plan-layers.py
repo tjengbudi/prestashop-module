@@ -2566,6 +2566,12 @@ def previous_session_note(info, plan_cmd_hint="--session"):
 
 
 CROSS_SESSION_FULL_MAX_AGE = 24 * 3600
+# Usia maksimum review DASAR sesi lain untuk ronde delta. Dulu = PREVIOUS_SESSION_MAX_AGE (6 jam,
+# milik petunjuk token sesi), jadi jeda semalam (kerja malam, lanjut pagi) selalu jatuh ke review
+# penuh (pengiriman/iqitelementor 2026-12-16). Usia tak memengaruhi kebenaran delta (snapshot dasar
+# = isi yang ditinjau, diff dihitung atas isi sekarang); pengamannya ambang ukuran diff dan jangkar
+# review penuh <= CROSS_SESSION_FULL_MAX_AGE — maka batasnya disamakan.
+CROSS_SESSION_BASE_MAX_AGE = CROSS_SESSION_FULL_MAX_AGE
 
 
 def _iso_ts(value):
@@ -2596,7 +2602,7 @@ def cross_session_why(path, reviewed, session, release, now=None):
     """None = review dasar dari sesi LAIN boleh jadi dasar ronde delta; selain itu alasannya.
     pengiriman 2026-12-15: tiap ronde psm-develop membuka sesi baru, jadi Lapis 3 selalu penuh
     (4 lensa, 28 menit atas 14.790 baris) padahal diff sejak review sesi sebelumnya (3,5 jam)
-    488 baris = 3,3 % — ronde delta di sesi yang sama 5-7 menit. Batas: review dasar <= 6 jam,
+    488 baris = 3,3 % — ronde delta di sesi yang sama 5-7 menit. Batas: review dasar <= 24 jam,
     review PENUH terakhir rantainya <= 24 jam (rantai delta tak hanyut tanpa batas), dan mode
     rilis tetap penuh (gerbang rilis menuntut review penuh sesi rilis itu)."""
     if not isinstance(reviewed, dict) or reviewed.get("session") == session:
@@ -2605,9 +2611,9 @@ def cross_session_why(path, reviewed, session, release, now=None):
         return "mode rilis: review pertama sesi rilis selalu penuh"
     now = time.time() if now is None else now
     at, full = review_anchor_times(path, reviewed)
-    if at is None or now - at > PREVIOUS_SESSION_MAX_AGE:
+    if at is None or now - at > CROSS_SESSION_BASE_MAX_AGE:
         return (f"review dasar milik sesi lain dan lebih tua dari "
-                f"{PREVIOUS_SESSION_MAX_AGE // 3600} jam")
+                f"{CROSS_SESSION_BASE_MAX_AGE // 3600} jam")
     if full is None:
         return "review dasar sesi lain tanpa jangkar review penuh tercatat"
     if now - full > CROSS_SESSION_FULL_MAX_AGE:

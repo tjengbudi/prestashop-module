@@ -2123,7 +2123,7 @@ def run_one_version(module_dir, mod_name, full_ver, tag, *, orchestrator, db_ima
 
 def run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen, scenarios, *,
                                    orchestrator, db_image, ps_domain, startup_timeout,
-                                   op_timeout, allow_pull):
+                                   op_timeout, allow_pull, sharded=False):
     """Lapis 2 + Lapis 5 dalam SATU container per versi (`--with-scenarios`). Return (res, sres):
     hasil versi Lapis 2 dan Lapis 5 dgn bentuk PERSIS run mandiri masing-masing.
 
@@ -2133,7 +2133,10 @@ def run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen, sc
     snapshot + kuras var/cache, seperti mandiri). Snapshot diambil SEBELUM phpstan, jadi DB &
     cache yang dilihat skenario = keadaan pasca-install run Lapis 5 mandiri; file module yang
     disentuh phpstan dipulihkan penjaga residu. phpstan memberi error yang memblok -> skenario
-    dilewati (Lapis 5 tak konklusif): tambalannya membasikan Lapis 5 atas isi ini. Penjaga gagal =
+    dilewati (Lapis 5 tak konklusif): tambalannya membasikan Lapis 5 atas isi ini — KECUALI
+    `sharded` (shard lain jalan di container terpisah): melewati bagian container ini tak
+    mempercepat apa pun (lamanya run = shard terlama) dan hanya menghilangkan sepertiga hasil
+    skenario, jadi skenarionya tetap jalan. Penjaga gagal =
     Lapis 5 tak konklusif (galat),
     bukan skenario yang dinilai di atas pohon yang berbeda. Galat boot/health/install = galat
     kedua lapis. `scen` = modul ps-scenario-run (fl-nya diarahkan ke modul ini)."""
@@ -2207,10 +2210,14 @@ def run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen, sc
         if ctx is None:
             return res, sres
         cs = res.get("coding_standard") or {}
-        if cs.get("available") and cs.get("parse_ok") is not False and cs.get("errors", 0) > 0:
+        if (not sharded and cs.get("available") and cs.get("parse_ok") is not False
+                and cs.get("errors", 0) > 0):
             # Error phpstan yang memblok -> source akan ditambal, jadi skenario atas isi ini
             # basi sebelum sempat dipakai: lewati (tak konklusif, plan menjadwalkannya ulang).
             # midtrans 2026-12-15: 7 error phpstan, lalu 29 skenario tetap jalan ~7,7 menit.
+            # Bershard: shard lain tetap jalan penuh di container-nya sendiri (iqitelementor
+            # 2026-12-16: 2 shard 24 menit), jadi melewati bagian ini tak menghemat waktu dan
+            # cuma membuang hasilnya — skenario tetap jalan.
             sres["errors"].append(f"skenario dilewati: Lapis 2 menemukan {cs['errors']} error "
                                   f"phpstan di container ini — tambal dulu, plan berikutnya "
                                   f"menjadwalkan Lapis 5 ulang")
@@ -2699,7 +2706,8 @@ def main():
               "op_timeout": args.timeout, "allow_pull": args.allow_image_pull}
         if scen is not None:
             r, sr = run_one_version_with_scenarios(module_dir, mod_name, full_ver, tag, scen,
-                                                   scenarios, **kw)
+                                                   scenarios, **kw,
+                                                   sharded=shard is not None and shard[1] > 1)
             sresult["versions"][full_ver] = sr
             if not sr["pass"]:
                 sresult["pass"] = False

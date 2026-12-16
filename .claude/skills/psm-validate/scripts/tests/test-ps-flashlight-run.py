@@ -1972,7 +1972,7 @@ def test_combined_with_scenarios():
 
     def run(*, install=install_out, residue="PSM_RESIDUE_OK", phpstan_timeout=False,
             scenarios=(spec_ok,), healthy=True, bring_err=None, snap_ok=True,
-            phpstan_out=phpstan_out):
+            phpstan_out=phpstan_out, sharded=False):
         calls = []
 
         def fake_exec(session, env, inner, timeout):
@@ -2013,7 +2013,8 @@ def test_combined_with_scenarios():
                   startup_timeout=1, op_timeout=5, allow_pull=False)
         with tempfile.TemporaryDirectory() as td:
             res, sres = mod.run_one_version_with_scenarios(Path(td), "m", "9.1", "9.1.4-nginx",
-                                                           scen, list(scenarios), **kw)
+                                                           scen, list(scenarios), **kw,
+                                                           sharded=sharded)
             calls.append("|")
             solo = mod.run_one_version(Path(td), "m", "9.1", "9.1.4-nginx", **kw)
         return res, sres, solo, calls
@@ -2058,6 +2059,14 @@ def test_combined_with_scenarios():
                     and res["coding_standard"]["errors"] == 2 and res["pass"] is False
                     and sres["conclusive"] is False
                     and any("2 error phpstan" in e for e in sres["errors"]))
+        res, sres, _solo, calls = run(phpstan_out=phpstan_out.replace("PSM_PHPSTAN_GEN=1",
+                                                                      "PSM_PHPSTAN_GEN=0"),
+                                      sharded=True)
+        ok &= check("phpstan error memblok TAPI bershard: skenario tetap jalan (shard lain jalan "
+                    "penuh; melewati bagian ini tak menghemat waktu), Lapis 2 tetap gagal",
+                    "then" in calls[:calls.index("|")] and res["pass"] is False
+                    and res["coding_standard"]["errors"] == 2
+                    and not any("error phpstan" in e for e in sres["errors"]))
         res, sres, _solo, calls = run(phpstan_timeout=True)
         ok &= check("phpstan timeout: Lapis 2 galat timeout, skenario tak jalan di container itu",
                     "then" not in calls[:calls.index("|")]
@@ -2124,6 +2133,29 @@ def test_combined_with_scenarios():
                 rc = mod.main()
             ok &= check("--scenario-only-file list kosong -> exit 2", rc == 2
                         and "only-file" in err.getvalue())
+            # Kabel `sharded`: --scenario-shard k/n (n>1) -> run_one_version_with_scenarios
+            # tahu ada shard lain (AQ: skenario tak dilewati saat phpstan gagal).
+            seen = []
+            real_one = mod.run_one_version_with_scenarios
+
+            def fake_one(*a, sharded=False, **k):
+                seen.append(sharded)
+                return ({"pass": True}, {"pass": True})
+            mod.docker_available = lambda: True
+            mod.run_one_version_with_scenarios = fake_one
+            try:
+                for shard_arg in ("0/3", "0/1", None):
+                    sys.argv = ["ps-flashlight-run.py", str(m), "--versions", "9.1", "-o",
+                                str(Path(td) / "f.json"), "--with-scenarios",
+                                str(Path(td) / "s.json")]
+                    if shard_arg:
+                        sys.argv += ["--scenario-shard", shard_arg]
+                    with _cl.redirect_stderr(_io.StringIO()), _cl.redirect_stdout(_io.StringIO()):
+                        mod.main()
+            finally:
+                mod.run_one_version_with_scenarios = real_one
+            ok &= check("CLI: --scenario-shard 0/3 -> sharded True; 0/1 / tanpa shard -> False",
+                        seen == [True, False, False])
         finally:
             sys.argv[:], mod.docker_available, mod.JOB_REGISTRY = saved2[0], saved2[1], saved2[2]
             mod._JOB.clear()
