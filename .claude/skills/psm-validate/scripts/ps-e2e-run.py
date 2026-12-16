@@ -37,6 +37,9 @@ VERIFIKASI VISUAL ("cek web asli" — lihat render seperti user, bukan cuma asse
   - error JS/console (`console`+`pageerror`) ditangkap per skenario: dihitung & disurface
     sebagai advisory (`console_errors`, browser_notes) — TAK memblok; pakai aksi
     `expect_no_console_error` di skenario bila mau menegakkan (konklusif → memblok).
+    Tiap error diberi `scope`: hanya 'page' (origin toko, termasuk override module di
+    /themes/<theme>/modules/, dan error tanpa URL sumber) yang dinilai; 'third-party' (origin
+    lain) dan 'theme' (aset theme/core) tetap dilaporkan tapi tak memblok.
   - `--headed` → browser TAMPIL live (headless=False) untuk inspeksi manual; butuh display,
     opt-in eksplisit, JANGAN di headless/CI (tanpa display → skipped_browser).
 
@@ -1594,7 +1597,12 @@ def run_steps(page, steps, ctx):
                                         f"markup present={present} (diharapkan={want}): {txt[:50]}",
                                         area))
             elif action == "expect_no_console_error":
-                errs = ctx.get("console_sink", [])[ctx.get("console_base", 0):]
+                window = ctx.get("console_sink", [])[ctx.get("console_base", 0):]
+                # Hanya error milik halaman/module yang dinilai; yang bersumber dari origin
+                # pihak ketiga atau aset theme/core tetap tercatat di console_errors (advisory)
+                # dan disebut jumlahnya di pesan — tak ada yang lenyap tanpa jejak.
+                errs = [e for e in window if e.get("scope", "page") == "page"]
+                out_scope = len(window) - len(errs)
                 # `ignore` = pola regex (case-insensitive) atas PESAN yang ditoleransi: derau
                 # lingkungan sandbox (host luar tanpa DNS, widget pihak-ketiga, stringifikasi
                 # objek oleh Playwright), bukan cacat halaman. `reset_console_baseline`
@@ -1616,6 +1624,8 @@ def run_steps(page, steps, ctx):
                     results.append(_res(action, len(kept) == 0, conclusive,
                                         f"{len(kept)} error console/JS"
                                         + (f" ({skipped} diabaikan oleh ignore)" if skipped else "")
+                                        + (f" ({out_scope} dari pihak ketiga/theme tak dinilai)"
+                                           if out_scope else "")
                                         + (f": {sample}" if kept else ""),
                                         "browser-console"))
             elif action == "console_error_mark":
@@ -2033,6 +2043,41 @@ def _bo_authed(page):
             and _left_login(getattr(page, "url", "") or ""))
 
 
+def shop_origins(ctx):
+    """(scheme, netloc) FO & BO toko — origin yang error console-nya milik halaman yang diuji."""
+    out = set()
+    for key in ("fo", "bo"):
+        url = urllib.parse.urlsplit(str(ctx.get(key) or ""))
+        if url.scheme and url.netloc:
+            out.add((url.scheme.lower(), url.netloc.lower()))
+    return out
+
+
+def console_scope(source_url, origins):
+    """Cakupan satu error console menurut URL sumbernya (location.url Playwright).
+
+    'page'        — milik halaman/module yang diuji: dinilai expect_no_console_error.
+    'third-party' — script dari origin lain (CDN, widget/halaman pembayaran pihak ketiga).
+    'theme'       — aset theme/core di bawah /themes/ origin toko, KECUALI override module
+                    (/themes/<theme>/modules/...) yang tetap 'page'.
+    Tanpa URL sumber (script inline, eval) atau URL tanpa origin (blob:, data:) = 'page':
+    yang tak bisa dibuktikan berasal dari luar tak boleh dibuang. Diangkat dari patch lokal
+    midtrans 2026-12-16 (checkout memuat script Midtrans/CDN yang mencatat error sendiri).
+    """
+    raw = str(source_url or "")
+    if not raw:
+        return "page"
+    url = urllib.parse.urlsplit(raw)
+    if not url.scheme or not url.netloc:
+        return "page"
+    if (url.scheme.lower(), url.netloc.lower()) not in origins:
+        return "third-party"
+    path = url.path or ""
+    if path.startswith("/themes/") and not re.match(r"/themes/[^/]+/modules/", path):
+        return "theme"
+    return "page"
+
+
 def _drive_page(browser, engine, scenarios, ctx):
     """Setup context/page + listener console + jalankan semua skenario. Return (scenarios, bo_authed).
 
@@ -2046,9 +2091,20 @@ def _drive_page(browser, engine, scenarios, ctx):
     page = context.new_page()
     page.set_default_timeout(ctx["nav_timeout"])
     console_sink = []
-    page.on("console", lambda m: console_sink.append({"type": m.type, "text": (m.text or "")[:200]})
-            if getattr(m, "type", "") == "error" else None)
-    page.on("pageerror", lambda e: console_sink.append({"type": "pageerror", "text": str(e)[:200]}))
+    origins = shop_origins(ctx)
+
+    def _on_console(m):
+        if getattr(m, "type", "") != "error":
+            return
+        location = getattr(m, "location", None) or {}
+        source = location.get("url") if isinstance(location, dict) else None
+        console_sink.append({"type": m.type, "text": (m.text or "")[:200],
+                             "scope": console_scope(source, origins)})
+
+    page.on("console", _on_console)
+    # pageerror = exception tak tertangkap di halaman itu sendiri -> selalu 'page'.
+    page.on("pageerror", lambda e: console_sink.append({"type": "pageerror", "text": str(e)[:200],
+                                                        "scope": "page"}))
     # Body respons MENTAH per URL — satu-satunya masukan sah expect_no_fatal.
     doc_sink = {}
     page.on("response", lambda r: _track_document(doc_sink, r))
