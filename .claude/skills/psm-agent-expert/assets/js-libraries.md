@@ -13,11 +13,21 @@ Only entries verified in a real module/shop belong here. A library nobody has ve
 - Accessible out of the box or via documented options (keyboard, ARIA labels, reduced motion).
 - Size proportional to the job; prefer a lighter library or the native platform API when it covers the need.
 
+## Shipping a library (no npm, no build)
+
+PrestaShop modules have no build step, so a library is shipped as its **prebuilt distribution files**, committed into the module — the shop, the server and the next developer never need Node/npm.
+
+1. Fetch the pinned version's prebuilt files once, by any of: the jsDelivr URL `https://cdn.jsdelivr.net/npm/<package>@<version>/<file>`, the npm registry tarball `https://registry.npmjs.org/<package>/-/<package>-<version>.tgz`, or `npm pack <package>@<version>` where Node happens to exist (a download tool only).
+2. Put them under `views/lib/<library>/` with the module's usual `index.php`; keep the library's version/license header intact and do not minify or edit the files.
+3. Add the library, version, license and source URL to `THIRD-PARTY.md`.
+4. Register them through `registerStylesheet`/`registerJavascript` from the module folder — never load a library from a CDN at runtime (third-party dependency, privacy and CSP).
+5. Upgrading = replace the files with a newer pinned version, update `THIRD-PARTY.md`, re-run the E2E spec on Classic and Hummingbird.
+
 ## Recommended, by need
 
 | Need | Library | Verified version | License | Verified in | Notes |
 |---|---|---|---|---|---|
-| Carousel / slider | Swiper | 11.2.2 | MIT | iqitelementor 1.2.18 (`views/lib/swiper`), PS 9.1 Classic + Hummingbird | Neither core theme ships Swiper CSS — the module must ship `swiper-bundle.min.css` (or the core CSS plus the modules it enables). See the carousel blueprint below. |
+| Carousel / slider | Swiper | 11.2.2 | MIT | iqitelementor 1.2.18 (`views/lib/swiper`), PS 9.1 Classic + Hummingbird | Ship `swiper-bundle.min.js` (global `Swiper`, all modules incl. navigation/pagination/autoplay/a11y) **and** `swiper-bundle.min.css` (its icon font is embedded as a data URL, no extra files) from `https://cdn.jsdelivr.net/npm/swiper@11.2.2/` — checked 2026-12-16. Neither core theme ships Swiper CSS, and iqitelementor forgot it. See the carousel blueprint below. |
 
 Needs with no verified entry yet (research when a module needs one, then collect it): lightbox/gallery, date/time picker, select/autocomplete, modal/dialog (check native `<dialog>` first), tooltips, countdown, lazy loading (native `loading="lazy"` first).
 
