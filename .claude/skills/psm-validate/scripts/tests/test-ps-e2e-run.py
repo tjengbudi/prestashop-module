@@ -3921,6 +3921,25 @@ def _cek_given():
     with mock.patch.object(mod, "run_steps", fire):
         out, _auth = mod._drive_page(_FakeBrowser(pg), "chromium", [sc], dict(_ctx(), nav_timeout=1000))
     got = [(e["text"], e.get("scope")) for e in out[0]["console_errors"]]
+
+    # Penerusan module yang diuji (ctx['mod']) ke penyaring: tanpanya error module lain kembali
+    # 'page' dan memblok, tanpa test unit console_scope/pageerror_scope mana pun yang tahu.
+    class _PErr(Exception):
+        def __init__(self, stack):
+            super().__init__("ps_accounts boom")
+            self.stack = stack
+
+    def fire_other(page, steps, ctx):
+        page._handlers["console"](_Msg("error", "akun", "http://fo/modules/ps_accounts/views/js/n.js"))
+        page._handlers["pageerror"](_PErr("TypeError: r is null\n"
+                                          "f@http://fo/modules/ps_accounts/views/js/n.js:1:2\n"))
+        return real_run_steps(page, steps, ctx)
+    with mock.patch.object(mod, "run_steps", fire_other):
+        out_o, _a = mod._drive_page(_FakeBrowser(FakePage()), "chromium", [sc], dict(_ctx(), nav_timeout=1000))
+    res_o = [r for r in out_o[0]["results"] if r["action"] == "expect_no_console_error"][0]
+    ok &= check("_drive_page: module diuji diteruskan -> console & pageerror module lain = other-module, tak memblok",
+                [e.get("scope") for e in out_o[0]["console_errors"]] == ["other-module", "other-module"]
+                and res_o["ok"] and "2 dari pihak ketiga/theme/module lain tak dinilai" in res_o["message"])
     ok &= check("_drive_page: tiap error console diberi scope (pihak ketiga/theme/page/pageerror)",
                 got == [("snap", "third-party"), ("tema", "theme"), ("modul", "page"),
                         ("boom", "page")])
