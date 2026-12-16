@@ -1620,11 +1620,14 @@ def run_steps(page, steps, ctx):
                 if pat is not None or not ignore:
                     kept = [e for e in errs if pat is None or not pat.search(e.get("text") or "")]
                     skipped = len(errs) - len(kept)
-                    sample = "; ".join((e.get("text", "") or "")[:60] for e in kept[:3])
+                    sample = "; ".join(
+                        (e.get("text", "") or "")[:60]
+                        + (f" [{e.get('type')} @ {e['source'][:160]}]" if e.get("source") else f" [{e.get('type')}, no source]")
+                        for e in kept[:3])
                     results.append(_res(action, len(kept) == 0, conclusive,
                                         f"{len(kept)} error console/JS"
                                         + (f" ({skipped} diabaikan oleh ignore)" if skipped else "")
-                                        + (f" ({out_scope} dari pihak ketiga/theme tak dinilai)"
+                                        + (f" ({out_scope} dari pihak ketiga/theme/module lain tak dinilai)"
                                            if out_scope else "")
                                         + (f": {sample}" if kept else ""),
                                         "browser-console"))
@@ -2053,13 +2056,18 @@ def shop_origins(ctx):
     return out
 
 
-def console_scope(source_url, origins):
+def console_scope(source_url, origins, module=None):
     """Cakupan satu error console menurut URL sumbernya (location.url Playwright).
 
     'page'        — milik halaman/module yang diuji: dinilai expect_no_console_error.
     'third-party' — script dari origin lain (CDN, widget/halaman pembayaran pihak ketiga).
     'theme'       — aset theme/core di bawah /themes/ origin toko, KECUALI override module
                     (/themes/<theme>/modules/...) yang tetap 'page'.
+    'other-module' — aset module LAIN di origin toko (/modules/<lain>/, atau override-nya di
+                    /themes/<theme>/modules/<lain>/), hanya bila `module` (module yang diuji)
+                    diberikan. Diangkat dari kbshopthelookcarousel 2026-12-16: notifications.js
+                    ps_accounts (bawaan image 9.1) melempar TypeError di Firefox pada halaman tanpa
+                    aset module yang diuji, dan memblok module itu.
     Tanpa URL sumber (script inline, eval) atau URL tanpa origin (blob:, data:) = 'page':
     yang tak bisa dibuktikan berasal dari luar tak boleh dibuang. Diangkat dari patch lokal
     midtrans 2026-12-16 (checkout memuat script Midtrans/CDN yang mencatat error sendiri).
@@ -2073,9 +2081,37 @@ def console_scope(source_url, origins):
     if (url.scheme.lower(), url.netloc.lower()) not in origins:
         return "third-party"
     path = url.path or ""
+    if module:
+        owner = re.match(r"/(?:themes/[^/]+/)?modules/([^/]+)/", path)
+        if owner and owner.group(1).lower() != str(module).lower():
+            return "other-module"
     if path.startswith("/themes/") and not re.match(r"/themes/[^/]+/modules/", path):
         return "theme"
     return "page"
+
+
+_STACK_URL = re.compile(r"(https?://[^\s()]+?):\d+:\d+")
+
+
+def pageerror_scope(err, origins, module=None):
+    """Cakupan satu pageerror (exception tak tertangkap) menurut URL di stack-nya.
+
+    Hanya diturunkan dari 'page' bila SEMUA frame ber-URL berada di luar cakupan halaman
+    (aset theme/core di /themes/, module lain, atau origin pihak ketiga) — cakupan frame
+    teratas dipakai.
+    Stack tanpa URL, atau satu saja frame ber-cakupan 'page' (module, override module di
+    /themes/<theme>/modules/, script inline), tetap 'page': yang tak terbukti dari luar tak
+    boleh dibuang. Diangkat dari kbshopthelookcarousel 2026-12-16: theme.js Hummingbird 9.1.5
+    melempar TypeError di Firefox pada halaman tanpa markup/aset module, dan pageerror yang
+    selalu 'page' memblok module atas error theme.
+    """
+    urls = _STACK_URL.findall(str(getattr(err, "stack", None) or ""))
+    if not urls:
+        return "page"
+    scopes = [console_scope(u, origins, module) for u in urls]
+    if "page" in scopes:
+        return "page"
+    return scopes[0]
 
 
 def _drive_page(browser, engine, scenarios, ctx):
@@ -2099,12 +2135,16 @@ def _drive_page(browser, engine, scenarios, ctx):
         location = getattr(m, "location", None) or {}
         source = location.get("url") if isinstance(location, dict) else None
         console_sink.append({"type": m.type, "text": (m.text or "")[:200],
-                             "scope": console_scope(source, origins)})
+                             "scope": console_scope(source, origins, ctx.get("mod")),
+                             "source": source or ""})
 
     page.on("console", _on_console)
     # pageerror = exception tak tertangkap di halaman itu sendiri -> selalu 'page'.
-    page.on("pageerror", lambda e: console_sink.append({"type": "pageerror", "text": str(e)[:200],
-                                                        "scope": "page"}))
+    # Cakupannya dari URL di stack (pageerror_scope): hanya stack yang seluruhnya theme/core
+    # atau pihak ketiga yang diturunkan; selain itu tetap 'page'.
+    page.on("pageerror", lambda e: console_sink.append({
+        "type": "pageerror", "text": str(e)[:200], "scope": pageerror_scope(e, origins, ctx.get("mod")),
+        "source": " | ".join(str(getattr(e, "stack", None) or "").strip().splitlines()[:3])[:300]}))
     # Body respons MENTAH per URL — satu-satunya masukan sah expect_no_fatal.
     doc_sink = {}
     page.on("response", lambda r: _track_document(doc_sink, r))
