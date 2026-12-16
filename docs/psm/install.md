@@ -211,12 +211,13 @@ KB bersama hidup di `_bmad/psm/memory/` dan di-seed otomatis oleh `psm-agent-exp
 _bmad/psm/memory/
   tech/           # breaking-changes-8.md, breaking-changes-9.md, cross-version-patterns.md,
                   # hooks.md, services-di.md, persistence.md, composer-structure.md,
-                  # validator-rules.md, flashlight.md, ui-standards.md
+                  # validator-rules.md, flashlight.md,
+                  # js-libraries.md (kandidat pustaka JS, dikumpulkan expert)
   ecommerce/      # function-catalog.md, elicitation-lenses.md, adversarial-checks.md
   projects/       # <module>.md (profil per module)
 ```
 
-`tech/ui-standards.md` adalah standar UI default untuk semua tampilan FO/BO yang dibangun skill psm (HTML5, mengikuti theme aktif di FO, UI admin PrestaShop di BO) sampai ada permintaan khusus; disalin dari `.claude/skills/psm-agent-expert/assets/ui-standards.md` saat seeding. Project yang KB-nya sudah ada sebelum file ini dikapalkan: minta `/psm-agent-expert` menyalinnya, atau salin sendiri ke `_bmad/psm/memory/tech/`.
+Standar UI default (`.claude/skills/psm-agent-expert/assets/ui-standards.md`: HTML5, mengikuti theme aktif di FO, UI admin PrestaShop di BO, plus aturan komponen JS FO) dan daftar pustaka JS FO yang disarankan (`.claude/skills/psm-agent-expert/assets/js-libraries.md`) **tidak** di-seed ke KB: semua skill psm membacanya langsung dari asset, jadi pembaruan lewat install langsung berlaku. `tech/ui-standards.md` dari seed lama adalah salinan basi dan diabaikan; boleh dihapus. Pustaka JS baru yang dievaluasi untuk sebuah module dicatat expert di `tech/js-libraries.md` sebagai kandidat, lalu yang sudah terverifikasi dinaikkan ke asset di repo psm.
 
 KB diperbarui otomatis saat psm-agent-expert menemukan info baru. Tidak perlu dikelola manual. Kecuali `projects/`: isinya **tak** di-seed di first run — tiap `<module>.md` lahir lewat `psm-module-context` saat module itu dikerjakan, dan direkonsiliasi terhadap kode oleh workflow yang menyentuhnya.
 
