@@ -17,17 +17,21 @@ Only entries verified in a real module/shop belong here. A library nobody has ve
 
 PrestaShop modules have no build step, so a library is shipped as its **prebuilt distribution files**, committed into the module — the shop, the server and the next developer never need Node/npm.
 
-1. Fetch the pinned version's prebuilt files once, by any of: the jsDelivr URL `https://cdn.jsdelivr.net/npm/<package>@<version>/<file>`, the npm registry tarball `https://registry.npmjs.org/<package>/-/<package>-<version>.tgz`, or `npm pack <package>@<version>` where Node happens to exist (a download tool only).
-2. Put them under `views/lib/<library>/` with the module's usual `index.php`; keep the library's version/license header intact and do not minify or edit the files.
-3. Add the library, version, license and source URL to `THIRD-PARTY.md`.
+**Never hardcode a library version** (stated by Budi 2026-12-16): versions in this list are a record of what was verified, never the version to install — libraries move fast (Swiper went from 11.2.2 to 14.5.0 within two years). The version is resolved fresh each time a library is added or upgraded, then pinned inside the module only.
+
+1. Resolve the current stable release: `https://registry.npmjs.org/<package>/latest` (field `version`) or `https://data.jsdelivr.com/v1/packages/npm/<package>/resolved?specifier=latest`. Skip pre-release tags (`beta`, `next`).
+2. When its major is newer than the last verified major in this list, read the library's changelog/migration guide for breaking changes in the options and markup the module uses, and tell Budi before going on.
+3. Fetch that version's prebuilt files once, by any of: `https://cdn.jsdelivr.net/npm/<package>@<resolved>/<file>`, the registry tarball `https://registry.npmjs.org/<package>/-/<package>-<resolved>.tgz`, or `npm pack <package>@<resolved>` where Node happens to exist (a download tool only). Check that the file list still contains the files named below; bundle names can change between majors.
+4. Put them under `views/lib/<library>/` with the module's usual `index.php`, under **version-less file names** as published (`swiper-bundle.min.js`, not `swiper-14.5.0.min.js`); keep the library's version/license header intact and do not edit the files. No library version appears in PHP, templates or the module's own JS — the header and `THIRD-PARTY.md` are the only places it lives, and asset cache-busting uses `$this->version`.
+5. Add the library, resolved version, license and source URL to `THIRD-PARTY.md`.
 4. Register them through `registerStylesheet`/`registerJavascript` from the module folder — never load a library from a CDN at runtime (third-party dependency, privacy and CSP).
-5. Upgrading = replace the files with a newer pinned version, update `THIRD-PARTY.md`, re-run the E2E spec on Classic and Hummingbird.
+6. Upgrading = resolve the latest again (steps 1–3), replace the files, update `THIRD-PARTY.md`, re-run the E2E spec on Classic and Hummingbird.
 
 ## Recommended, by need
 
-| Need | Library | Verified version | License | Verified in | Notes |
-|---|---|---|---|---|---|
-| Carousel / slider | Swiper | 11.2.2 | MIT | iqitelementor 1.2.18 (`views/lib/swiper`), PS 9.1 Classic + Hummingbird | Ship `swiper-bundle.min.js` (global `Swiper`, all modules incl. navigation/pagination/autoplay/a11y) **and** `swiper-bundle.min.css` (its icon font is embedded as a data URL, no extra files) from `https://cdn.jsdelivr.net/npm/swiper@11.2.2/` — checked 2026-12-16. Neither core theme ships Swiper CSS, and iqitelementor forgot it. See the carousel blueprint below. |
+| Need | Library (npm package) | License | Verification record | Notes |
+|---|---|---|---|---|
+| Carousel / slider | Swiper (`swiper`) | MIT | 11.2.2 running in iqitelementor 1.2.18 (`views/lib/swiper`), PS 9.1 Classic + Hummingbird. Latest seen 2026-12-16: 14.5.0, not yet verified in a module — the first module on 14.x reads the 12/13/14 migration notes and records the result here. | Ship `swiper-bundle.min.js` (global `Swiper`, all modules incl. navigation/pagination/autoplay/a11y) **and** `swiper-bundle.min.css`; both still published under these names in 14.5.0. Neither core theme ships Swiper CSS, and iqitelementor forgot it. See the carousel blueprint below. |
 
 Needs with no verified entry yet (research when a module needs one, then collect it): lightbox/gallery, date/time picker, select/autocomplete, modal/dialog (check native `<dialog>` first), tooltips, countdown, lazy loading (native `loading="lazy"` first).
 
@@ -61,5 +65,5 @@ Lessons from reviewing iqitelementor's carousels, for the first module that buil
 The psm-agent-expert collects; this file is upstream truth and only changes in the psm repo.
 
 1. When a module needs a JS component, suggest from "Recommended" first. With no entry, research candidates against the criteria above and present them to Budi with trade-offs.
-2. Record the chosen or evaluated library in the project KB `tech/js-libraries.md`: need, library, version, license, source URL, date, and status (`candidate` → `verified in <module> <version>, PS <versions>, themes <…>` once its E2E passes).
+2. Record the chosen or evaluated library in the project KB `tech/js-libraries.md`: need, library, the version resolved on that date, license, source URL, date, and status (`candidate` → `verified in <module> <version>, PS <versions>, themes <…>` once its E2E passes).
 3. A `verified` entry is flagged "upstream to psm-agent-expert/assets/js-libraries.md" so Budi can move it into this list.
