@@ -38,7 +38,7 @@ except ImportError:
 # Satu sumber kebenaran; menggantikan default yang dulu tersebar di lima prompt.
 PSM_DEFAULTS = {
     "psm_target_versions": "1.7.8,8.1,9.1",
-    "psm_flashlight_tag_map": "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx",
+    "psm_flashlight_tag_map": "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx",
     # Setelan docker flashlight — dikenali langsung oleh psm-validate; override lewat
     # config.yaml section psm. Flashlight = web-tier saja (butuh DB terpisah), jadi
     # skrip uji membangun DB+flashlight berpasangan; nilai di bawah menyetel caranya.

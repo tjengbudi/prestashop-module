@@ -86,7 +86,7 @@ Two results need you rather than the script: `registration: conflict` means the 
 
 ## Write Agent Rules
 
-After `merge-config.py` succeeds (every run — fresh install, update, legacy migration, headless), pin the agent rules where every agent re-reads them — the language rule; the rule that `.claude/skills/psm-*` are never changed in place without first saving the change as a patch in `_bmad-output/psm-skill-patches/` (the next install overwrites those files); and the skill-choice rule, which names the psm skill to use where a generic BMad skill overlaps it (module ideas → `psm-ideate`, spec/plan review → `psm-review-loop`, browser/E2E tests → `psm-validate`) so the agent does not pick or run both:
+After `merge-config.py` succeeds (every run — fresh install, update, legacy migration, headless), pin the agent rules where every agent re-reads them — the language rule; the rule that `.claude/skills/psm-*` are never changed in place without first saving the change as a patch in `_bmad-output/psm-skill-patches/` (the next install overwrites those files), and that the agent never commits, merges or pushes psm changes itself — neither in the psm repo nor in an installer clone such as `/tmp/psm-installer`; and the skill-choice rule, which names the psm skill to use where a generic BMad skill overlaps it (module ideas → `psm-ideate`, spec/plan review → `psm-review-loop`, browser/E2E tests → `psm-validate`) so the agent does not pick or run both:
 
 ```bash
 uv run scripts/write-agent-rules.py --project-root "<resolved project root>"

@@ -118,7 +118,9 @@ def build_block(comm, doc, compact=False):
             " to the agent that started you), todo items, commit messages, notes and logs.",
             "Skill files (psm-setup): `.claude/skills/psm-*` belong to the psm repo and the next"
             " install overwrites them, so never leave a change there unrecorded: first save it as a"
-            f" patch in `{PATCH_DIR}/`, log it in the memlog, and tell the user.",
+            f" patch in `{PATCH_DIR}/`, log it in the memlog, and tell the user. Never commit, merge"
+            " or push psm changes yourself: not in the psm repo, not in an installer clone (such as"
+            " `/tmp/psm-installer`); the user brings the patch into the psm repo.",
             "Skill choice (psm-setup): for PrestaShop module work use the psm skill, not the generic"
             " BMad one that overlaps it, unless the user names the other skill: ideas for a module"
             " -> `psm-ideate` (it borrows `bmad-brainstorming` techniques itself; not"
@@ -154,6 +156,9 @@ def build_block(comm, doc, compact=False):
         f" `{PATCH_DIR}/<date>-<skill>-<file>.patch` (`git diff --no-index` against the original"
         " works when the file is untracked), log one memlog line naming the patch, and tell the"
         " user so it can go into the psm repo. Only then apply it here.",
+        "- Never commit, merge or push psm changes yourself — not in the psm repo and not in an"
+        " installer clone (such as `/tmp/psm-installer`, which the next install resets). The saved"
+        " patch is the hand-off; the user brings it into the psm repo.",
         "",
         "## Skill choice",
         "",

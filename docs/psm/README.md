@@ -50,9 +50,9 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 
 | Key | Arti | Default |
 |---|---|---|
-| `psm_target_versions` | Versi PrestaShop target default | `1.7.8,8.1,9.1` |
+| `psm_target_versions` | Versi PrestaShop target default. Tambah `9.2` untuk ikut menguji 9.2: aturan statis khas-9.1 ikut berlaku di 9.2 (minor key = sejak minor itu); project yang menulis `psm_flashlight_tag_map` sendiri butuh entri `9.2=` juga, karena peta project mengganti peta default | `1.7.8,8.1,9.1` |
 | `psm_multistore_default` | Default dukungan multistore (`ya`/`tidak`) untuk module yang belum punya keputusan; keputusan module (`multistore=` di `psm:keputusan`, ditanya psm-scaffold/psm-develop/psm-plan) selalu menang | `tidak` |
-| `psm_flashlight_tag_map` | Pemetaan versi → tag image flashlight | `1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx` |
+| `psm_flashlight_tag_map` | Pemetaan versi → tag image flashlight | `1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx` |
 | `psm_flashlight_orchestrator` | Cara flashlight menghidupkan DB+web: `auto`/`compose`/`manual` | `auto` |
 | `psm_flashlight_db_image` | Image server DB (flashlight = web-tier saja, DB terpisah) | `mariadb:lts` |
 | `psm_flashlight_ps_domain` | `PS_DOMAIN` container flashlight; Lapis 4 pakai host-nya; port host = port ini + offset versi (`major*10+minor`: 1.7.8→8017, 8.1→8081, 9.1→8091) supaya boot paralel tak berebut port, lalu port bebas acak bila terpakai | `localhost:8000` |

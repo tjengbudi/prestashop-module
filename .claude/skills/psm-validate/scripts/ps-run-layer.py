@@ -180,7 +180,7 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
 Contoh:
   uv run scripts/ps-run-layer.py --layer e2e --module modules/mymod --session <token> \\
       --tier 1 --cells 1.7.8:chromium+firefox,9.1:firefox --reports-dir reports \\
-      --config reports/psm-config.json -- --tag-map 1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx
+      --config reports/psm-config.json -- --tag-map 1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx
   uv run scripts/ps-run-layer.py --layer e2e --module modules/mymod --session <token> \\
       --tier 0 --cells 9.1:chromium --warm --reports-dir reports --config reports/psm-config.json
   uv run scripts/ps-run-layer.py --layer flashlight --module modules/mymod \\

@@ -1883,7 +1883,7 @@ def test_e2e_crash_and_shape():
                                            == ("inconclusive", False, "crash") for r in recs))
         ok &= check("crash: run_id = RUN_ID klaim versi (--run-id anak), image_tag = tag ter-resolve",
                     all(r["run_id"] == crash_child.arg("--run-id")[0] != fl.RUN_ID
-                        and r["image_tag"] == "9.1.4-nginx" for r in recs))
+                        and r["image_tag"] == mod.flashlight().DEFAULT_TAG_MAP["9.1"] for r in recs))
         ok &= check("crash: field level-versi lain null, timestamp diisi (UTC valid)",
                     all(r["boot"] is None and r["install"] is None and r["boot_log"] is None
                         and PL.parse_utc(r["started_at"]) and PL.parse_utc(r["finished_at"])
@@ -2199,7 +2199,7 @@ def test_e2e_tag_resolution():
     default; --extra-tag-map menambah di atas keduanya."""
     ok = True
     cases = (
-        ("default skrip", {}, [], "9.1.4-nginx"),
+        ("default skrip", {}, [], mod.flashlight().DEFAULT_TAG_MAP["9.1"]),
         ("config psm_flashlight_tag_map", {"psm_flashlight_tag_map": "9.1=9.1.9"}, [], "9.1.9"),
         ("--tag-map passthrough mengalahkan config", {"psm_flashlight_tag_map": "9.1=9.1.9"},
          ["--tag-map", "9.1=9.1.7"], "9.1.7"),

@@ -84,6 +84,11 @@ def main():
         ok &= check("aturan file skill psm ada di kedua bentuk, dengan folder patch",
                     "## psm skill files" in agents and mod.PATCH_DIR in agents
                     and "`.claude/skills/psm-*`" in rules and mod.PATCH_DIR in rules)
+        # 2026-12-16: agen carousel meng-commit & me-merge tambalan di clone installer lalu
+        # mencoba push — patch tersimpan adalah serah-terimanya, bukan commit agen.
+        ok &= check("larangan commit/merge/push psm oleh agen ada di kedua bentuk (repo & clone installer)",
+                    all("Never commit, merge" in t and "push psm changes yourself" in t
+                        and "/tmp/psm-installer" in t for t in (agents, rules)))
         overlaps = {"psm-ideate": ("bmad-brainstorming", "bmad-forge-idea"),
                      "psm-review-loop": ("bmad-review-adversarial-general", "bmad-review-edge-case-hunter"),
                      "psm-validate": ("bmad-qa-generate-e2e-tests",)}
