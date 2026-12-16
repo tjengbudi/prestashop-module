@@ -28,7 +28,7 @@ psm_multistore_default:
 
 psm_flashlight_tag_map:
   prompt: "Pemetaan versi ke tag image prestashop-flashlight?"
-  default: "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx"
+  default: "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx"
   result: "{value}"
 
 psm_modules_dir:

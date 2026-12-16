@@ -47,7 +47,7 @@ def _layer(path, versions, mtime):
 
 
 BROWSERS = ["chromium", "firefox"]
-TAGS = {"1.7.8": "1.7.8.11", "8.1": "8.1.6-nginx", "9.1": "9.1.4-nginx"}  # default tag-map
+TAGS = dict(mod.fl.DEFAULT_TAG_MAP)  # default tag-map — diturunkan, bukan diketik ulang
 
 
 def _rec(ver, browser, fp, tag=None, **kw):
@@ -439,7 +439,7 @@ def test_e2e_cells():
                         "path": str(mod.history_path(reports, "mymod", "9.1", "firefox"))})
 
         # stale-tag lewat CLI: tag 9.1 di-bump -> sel 9.1 stale-tag, versi lain tak tersentuh
-        r, plan = _plan(m, reports, "--config", str(cfg), "--extra-tag-map", "9.1=9.1.5-nginx")
+        r, plan = _plan(m, reports, "--config", str(cfg), "--extra-tag-map", "9.1=9.1.99-nginx")  # tag sentinel ≠ default
         ok &= check("stale-tag (CLI): tag-map di-bump -> 9.1:chromium stale-tag, 8.1 tetap reuse",
                     plan["layers"]["e2e"]["chromium"]["9.1"]["reason"] == "stale-tag"
                     and plan["layers"]["e2e"]["chromium"]["8.1"]["reuse"] is True)

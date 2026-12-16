@@ -31,6 +31,8 @@ def _load(name, modname):
 
 
 cs = _load("ps-core-src.py", "ps_core_src")
+# Tag default 9.1 diturunkan dari peta kanonik, bukan diketik ulang (bump tag tak memecah test).
+TAG91 = _load("ps-flashlight-run.py", "ps_flashlight_run_cs").DEFAULT_TAG_MAP["9.1"]
 
 
 def check(name, cond):
@@ -84,10 +86,10 @@ def test_extract():
             (tree / d / "X.php").write_text("<?php // core\n", encoding="utf-8")
         tmp = str(Path(td) / "tmp")
         Path(tmp).mkdir()
-        ref = "prestashop/prestashop-flashlight:9.1.4-nginx"
+        ref = f"prestashop/prestashop-flashlight:{TAG91}"
         fake = FakeDocker({ref: "sha256:aaa"}, Path(td) / "img")
         rc, out = run_main(fake, ["--versions", "9.1,8.1"], tmp)
-        dest = Path(tmp) / "psm-core" / "9.1.4-nginx"
+        dest = Path(tmp) / "psm-core" / TAG91
         ok &= check("9.1: diekstrak ke <tmp>/psm-core/<tag> (classes/controllers/src; config absen "
                     "dilewati), marker ber-image id",
                     rc == 0 and out["core_src"]["9.1"] == str(dest)
@@ -136,7 +138,7 @@ def test_plan():
                     "core_src_dirs per versi (tag map config)",
                     adv.get("spawn") is True and "ps-core-src.py" in cmd
                     and "--versions 8.1,9.1" in cmd and f"--config {cfg}" in cmd
-                    and adv.get("core_src_dirs", {}).get("9.1", "").endswith("psm-core/9.1.4-nginx"))
+                    and adv.get("core_src_dirs", {}).get("9.1", "").endswith(f"psm-core/{TAG91}"))
     return ok
 
 

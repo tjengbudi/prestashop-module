@@ -402,7 +402,7 @@ def _by_action(results, action):
 # ---------------------------------------------------------------------------
 # Bukti per sel (cell-contract.md > Evidence record > Producers) + durasi fase (CAP-6)
 # ---------------------------------------------------------------------------
-_TAG = "9.1.4-nginx"
+_TAG = mod.fl.DEFAULT_TAG_MAP["9.1"]  # tag default 9.1 — diturunkan, bukan diketik ulang
 
 
 @contextlib.contextmanager

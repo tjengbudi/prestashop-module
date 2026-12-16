@@ -221,6 +221,32 @@ def norm_versions(targets):
     return out
 
 
+def _minor_no(key):
+    """Angka minor sebuah key ('9.2' -> 2, '1.7.8' -> 8); None bila key-nya major."""
+    major = key_major(key)
+    rest = str(key)[len(major):].lstrip(".")
+    return int(rest) if rest.isdigit() else None
+
+
+def affects_match(affect, keys):
+    """Aturan ber-`affects` ini berlaku untuk versi ber-`keys` (hasil norm_versions)?
+
+    Major key cocok persis. Minor key berarti "SEJAK minor itu, dalam major yang sama":
+    `affects: ['9.1']` menyala untuk target 9.1 DAN 9.2. Perilaku yang lahir di satu minor
+    (Hummingbird default, displaySearch hilang, theme literal jadi error Validator) tetap
+    ada di minor berikutnya; dulu cocoknya persis, jadi target 9.2 diam-diam kehilangan
+    semua aturan 9.1. Target tanpa minor ('9') tetap tak menyalakannya — dilaporkan
+    lewat minor_rules_skipped, seperti sebelumnya.
+    """
+    if affect in keys:
+        return True
+    want = _minor_no(affect) if isinstance(affect, str) else None
+    if want is None or len(keys) < 2 or key_major(affect) != keys[0]:
+        return False
+    have = _minor_no(keys[1])
+    return have is not None and have >= want
+
+
 def _extends_module(path):
     """True bila file PHP ini mendeklarasikan class turunan Module."""
     try:
@@ -896,14 +922,14 @@ def main():
         # major yang tak dikenal ruleset bawaan, tapi `--rules` MENGGANTI ruleset: file KB yang
         # cuma menyebut major "9" membuat target 8.1 lolos gerbang lalu dinilai nol aturan.
         # Agregat butuh angkanya untuk membedakan "bersih" dari "tak dinilai".
-        kset = set(keys)
-        applicable = [r for r in all_rules if kset & set(r.get("affects", []))]
+        applicable = [r for r in all_rules
+                      if any(affects_match(a, keys) for a in r.get("affects", []))]
         # Aturan khas-MINOR yang tak dinilai karena targetnya ditulis telanjang ('9' bukan
         # '9.1'): cakupan yang HILANG, bentuk yang sama dgn rules_evaluated == 0 — cuma
         # sebagian. Didiamkan, ia jadi "bersih di 9" yang sebenarnya berarti "aturan
         # Hummingbird tak pernah dijalankan". Dihitung di sini, digerbang di agregat.
         skipped = sorted({a for r in all_rules for a in r.get("affects", [])
-                          if isinstance(a, str) and a not in kset
+                          if isinstance(a, str) and not affects_match(a, keys)
                           and key_major(a) == keys[0] and a not in MAJOR_KEYS})
         v_findings = []
         for rule in applicable:

@@ -514,6 +514,19 @@ def main():
         ok &= check("keys per versi: '9.1' -> major+minor, '9' -> major saja",
                     res91["versions"]["9.1"]["keys"] == ["9", "9.1"]
                     and res9["versions"]["9"]["keys"] == ["9"])
+        # Minor key = SEJAK minor itu: perilaku 9.1 (theme literal = error Validator) tetap
+        # ada di 9.2. Cocok-persis dulu membuat target 9.2 diam-diam kehilangan aturan 9.1.
+        res92, rc92 = run_scan(themed, "9.2")
+        ok &= check("aturan khas-9.1 ikut menyala di 9.2 (minor key = sejak minor itu)",
+                    "smarty-hardcoded-theme" in [f["id"] for f in res92["versions"]["9.2"]["findings"]]
+                    and rc92 == 1 and res92["versions"]["9.2"]["minor_rules_skipped"] == []
+                    and res92["versions"]["9.2"]["keys"] == ["9", "9.2"])
+        am = _scan_mod.affects_match
+        ok &= check("affects_match: major persis; minor sejak, hanya dalam major yang sama",
+                    am("9", ("9", "9.2")) and am("9.1", ("9", "9.1")) and am("9.1", ("9", "9.2"))
+                    and not am("9.1", ("9", "9.0")) and not am("9.1", ("9",))
+                    and not am("8.2", ("9", "9.2")) and not am("9.2", ("9", "9.1"))
+                    and am("1.7.7", ("1.7", "1.7.8")) and not am("8", ("9", "9.1")))
 
     # Komentar bukan kode: pola di dalam komentar tak boleh MEMBLOK rilis. Audiens skill ini
     # adalah module yang sedang dibawa lintas 1.7/8/9, tempat komentar migrasi & cabang legacy

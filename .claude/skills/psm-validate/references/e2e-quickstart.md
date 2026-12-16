@@ -22,7 +22,8 @@ uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox
 
 # (opsional, hemat waktu first-run) pra-tarik image
 docker pull mariadb:lts
-for t in 1.7.8.11 8.1.6-nginx 9.1.4-nginx; do
+# 9.2.1-nginx cukup ditarik bila 9.2 ada di psm_target_versions
+for t in 1.7.8.11 8.1.6-nginx 9.1.5-nginx 9.2.1-nginx; do
   docker pull prestashop/prestashop-flashlight:$t
 done
 ```
@@ -258,7 +259,7 @@ Rujukan otoritatif: `uv run scripts/ps-e2e-run.py --help`.
 Katalog selector & route core yang sudah terbukti per versi (BO, checkout FO, jebakan):
 `references/e2e-selectors.md`. Pola di bawah adalah contoh pemakaiannya.
 
-Verified vs flashlight `1.7.8.11`/`8.1.6-nginx`/`9.1.4-nginx`: `goto` ke configure legacy
+Verified vs flashlight `1.7.8.11`/`8.1.6-nginx`/`9.1.4-nginx` (9.1.5 dan 9.2.1 belum diverifikasi ulang): `goto` ke configure legacy
 (`index.php?controller=AdminModules&configure={mod}`) memunculkan interstitial
 **"Invalid security token"** di 1.7/8 (dismiss: `a.btn-continue`) tapi tidak di 9
 (route Symfony langsung render). Skenario menuju configure men-dismiss-nya secara opsional:
