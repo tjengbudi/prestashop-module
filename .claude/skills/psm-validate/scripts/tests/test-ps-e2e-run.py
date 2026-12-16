@@ -3902,6 +3902,32 @@ def _cek_given():
     ok &= check("_drive_page: given sukses -> langkah browser jalan, hasil given di depan",
                 ran == ["g"] and out[0]["results"][0]["action"] == "given"
                 and out[0]["results"][0]["ok"] and len(out[0]["results"]) > 1)
+
+    # Integrasi _drive_page: penangkap console memberi `scope` dari location.url.
+    class _Msg:
+        def __init__(self, typ, text, url):
+            self.type, self.text, self.location = typ, text, {"url": url}
+    pg = FakePage()
+
+    def fire(page, steps, ctx):
+        page._handlers["console"](_Msg("error", "snap", "https://app.midtrans.com/snap.js"))
+        page._handlers["console"](_Msg("error", "tema", "http://fo/themes/classic/assets/js/theme.js"))
+        page._handlers["console"](_Msg("error", "modul", "http://fo/modules/m/views/js/a.js"))
+        page._handlers["console"](_Msg("warning", "bukan error", "http://fo/x.js"))
+        page._handlers["pageerror"](RuntimeError("boom"))
+        return real_run_steps(page, steps, ctx)
+    sc = {"name": "c", "source": "c.json", "steps": [{"action": "expect_no_console_error"}],
+          "given": None, "requires": None}
+    with mock.patch.object(mod, "run_steps", fire):
+        out, _auth = mod._drive_page(_FakeBrowser(pg), "chromium", [sc], dict(_ctx(), nav_timeout=1000))
+    got = [(e["text"], e.get("scope")) for e in out[0]["console_errors"]]
+    ok &= check("_drive_page: tiap error console diberi scope (pihak ketiga/theme/page/pageerror)",
+                got == [("snap", "third-party"), ("tema", "theme"), ("modul", "page"),
+                        ("boom", "page")])
+    res = [r for r in out[0]["results"] if r["action"] == "expect_no_console_error"][0]
+    ok &= check("_drive_page: expect_no_console_error menilai 2 error page, 2 lainnya disebut",
+                not res["ok"] and "2 error" in res["message"]
+                and "2 dari pihak ketiga/theme tak dinilai" in res["message"])
     return ok
 
 
@@ -4033,6 +4059,28 @@ def _cek_ignore_dan_ulang_ambil():
     ok &= check("ignore: error di luar pola tetap memblok", not g["ok"] and "TypeError" in g["message"])
     g = _console([{"text": "x"}], "([")
     ok &= check("ignore rusak: tak menilai, bukan lulus diam-diam", not g["ok"] and not g["conclusive"])
+
+    # Cakupan console: hanya error milik halaman yang dinilai (diangkat dari patch midtrans).
+    orig = mod.shop_origins({"fo": "http://shop.local:8080/", "bo": "http://shop.local:8080/admin1"})
+    sc = lambda u: mod.console_scope(u, orig)
+    ok &= check("console_scope: origin toko -> page; host/port/skema lain -> third-party",
+                sc("http://shop.local:8080/modules/midtrans/views/js/a.js") == "page"
+                and sc("https://app.sandbox.midtrans.com/snap/snap.js") == "third-party"
+                and sc("http://shop.local:9090/x.js") == "third-party"
+                and sc("https://shop.local:8080/x.js") == "third-party")
+    ok &= check("console_scope: aset theme/core -> theme, override module di theme tetap page",
+                sc("http://shop.local:8080/themes/classic/assets/js/theme.js") == "theme"
+                and sc("http://shop.local:8080/themes/classic/modules/midtrans/views/js/a.js") == "page")
+    ok &= check("console_scope: tanpa URL sumber / tanpa origin (inline, blob:) -> page",
+                sc("") == "page" and sc(None) == "page" and sc("blob:abc") == "page")
+    g = _console([{"text": "snap gagal", "scope": "third-party"},
+                  {"text": "theme rusak", "scope": "theme"}], None)
+    ok &= check("expect_no_console_error: error pihak ketiga/theme tak memblok tapi disebut",
+                g["ok"] and "2 dari pihak ketiga/theme tak dinilai" in g["message"])
+    g = _console([{"text": "snap gagal", "scope": "third-party"},
+                  {"text": "TypeError modul", "scope": "page"}, {"text": "lama tanpa scope"}], None)
+    ok &= check("expect_no_console_error: error page (dan entri lama tanpa scope) tetap memblok",
+                not g["ok"] and "2 error" in g["message"] and "TypeError modul" in g["message"])
 
     req = _Req(body="<html><b>Fatal error</b>: Uncaught TypeError in x.php")
     pg = _ReqPage(url_after_click="http://fo/setelan", raw_body=None, req=req)
