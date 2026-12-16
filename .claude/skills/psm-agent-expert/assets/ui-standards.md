@@ -2,6 +2,15 @@
 
 Default standard for every interface a psm skill builds or changes — front office (`.tpl`, JS, CSS) and back office (config pages, forms, lists, admin controllers). It applies to all modules **until Budi asks for something specific**. A module-specific decision in `projects/<module>.md` (`psm:keputusan`) or an explicit request in the current task overrides it; say so in the plan when that happens. Stated by Budi 2026-11-30.
 
+## 0. Front-office interface: ask first
+
+Stated by Budi 2026-12-16. When a module or a function brings a front-office interface and `psm:keputusan` holds no interface decision that covers it, ask Budi **one** question before designing it, with the option that fits the function best marked as recommended:
+
+- **Simple — HTML5 + CSS following the active theme** (§1–§2, no module JS beyond small glue). Recommend it for displaying information, forms, lists, banners, badges, and anything native HTML/CSS covers: `<details>` for toggles, `<dialog>` for modals, CSS `scroll-snap` for a light swipeable row.
+- **Interactive — a third-party JS library** from [[js-libraries]] (rules in §2 "Front-office JS components"). Recommend it when the function needs behaviour HTML/CSS cannot give well (carousel with autoplay/loop/thumbnails, zoomable gallery, live filtering, date picker), or Budi asks for a richer custom experience. Name the library; with no verified entry, say a candidate will be researched first.
+
+Give the trade-off in one line (extra asset, size and upkeep vs richer behaviour). Record the answer as a dated bullet in `psm:keputusan` — `- YYYY-MM-DD — UI FO <function>: simple|interactive (<library>): <reason>` — so it is not asked again; a later function asks only when no recorded decision covers it. Headless: never ask — take the caller's argument, otherwise the recommendation, and report it as an assumption in the summary. The back office is never asked: it always uses the admin UI (§3).
+
 ## 1. Markup: HTML5
 
 - Semantic HTML5 elements for structure: `section`, `article`, `nav`, `header`, `footer`, `aside`, `ul/ol` for lists, `table` only for tabular data (with `thead`/`th scope`).
@@ -18,6 +27,12 @@ Default standard for every interface a psm skill builds or changes — front off
 - Templates must stay overridable: keep them under `views/templates/hook|front/` and render through the module so `themes/<theme>/modules/<module>/…` overrides win. Do not inline large markup in PHP.
 - Module CSS/JS only for what the theme does not provide; register through `registerStylesheet`/`registerJavascript` with a module-prefixed id, scope selectors under a module root class, and inherit theme colors/fonts (no hard-coded palette or font stacks).
 - JS: Vanilla JS for new code (jQuery is deprecated in Hummingbird, removed in PS10) → [[cross-version-patterns]].
+- Front-office JS components (stated by Budi 2026-12-16, distilled from the iqitelementor 1.2.18 review):
+  - **Prefer an established third-party library** over a hand-written widget (carousel, lightbox, …). Pick it from [[js-libraries]] — vanilla, permissive license, maintained. Ship it pinned under `views/lib/<library>/` with its version header intact and list it in `THIRD-PARTY.md`. Ship the library's own CSS too: no core theme bundles it (e.g. neither Classic nor Hummingbird ships Swiper).
+  - **Options travel from PHP as a `data-*` attribute**: whitelist the keys, cast every value (`(int)`, `(bool)`), then `htmlspecialchars(json_encode($opts), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`. JS only reads the attribute; it never trusts free-form markup for configuration.
+  - **One handler per component, scoped to its root element**: several instances on a page never share state. Init is idempotent — keep the library instance on the element and destroy it before re-initialising — and is re-run for content PrestaShop injects later (`prestashop.on('updatedProduct' | 'updateProductList' | …)`).
+  - **Theme-agnostic behaviour**: delegated listeners on `document`, no call into the theme's framework API (Bootstrap 4 on Classic vs 5.3 without jQuery on Hummingbird); when both the theme and the module may react to the same event, write the same final state so running twice is harmless.
+  - **Load only what is used**: register in `displayHeader` only when the shop/page can render the component (gate, cached), skip optional libraries whose widget is unused, give explicit priorities so the library loads before the module script, and cache-bust with `$this->version`, never a version literal.
 - Front controllers render inside the theme layout (`setTemplate` + theme `page` blocks), not a standalone page.
 
 ## 3. Back office: follow the PrestaShop admin UI

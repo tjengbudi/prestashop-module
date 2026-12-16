@@ -417,7 +417,7 @@
       "files": [
         "*.tpl"
       ],
-      "negate_pattern": "nofilter|escape|\\|",
+      "negate_pattern": "nofilter|escape|\\||\\$smarty\\.block\\.(?:parent|child)\\b",
       "message": "Variabel Smarty tampak tidak di-escape (Validator: error sejak v5.14.1).",
       "fix": "Tambahkan modifier escape, mis. {$var|escape:'html':'UTF-8'} atau {$var nofilter} bila memang sengaja."
     },

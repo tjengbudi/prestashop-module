@@ -6,7 +6,8 @@ Knowledge base bersama module psm hidup di `{project-root}/_bmad/psm/memory/` da
 _bmad/psm/memory/
   tech/        # breaking-changes-8.md, breaking-changes-9.md, cross-version-patterns.md,
                # hooks.md, services-di.md, persistence.md, composer-structure.md,
-               # validator-rules.md, flashlight.md, ui-standards.md
+               # validator-rules.md, flashlight.md,
+               # js-libraries.md (kandidat pustaka JS yang dikumpulkan)
   ecommerce/   # function-catalog.md, elicitation-lenses.md, adversarial-checks.md
   projects/    # <module>.md — profil per module: konvensi, keputusan,
                # fakta terkonsiliasi, jurnal. Diproduksi & direkonsiliasi
@@ -19,7 +20,7 @@ _bmad/psm/memory/
 
 Bila folder belum ada, buat strukturnya lalu seed dari sumber yang sudah ada (jangan menulis dari nol):
 
-- **tech/** — riset devdocs mendalam sudah terkumpul di `{project-root}/skills/reports/prestashop-module-builder-plan.md` (bagian "Riset mendalam"). Pindahkan ke file tech/ yang sesuai. Pola cross-version teknis ada lengkap di `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` (`<skills-dir>` = direktori install skill ini, tempat sibling psm-* berada) → ringkas/rujuk ke `tech/cross-version-patterns.md`. Aturan validator ada di `<skills-dir>/psm-validate/assets/ps-rules.json` → rangkum ke `tech/validator-rules.md`. Standar UI default (HTML5, ikut theme aktif di FO, UI admin di BO) → salin apa adanya `<skills-dir>/psm-agent-expert/assets/ui-standards.md` ke `tech/ui-standards.md` — ini keputusan Budi, bukan hasil riset, jadi jangan diringkas atau ditulis ulang.
+- **tech/** — riset devdocs mendalam sudah terkumpul di `{project-root}/skills/reports/prestashop-module-builder-plan.md` (bagian "Riset mendalam"). Pindahkan ke file tech/ yang sesuai. Pola cross-version teknis ada lengkap di `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` (`<skills-dir>` = direktori install skill ini, tempat sibling psm-* berada) → ringkas/rujuk ke `tech/cross-version-patterns.md`. Aturan validator ada di `<skills-dir>/psm-validate/assets/ps-rules.json` → rangkum ke `tech/validator-rules.md`. Standar UI (`<skills-dir>/psm-agent-expert/assets/ui-standards.md`) dan daftar pustaka JS FO (`<skills-dir>/psm-agent-expert/assets/js-libraries.md`) **tidak di-seed**: keduanya keputusan Budi yang dibaca semua workflow langsung dari asset, jadi salinan di KB hanya akan basi saat asset diperbarui. `tech/ui-standards.md` dari seed lama adalah salinan basi — abaikan; hapus hanya bila Budi setuju.
 - **ecommerce/** — katalog fungsi ada di `<skills-dir>/psm-develop/references/ecommerce-function-catalog.md` → seed `ecommerce/function-catalog.md`.
 
 **Bila sebuah sumber seed tak ada** (mis. agent dipasang tanpa skill psm saudaranya): lewati sumber itu dan seed file tersebut dari riset devdocs (WebReader) sebagai gantinya, lalu tandai di file mana entri yang berasal dari riset (bukan katalog). Jangan biarkan first run buntu atau menghasilkan knowledge base setengah kosong yang nanti dipercaya sebagai kebenaran — first run harus tetap produktif.
@@ -34,6 +35,8 @@ sini.
 ## Perbarui (knowledge base hidup)
 
 Saat menemukan breaking change baru, perilaku versi baru, atau pola yang berhasil: tulis/perbarui file tech/ atau ecommerce/ yang relevan. Riset devdocs dengan **WebReader** (bukan WebFetch — lebih lengkap untuk devdocs.prestashop-project.org). Catat sumber & tanggal di file. Tiap rilis PrestaShop baru adalah pemicu untuk memperbarui `tech/breaking-changes-*.md`.
+
+**Pustaka JS front-office** (kebijakan Budi 2026-12-16: pakai pustaka pihak ketiga yang mapan, bukan widget tulisan sendiri). Saat module butuh komponen JS (carousel, lightbox, date picker, …): sarankan dulu entri "Recommended" di `<skills-dir>/psm-agent-expert/assets/js-libraries.md`; bila kebutuhannya belum punya entri, riset kandidat dengan kriteria seleksi di file itu dan sajikan trade-off ke Budi. Pustaka yang dipilih atau dievaluasi dicatat di KB `tech/js-libraries.md` (kebutuhan, pustaka, versi, lisensi, URL sumber, tanggal, status `candidate` → `verified in <module> <versi>, PS <versi>, theme <…>` setelah E2E-nya lulus). Entri `verified` ditandai "upstream ke psm-agent-expert/assets/js-libraries.md" dan disebutkan ke Budi — asset itu hanya berubah di repo psm, jangan pernah sunting salinan terpasang (install berikutnya menimpanya).
 
 Simpan satu fakta per tempat yang jelas; jangan duplikasi antara tech/ dan katalog skill — bila katalog skill sudah lengkap, rujuk ke sana alih-alih menyalin.
 
