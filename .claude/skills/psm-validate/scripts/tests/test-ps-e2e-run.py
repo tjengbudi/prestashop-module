@@ -3940,6 +3940,15 @@ def _cek_given():
     ok &= check("_drive_page: module diuji diteruskan -> console & pageerror module lain = other-module, tak memblok",
                 [e.get("scope") for e in out_o[0]["console_errors"]] == ["other-module", "other-module"]
                 and res_o["ok"] and "2 dari pihak ketiga/theme/module lain tak dinilai" in res_o["message"])
+    ok &= check("_drive_page: console & pageerror dari module yang sama -> satu label 'module ps_accounts'",
+                res_o["message"].endswith("tak dinilai: module ps_accounts)"))
+    lab = mod.out_of_scope_label
+    ok &= check("out_of_scope_label: module lain / override theme / host+port / tanpa source -> scope",
+                lab({"scope": "other-module", "source": "http://fo/modules/ps_accounts/x.js"}) == "module ps_accounts"
+                and lab({"scope": "other-module",
+                         "source": "TypeError | f@http://fo/themes/hb/modules/ps_x/a.js:1:2"}) == "module ps_x"
+                and lab({"scope": "third-party", "source": "https://cdn.ex:8443/a.js"}) == "cdn.ex:8443"
+                and lab({"scope": "theme"}) == "theme" and lab({"scope": "third-party", "source": ""}) == "third-party")
     ok &= check("_drive_page: tiap error console diberi scope (pihak ketiga/theme/page/pageerror)",
                 got == [("snap", "third-party"), ("tema", "theme"), ("modul", "page"),
                         ("boom", "page")])
@@ -3947,6 +3956,8 @@ def _cek_given():
     ok &= check("_drive_page: expect_no_console_error menilai 2 error page, 2 lainnya disebut",
                 not res["ok"] and "2 error" in res["message"]
                 and "2 dari pihak ketiga/theme/module lain tak dinilai" in res["message"])
+    ok &= check("_drive_page: sumber yang tak dinilai disebut namanya (host pihak ketiga, theme)",
+                "tak dinilai: app.midtrans.com, theme)" in res["message"])
 
     # pageerror_scope: cakupan dari URL di stack; diturunkan hanya bila seluruh frame di luar halaman.
     class _Err(Exception):

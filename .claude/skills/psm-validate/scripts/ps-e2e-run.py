@@ -1624,10 +1624,20 @@ def run_steps(page, steps, ctx):
                         (e.get("text", "") or "")[:60]
                         + (f" [{e.get('type')} @ {e['source'][:160]}]" if e.get("source") else f" [{e.get('type')}, no source]")
                         for e in kept[:3])
+                    # Sumber yang tak dinilai disebut namanya, bukan cuma jumlahnya: "3 tak dinilai"
+                    # tak memberi tahu apakah itu ps_accounts, theme, atau gateway pembayaran
+                    # (diangkat dari patch lokal midtrans 2026-12-16).
+                    labels = []
+                    for e in window:
+                        if e.get("scope", "page") != "page":
+                            lab = out_of_scope_label(e)
+                            if lab not in labels:
+                                labels.append(lab)
                     results.append(_res(action, len(kept) == 0, conclusive,
                                         f"{len(kept)} error console/JS"
                                         + (f" ({skipped} diabaikan oleh ignore)" if skipped else "")
-                                        + (f" ({out_scope} dari pihak ketiga/theme/module lain tak dinilai)"
+                                        + (f" ({out_scope} dari pihak ketiga/theme/module lain tak dinilai: "
+                                           f"{', '.join(labels[:5])}{', …' if len(labels) > 5 else ''})"
                                            if out_scope else "")
                                         + (f": {sample}" if kept else ""),
                                         "browser-console"))
@@ -2091,6 +2101,24 @@ def console_scope(source_url, origins, module=None):
 
 
 _STACK_URL = re.compile(r"(https?://[^\s()]+?):\d+:\d+")
+_ANY_URL = re.compile(r"https?://[^\s()|]+")
+
+
+def out_of_scope_label(entry):
+    """Label pendek sumber satu error yang tak dinilai: 'module <nama>', 'theme', atau host
+    pihak ketiga. `source` = URL console atau baris stack pageerror; URL pertama yang dipakai."""
+    scope = entry.get("scope") or "?"
+    found = _ANY_URL.search(str(entry.get("source") or ""))
+    url = urllib.parse.urlsplit(found.group(0)) if found else None
+    if scope == "other-module" and url is not None:
+        owner = re.match(r"/(?:themes/[^/]+/)?modules/([^/:]+)", url.path or "")
+        if owner:
+            return f"module {owner.group(1)}"
+    if scope == "third-party" and url is not None and url.netloc:
+        return url.netloc
+    return scope
+
+
 
 
 def pageerror_scope(err, origins, module=None):
