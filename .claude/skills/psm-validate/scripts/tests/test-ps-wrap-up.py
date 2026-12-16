@@ -418,7 +418,7 @@ def test_delta_round():
 
 def test_cross_session_delta():
     """pengiriman 2026-12-15: tiap ronde psm-develop = sesi baru -> Lapis 3 selalu penuh (28 mnt)
-    padahal diff sejak review sesi sebelumnya kecil. Review sesi lain yang baru (<= 6 jam, jangkar
+    padahal diff sejak review sesi sebelumnya kecil. Review sesi lain yang baru (<= 24 jam, jangkar
     review penuh <= 24 jam, bukan rilis) jadi dasar ronde delta."""
     import time as _t
     from datetime import datetime as _dt, timedelta as _td, timezone as _tz
@@ -431,7 +431,12 @@ def test_cross_session_delta():
     ok &= check("sesi sama -> tak dinilai (None)", pl.cross_session_why(p, fresh, S, False) is None)
     ok &= check("review penuh sesi lain 3 jam -> boleh delta", why(fresh) is None)
     ok &= check("mode rilis -> penuh", "rilis" in (why(fresh, True) or ""))
-    ok &= check("review sesi lain 7 jam -> penuh", "6 jam" in (why(dict(fresh, reviewed_at=iso(7 * 3600))) or ""))
+    # Jeda semalam (pengiriman/iqitelementor 2026-12-16): review penuh sesi lain 13 jam lalu
+    # masih dasar delta yang sah; batasnya = jangkar review penuh (24 jam).
+    ok &= check("review penuh sesi lain 13 jam (jeda semalam) -> boleh delta",
+                why(dict(fresh, reviewed_at=iso(13 * 3600))) is None)
+    ok &= check("review sesi lain 25 jam -> penuh",
+                "lebih tua dari 24 jam" in (why(dict(fresh, reviewed_at=iso(25 * 3600))) or ""))
     chain = {"session": S, "mode": "delta", "reviewed_at": iso(3600), "full_reviewed_at": iso(25 * 3600)}
     ok &= check("rantai delta dgn review penuh 25 jam -> penuh", "24 jam" in (why(chain) or ""))
     ok &= check("rantai delta dgn review penuh 20 jam -> boleh",

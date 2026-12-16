@@ -215,7 +215,7 @@ berubah di `vendor/`/`node_modules/`, dan diff teks ≤ 600 baris serta ≤ 25 %
 non-teks (gambar, font, arsip) yang berubah tak memaksa penuh: diff mencatatnya sebagai baris
 `# file non-teks <status>: <path>` (`delta.files[...].binary`) — lensa memeriksa rujukannya di kode
 bila relevan; `.gitignore`/`.htaccess` ditinjau sebagai teks. Review terakhir milik **sesi lain** juga boleh jadi dasar (`delta.cross_session`
-true) bila berumur ≤ 6 jam, review penuh terakhir rantai delta-nya ≤ 24 jam, dan bukan mode rilis —
+true) bila berumur ≤ 24 jam, review penuh terakhir rantai delta-nya ≤ 24 jam, dan bukan mode rilis —
 mode rilis selalu penuh di review pertama sesinya. Selain itu `full` dengan `delta_reason`. Alasannya:
 bankwire 1.0.37 menjalankan 4 review penuh atas module 17 ribu baris dalam satu hari hanya karena
 tambalan kecil di antaranya; pengiriman 2026-12-15: tiap ronde psm-develop membuka sesi baru, jadi
