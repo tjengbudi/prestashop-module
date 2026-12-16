@@ -580,6 +580,15 @@ def main():
         ok &= check("komentar Smarty {* *} tak lagi memblok",
                     "smarty-hardcoded-theme" not in ids(tplmod))
 
+        # {$smarty.block.parent|child} menyisipkan isi blok induk/anak, bukan data — tak perlu escape.
+        blk = make_module(t7, "blkmod", GOOD_MAIN,
+                          tpl="{block name='x'}{$smarty.block.parent}<p>{$smarty.block.child}</p>{/block}")
+        ok &= check("{$smarty.block.parent|child} tak dilaporkan sebagai smarty-unescaped",
+                    "smarty-unescaped" not in ids(blk))
+        raw = make_module(t7, "rawmod", GOOD_MAIN, tpl="<p>{$smarty.block.parentx}</p><p>{$title}</p>")
+        ok &= check("variabel biasa (dan nama mirip smarty.block) tetap dilaporkan",
+                    "smarty-unescaped" in ids(raw))
+
     # Nama file lapis DITURUNKAN, tak diketik: segmen module yang salah ketik menulis bukti
     # ke himpunan bukti module lain, dan agregat mengkreditkan vonisnya ke sana.
     with tempfile.TemporaryDirectory() as td8:
