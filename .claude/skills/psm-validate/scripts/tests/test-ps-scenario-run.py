@@ -156,6 +156,35 @@ def main():
                                "expect": "1"}])) is None)
     ok &= check("given sh berisi ps_ tak dicek (bukan SQL)",
                 v(_scen(given=[{"sh": "mysql -e 'SELECT 1 FROM ps_x'"}])) is None)
+    # PaymentConfirmation 2026-12-16: TABLE_NAME tanpa {prefix} = COUNT selalu 0 (hijau palsu);
+    # INSERT konfigurasi tanpa date_add/date_upd = ERROR 1364.
+    isq = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND "
+    ok &= check("TABLE_NAME = 'tabel' tanpa {prefix} di then ditolak",
+                "TABLE_NAME 'mymod_state'" in (v(_scen(then=[{"query": isq + "TABLE_NAME = 'mymod_state'",
+                                                              "expect": 0}])) or ""))
+    ok &= check("TABLE_NAME IN (...) dengan satu nama tanpa {prefix} ditolak",
+                v(_scen(then=[{"query": isq + "TABLE_NAME IN ('{prefix}a', 'b')", "expect": 1}])) is not None)
+    ok &= check("TABLE_NAME = '{prefix}…' / IN ber-prefix / LIKE bebas -> sah",
+                v(_scen(then=[{"query": isq + "TABLE_NAME = '{prefix}mymod_state'", "expect": 1},
+                              {"query": isq + "table_name in ('{prefix}a','{prefix}b')", "expect": 2},
+                              {"query": isq + "TABLE_NAME LIKE '%mymod%'", "expect": 1}])) is None)
+    ok &= check("TABLE_NAME tanpa {prefix} di given juga ditolak (pemilik aturan sama)",
+                v(_scen(given=["DELETE FROM {prefix}x WHERE (SELECT COUNT(*) FROM information_schema.TABLES "
+                               "WHERE TABLE_NAME = 'x') = 0"])) is not None)
+    ok &= check("INSERT {prefix}configuration tanpa date_add/date_upd ditolak (ERROR 1364)",
+                "ERROR 1364" in (v(_scen(given=["INSERT INTO `{prefix}configuration` (name, value) "
+                                                "VALUES ('A', '1')"])) or "")
+                and v(_scen(given=["INSERT INTO {prefix}configuration SET name='A', value='1', "
+                                   "date_add=NOW()"])) is not None
+                and v(_scen(given=["INSERT IGNORE INTO {prefix}configuration (name, value) "
+                                   "VALUES ('A', '1')"])) is not None)
+    ok &= check("INSERT {prefix}configuration dengan date_add+date_upd (kolom atau SET) sah",
+                v(_scen(given=["INSERT INTO {prefix}configuration (name, value, date_add, date_upd) "
+                               "VALUES ('A', '1', NOW(), NOW())",
+                               "INSERT IGNORE INTO {prefix}configuration SET name='B', value='1', "
+                               "date_add=NOW(), date_upd=NOW()",
+                               "INSERT INTO {prefix}configuration_lang (id_configuration, id_lang, value) "
+                               "VALUES (1, 1, 'x')"])) is None)
 
     # --- `notes` = alias ejaan jamak dari `note` (file skenario authored menulis ejaan jamak) ---
     d_plural = _scen(notes="kenapa kondisi ini ada")

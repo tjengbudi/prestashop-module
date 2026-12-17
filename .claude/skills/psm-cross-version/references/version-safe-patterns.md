@@ -61,7 +61,7 @@ dan terbaca, bukan pengecekan versi tersebar tak beraturan.
   ```
 - Implementasikan KEDUA method hook (legacy & modern) bila perlu; yang tak terdaftar di suatu versi cukup tak dipanggil.
 - Jangan daftarkan hook tanpa mengimplementasi method-nya (PS8+ dev mode lempar exception).
-- Jangan pakai hook alias (deprecated PS8).
+- Jangan daftarkan kode **baru** di nama hook alias (deprecated PS8). Registrasi lama di nama alias tetap HIDUP — core memanggil module yang terdaftar di alias hook yang dieksekusi — jadi jangan menghapusnya sebelum handler-nya pindah ke hook kanonik; lihat `core-api-traps.md` §4.
 
 ## Controllers
 
