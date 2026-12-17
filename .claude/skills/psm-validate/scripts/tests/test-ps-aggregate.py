@@ -1278,9 +1278,9 @@ def main():
             _run_main(["--static", str(sp), "--config", cfg_sc, "-o", str(outp), *extra])
             return json.loads(outp.read_text())
 
-        def _scen(sources, scen_ok, conclusive=True):
+        def _scen(sources, scen_ok, conclusive=True, notes=()):
             sc = {"module": "m", "layer": "scenario", "status": "ran", "pass": scen_ok,
-                  "scenario_sources": sources, "scenario_notes": [],
+                  "scenario_sources": sources, "scenario_notes": list(notes),
                   "versions": {"9.1": {"conclusive": conclusive, "pass": scen_ok, "scenarios": [
                       {"name": "dup", "source": "dup.json", "ok": scen_ok,
                        "conclusive": conclusive,
@@ -1316,6 +1316,20 @@ def main():
 
         d = _agg("--scenario", _scen(["dup.json"], True, conclusive=False))
         ok &= check("skenario tak konklusif -> menggerbang tapi ready jatuh (bukan pass senyap)",
+                    "scenario" in d["required_layers"] and d["ready"] is False)
+
+        # Pengiriman 2026-11-20: file skenario yang DILEWATI (bentuk `given` salah) tak terlihat
+        # di `pass`; kini masuk inconclusive_note -> ready jatuh, pass tetap (satu file rusak
+        # tak menggagalkan lapis).
+        skip = "rusak.json: entri `given` objek tanpa kunci `sh` — dilewati"
+        d = _agg("--scenario", _scen(["dup.json"], True, notes=[skip, "b.json: x — dilewati"]))
+        lay = d["versions"]["9.1"]["layers"]["scenario"]
+        ok &= check("file skenario dilewati -> inconclusive_note + ready jatuh, pass tetap",
+                    d["pass"] is True and d["ready"] is False
+                    and "2 file skenario dilewati" in (lay.get("inconclusive_note") or "")
+                    and "rusak.json" in lay["inconclusive_note"] and "+1 lagi" in lay["inconclusive_note"])
+        d = _agg("--scenario", _scen([], True, conclusive=False, notes=[skip]))
+        ok &= check("SEMUA file skenario dilewati -> lapis tetap wajib & ready jatuh (bukan jalur tanpa skenario)",
                     "scenario" in d["required_layers"] and d["ready"] is False)
 
     # === Lapis 4 lewat CLI atas histori NYATA (append_record + fingerprint module asli) ===

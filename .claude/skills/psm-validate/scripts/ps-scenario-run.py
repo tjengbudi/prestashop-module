@@ -189,6 +189,39 @@ THEN_KEYS = ("query", "expect", "note")
 # Nama tabel ber-prefix `ps_` yang diketik langsung (bukan `{prefix}`): hanya posisi tabel, supaya
 # nilai seperti `name = 'ps_checkout'` (nama module) tak ikut tertangkap.
 _HARDCODED_PREFIX_RE = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+`?ps_\w", re.IGNORECASE)
+# information_schema menyimpan nama tabel BER-prefix: `TABLE_NAME = 'mymod_state'` (tanpa
+# `{prefix}`) tak pernah cocok -> COUNT selalu 0, dan `expect: 0` hijau palsu (PaymentConfirmation
+# 2026-12-16, delapan skenario). Hanya `=` dan `IN (...)`; `LIKE` boleh berpola bebas.
+_TABLE_NAME_EQ_RE = re.compile(r"\bTABLE_NAME\s*=\s*'([^']*)'", re.IGNORECASE)
+_TABLE_NAME_IN_RE = re.compile(r"\bTABLE_NAME\s+IN\s*\(([^)]*)\)", re.IGNORECASE)
+# `ps_configuration.date_add/date_upd` NOT NULL tanpa default di 1.7.8/8.1/9.1: INSERT yang tak
+# mengisinya gagal ERROR 1364 di MariaDB strict (PaymentConfirmation 2026-12-16).
+_CONFIG_INSERT_RE = re.compile(
+    r"\bINSERT\s+(?:IGNORE\s+)?INTO\s+`?\{prefix\}configuration`?\s*(\([^)]*\)|SET\b.*)",
+    re.IGNORECASE | re.DOTALL)
+
+
+def sql_problem(sql):
+    """Alasan satu baris bila pernyataan SQL skenario pasti salah, None bila tidak.
+
+    Pemilik tunggal cek isi SQL (given string & query `then`): tabel `ps_` yang diketik,
+    TABLE_NAME information_schema tanpa `{prefix}`, dan INSERT konfigurasi tanpa kolom tanggal.
+    """
+    if _HARDCODED_PREFIX_RE.search(sql):
+        return f"nama tabel `ps_` diketik langsung — pakai `{{prefix}}`: {sql.strip()[:60]!r}"
+    names = _TABLE_NAME_EQ_RE.findall(sql)
+    for group in _TABLE_NAME_IN_RE.findall(sql):
+        names += re.findall(r"'([^']*)'", group)
+    for name in names:
+        if not name.startswith("{prefix}"):
+            return (f"TABLE_NAME '{name}' tanpa `{{prefix}}` — information_schema menyimpan nama "
+                    f"ber-prefix, jadi perbandingan ini tak pernah cocok: {sql.strip()[:60]!r}")
+    m = _CONFIG_INSERT_RE.search(sql)
+    if m and not (re.search(r"\bdate_add\b", m.group(1), re.IGNORECASE)
+                  and re.search(r"\bdate_upd\b", m.group(1), re.IGNORECASE)):
+        return ("INSERT ke `{prefix}configuration` tanpa `date_add` dan `date_upd` — keduanya NOT "
+                f"NULL tanpa default (ERROR 1364): {sql.strip()[:60]!r}")
+    return None
 
 
 def given_problem(given):
@@ -215,8 +248,8 @@ def given_problem(given):
             return "entri `given` harus string SQL atau {\"sh\": ...}"
         elif not g.strip():
             return "entri `given` SQL kosong"
-        elif _HARDCODED_PREFIX_RE.search(g):
-            return f"nama tabel `ps_` diketik langsung — pakai `{{prefix}}`: {g.strip()[:60]!r}"
+        elif sql_problem(g):
+            return sql_problem(g)
     return None
 
 
@@ -257,7 +290,7 @@ def validate_scenario(data):
     problem = given_problem(data.get("given", []))
     if problem:
         return problem
-    sqls = []  # SQL `given` sudah dicek prefix-nya di given_problem
+    sqls = []  # SQL `given` sudah dicek isinya (sql_problem) di given_problem
     then = data.get("then", [])
     if not isinstance(then, list) or not then:
         return "`then` kosong — skenario tanpa assertion tak membuktikan apa pun"
@@ -274,8 +307,9 @@ def validate_scenario(data):
             return f"entri `then` `expect` harus string atau angka (dapat {e!r})"
         sqls.append(a["query"])
     for sql in sqls:
-        if _HARDCODED_PREFIX_RE.search(sql):
-            return f"nama tabel `ps_` diketik langsung — pakai `{{prefix}}`: {sql.strip()[:60]!r}"
+        problem = sql_problem(sql)
+        if problem:
+            return problem
     return None
 
 

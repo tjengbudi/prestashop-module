@@ -831,9 +831,29 @@ def scenario_layer(scen, full_ver):
                 "fix": "; ".join(f"{g.get('phase')}: {g.get('detail', '')[:120]}" for g in gagal[:3]),
                 "location": s.get("source", ""),
             })
-    return {"ran": True, "conclusive": bool(ver.get("conclusive")),
-            "errors": len(findings), "findings": findings,
-            "scenarios_run": len(ver.get("scenarios", []))}
+    layer = {"ran": True, "conclusive": bool(ver.get("conclusive")),
+             "errors": len(findings), "findings": findings,
+             "scenarios_run": len(ver.get("scenarios", []))}
+    note = skipped_scenarios_note(scen)
+    if note:
+        layer["inconclusive_note"] = note
+    return layer
+
+
+def skipped_scenarios_note(scen):
+    """Catatan cakupan bila ada file skenario yang DILEWATI (JSON rusak / bentuk salah), else None.
+
+    Kembaran spec E2E yang dilewati (record ber-`scenario_notes` tak pernah lulus gate-grade):
+    file yang dilewati tak menjatuhkan `pass` — satu file rusak tak boleh membuat seluruh lapis
+    tak konklusif — tapi skenario itu TAK diuji, jadi `ready` tak boleh mengklaimnya. Dulu ini
+    cuma terlihat dgn membandingkan jumlah file vs `scenarios_run` (Pengiriman 2026-11-20:
+    `given` `{"sql": ...}` diam-diam melewati skenario, lapis tetap hijau).
+    """
+    notes = (scen or {}).get("scenario_notes") or []
+    if not notes:
+        return None
+    return (f"{len(notes)} file skenario dilewati — tak diuji: {notes[0]}"
+            + (f" (+{len(notes) - 1} lagi)" if len(notes) > 1 else ""))
 
 
 def merge_version(full_ver, static, flash, adversarial, e2e_row=None, scen=None, browsers=()):
@@ -1224,7 +1244,9 @@ def main():
         # wajib melewatinya: menyatakan lalu gagal tak boleh tetap siap-rilis.
         # Konsekuensi jujur & disengaja: menghapus tests/scenarios/ menghijaukan `ready`,
         # sama seperti menghapus test mana pun. Gerbang mengukur yang ADA, bukan yang mungkin.
-        if not (scen and scen.get("scenario_sources")):
+        # File skenario yang semuanya DILEWATI tetap = module mengapalkan skenario: tanpa ini
+        # spec yang seluruhnya cacat bentuk menghijaukan `ready` lewat jalur "tanpa skenario".
+        if not (scen and (scen.get("scenario_sources") or scen.get("scenario_notes"))):
             required = [l for l in required if l != "scenario"]
 
     # `ready` per versi, dari fungsi yang sama yang menghitung `ready` keseluruhan. Kontrak

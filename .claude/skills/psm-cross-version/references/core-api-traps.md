@@ -3,7 +3,8 @@
 Traps in PrestaShop core that hold on **1.7.8, 8.1 and 9.1 alike**, so no version branch fixes
 them — and every one fails silently: no exception, no red layer, a wrong result. They came out of
 validating `mycarrier_rj` (pengiriman project, Nov 2026) and were re-checked against the
-`prestashop/prestashop-flashlight` images on 2026-12-11. The sibling
+`prestashop/prestashop-flashlight` images on 2026-12-11; §4–6 come from `whatsappchat` and were
+checked against the same images on 2026-12-17. The sibling
 `version-safe-patterns.md` covers what *differs* between versions; this file covers what is
 broken *everywhere*.
 
@@ -129,3 +130,59 @@ An empty locked read means "nothing to lock", not "I won".
 **How to prove it.** Two clients: A runs `START TRANSACTION; SELECT … FOR UPDATE; SELECT SLEEP(3);
 COMMIT`, B runs the same `SELECT … FOR UPDATE` and is timed — milliseconds means it was not
 blocked. In a scenario, the row-count assertion of trap 2.
+
+---
+
+## 4. A hook registered under an alias name is live — removing it stops the output
+
+**Trap.** Treating an old registration on an alias name (e.g. `displayProductButtons`, alias of
+`displayProductAdditionalInfo`) as dead weight and dropping it from `install()` / an upgrade
+script, or looking up its row with `Hook::getIdByName($name)` and getting the canonical hook.
+
+**Verified** (1.7.8.11, 8.1.6, 9.1.4 images, 2026-12-17; found in WhatsappChat 2.0.17):
+- `Hook::getHookModuleExecList($hookName)` adds every module registered on an **alias** of the
+  executed hook (`getHookAliasesFor()`, 9.1 `classes/Hook.php:800-845`), and the module is then
+  called on the method named after the hook it is **registered** on. The alias registration is what
+  makes `hookDisplayProductButtons()` run.
+- `Hook::registerHook()` (1.7.8 `:606`, 8.1 `:573`, 9.1 `:624`) and `Hook::exec()` resolve the id
+  with `Hook::getIdByName($hook_name, false)` — aliases **off** — while `getIdByName()` defaults to
+  `$withAliases = true`. Looking up the alias row with the default returns the canonical hook's id.
+- `Module::unregisterHook($hook_id, …)` takes an id and does no name lookup, so it has no alias
+  question of its own.
+
+**How it hides.** Nothing errors: the position simply renders nothing. Only an E2E assertion on the
+markup of that position notices.
+
+**Safe pattern.** Do not register *new* code on an alias name (deprecated since 8), but do not
+remove an existing alias registration until the handler it feeds has moved to the canonical hook
+and is registered there. To read the alias row itself, call `Hook::getIdByName($name, false)`.
+
+**How to prove it.** An E2E `expect_visible` on the markup the handler prints, on every target
+version, before and after the registration change.
+
+## 5. `Cache::getInstance()` can raise an `Error`, not an `Exception`
+
+**Trap.** Wrapping a module's own cache layer in `try { Cache::getInstance()->… } catch (Exception)`.
+
+**Verified** (images above, 2026-12-17; found in WhatsappChat): when `_PS_CACHING_SYSTEM_` names a
+class that cannot be instantiated (an engine whose extension is missing, a 1.6-era value, an
+abstract class), 1.7.8.11 does a bare `new $caching_system()` (`classes/cache/Cache.php:180-188`)
+— a PHP `Error`. 8.1.6 (`:180-192`) and 9.1.4 (`:160-172`) guard with `class_exists()` but then
+return `null`, so the next method call on it is an `Error` too. `catch (Exception)` catches neither.
+
+**How it hides.** Core itself only reaches `Cache::getInstance()` behind `_PS_CACHE_ENABLED_`, and
+flashlight images ship with the cache off — so the module's helper is the only caller, and only
+shops with a cache configured see the HTTP 500 on every page that calls it.
+
+**Safe pattern.** `catch (\Throwable $e)` around the module's cache calls, and treat a `null`
+instance as "no cache".
+
+## 6. Memcache/Memcached keys over 250 bytes are rejected silently
+
+**Verified** (9.1.4 `classes/cache/CacheMemcached.php:68-89`): the key is passed to
+`Memcached::set()` / `get()` as is — no hashing. Memcached refuses keys over 250 bytes, `set()`
+returns `false`, and the module's memo becomes a permanent miss with no error. (`Cache::set()`
+still records the key in its in-request index, so a test within one request looks fine.)
+
+**Safe pattern.** Hash composite keys (`'mymod_' . md5($parts)`) before handing them to `Cache`, and
+keep any readable prefix short.
