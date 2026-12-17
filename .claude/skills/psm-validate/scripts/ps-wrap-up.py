@@ -422,7 +422,7 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
                             + "; ".join(notes) + " — ulangi lensa itu sekali")
         payloads.append(data)
     existing = read_json_obj(adv_path, "file adversarial")
-    delta = pl.read_delta(reports, module_name, layers_fp)
+    delta = pl.read_delta(reports, module_name, layers_fp, session)
     result = merge_lenses(existing, payloads, session=session, source_fp=source_fp,
                           layers_fp=layers_fp, multistore=multistore, delta=delta,
                           remap=pl.remap_location, module_name=module_name)
@@ -470,7 +470,7 @@ def salvage_lens_set(pl, agg, reports, module_name, *, session, source_fp, multi
             raise WrapError(f"kembalian lensa {lens} tak lolos 'Bentuk kembalian' "
                             f"({files[lens]}): " + "; ".join(notes) + " — ulangi lensa itu sekali")
         payloads.append(data)
-    delta = pl.read_delta(reports, module_name, old_fp)
+    delta = pl.read_delta(reports, module_name, old_fp, session)
     result = merge_lenses(existing, payloads, session=session, source_fp=None, layers_fp=old_fp,
                           multistore=multistore, delta=delta, remap=pl.remap_location,
                           module_name=module_name, visual_fp=source_fp, salvaged=True)

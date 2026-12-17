@@ -2460,7 +2460,8 @@ def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewe
             carried_files[lens] = str(cp)
         else:
             cp.unlink(missing_ok=True)
-    info = {"base_layers_fingerprint": base_fp, "base_session": base_session,
+    info = {"session": session,
+            "base_layers_fingerprint": base_fp, "base_session": base_session,
             "cross_session": base_session != session,
             "layers_fingerprint": layers_fp, "changed_lines": changed_lines, "files": files,
             "diff_path": str(diff_path), "carried_files": carried_files}
@@ -2468,14 +2469,23 @@ def plan_delta(module_dir, reports_dir, module_name, layers_fp, session, reviewe
     return info, None
 
 
-def read_delta(reports_dir, module_name, layers_fp):
-    """Meta delta untuk isi sekarang (ditulis plan_delta), atau None = review penuh."""
+def read_delta(reports_dir, module_name, layers_fp, session):
+    """Meta delta untuk isi sekarang yang direncanakan SESI INI (ditulis plan_delta), atau None =
+    review penuh. Meta sesi lain (atau pra-fitur tanpa `session`) tak pernah berlaku — dan sengaja
+    TIDAK dihapus saat ronde penuh di-spawn: sesi lain yang masih menjalankan lensa delta atas isi
+    yang sama butuh meta-nya, kalau tidak gabungnya mencatat review sepotong sebagai penuh. Carousel
+    2026-12-17 — meta delta sesi harian tertinggal untuk isi yang sama, sesi rilis men-spawn empat
+    lensa penuh, lalu gabung menandainya `mode: delta` (`full_reviewed_at: null`) dan bisa membawa
+    temuan sesi lama yang dicap ulang sebagai temuan sesi rilis."""
     _diff, meta = delta_paths(reports_dir, module_name, layers_fp)
     try:
         info = json.loads(meta.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return info if isinstance(info, dict) and info.get("layers_fingerprint") == layers_fp else None
+    if not (isinstance(info, dict) and info.get("layers_fingerprint") == layers_fp
+            and info.get("session") == session):
+        return None
+    return info
 
 
 LOCATION_RE = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+)(?P<rest>(?:-\d+)?.*)$")
@@ -2671,7 +2681,7 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     if entry["reuse"]:
         why = "reuse"
     elif module_dir is not None:
-        delta = read_delta(reports_dir, module_name, layers_fp) if pending else None
+        delta = read_delta(reports_dir, module_name, layers_fp, session) if pending else None
         if delta is None and not pending:
             try:
                 prev = json.loads(path.read_text(encoding="utf-8"))
