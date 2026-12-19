@@ -19,8 +19,8 @@ Satu agent konsultan + sembilan workflow + satu setup skill, berbagi knowledge b
 | **psm-plan** | Rencanakan fungsi e-commerce tanpa menerapkan; dilanjutkan psm-develop | `/psm-plan <module>` | `.psm-develop-plan.md` + `.json` |
 | **psm-develop** | Tambah fungsi e-commerce ke module existing tanpa regresi | `/psm-develop <module>` | module + fungsi baru |
 | **psm-cross-version** | Buat module existing kompatibel 1.7/8/9 sekaligus | `/psm-cross-version <module>` | module cross-version + `.psm-cross-plan.md` |
-| **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas | `/psm-optimize <module>` | module teroptimasi + metrik |
-| **psm-validate** | Validasi module di 1.7/8/9 (4 lapis bukti) | `/psm-validate <module>` | laporan JSON per versi |
+| **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas, plus ramping code mati & usang | `/psm-optimize <module>` | module teroptimasi + metrik sebelum/sesudah |
+| **psm-validate** | Validasi module di 1.7/8/9 (5 lapis bukti) | `/psm-validate <module>` | laporan JSON per versi |
 | **psm-module-context** | Rawat konteks per-module lintas sesi (konvensi, keputusan, fakta, jurnal) | `/psm-module-context <module>` | `memory/projects/<module>.md` |
 | **psm-review-loop** | Review dokumen (rencana/spec) berulang sampai tak ada temuan berat; dipanggil plan/develop/cross-version/optimize untuk rencana berisiko | `/psm-review-loop <dokumen>` | dokumen yang sama, diperbaiki + jejak ronde di memlog |
 
@@ -69,7 +69,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 | `psm_modules_dir` | Folder tempat module PrestaShop kamu | `{project-root}/modules` |
 | `psm_reports_dir` | Output laporan validasi/optimasi | `{project-root}/_bmad-output/psm-validate` |
 
-> **Sumber kebenaran** daftar key & default di atas: `PSM_DEFAULTS` di `.claude/skills/psm-setup/scripts/resolve-psm-config.py` — resolver yang dibaca semua workflow psm saat runtime. Default yang juga dideklarasikan `module.yaml` psm-setup dijaga selaras oleh test anti-drift; key baru harus mendarat di resolver **dan** tabel ini.
+> **Sumber kebenaran** daftar key & default di atas: `PSM_DEFAULTS` di `.claude/skills/psm-setup/scripts/resolve-psm-config.py` — resolver yang dibaca semua workflow psm saat runtime. Default yang juga dideklarasikan `assets/module.yaml` psm-setup dijaga selaras oleh test anti-drift; key baru harus mendarat di resolver **dan** tabel ini.
 
 Ubah kapan saja dengan menjalankan ulang `/psm-setup` atau menyunting `_bmad/config.yaml`.
 
@@ -88,7 +88,7 @@ Skill `psm-*` mengikuti **Agent Skills open standard** — frontmatter hanya `na
 
 **pi** tidak memindai `.claude/skills/` sendiri — dia harus ditunjuk lewat array `skills` di `.pi/settings.json`, dan project-nya harus dipercaya (`/trust`) sebelum settings itu dibaca sama sekali. Perintahnya terdaftar sebagai `/skill:<nama>` (mis. `/skill:psm-validate`), bukan `/psm-validate`. Mekanik lengkapnya ada di [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill) — sengaja satu salinan supaya tak mendrift.
 
-Menunjuk seluruh folder berarti pi juga melihat semua skill bmad di pohon itu, bukan cuma sepuluh `psm-*`.
+Menunjuk seluruh folder berarti pi juga melihat semua skill bmad di pohon itu, bukan cuma sebelas `psm-*`.
 
 **droid** belum disiapkan. Dia hanya memindai `<repo>/.factory/skills/`, `~/.factory/skills/`, dan folder kompat `.agent/skills/` — `.claude/skills/` tidak termasuk, jadi butuh symlink per-skill. Dua hambatan harus diuji lebih dulu:
 
@@ -155,15 +155,20 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 **Hasil:** jawaban + arahan; KB bertambah sebagai efek samping. Tak menyentuh source module.
 
+**Standar tampilan & library JS.** Agent ini juga memegang dua acuan yang dibaca workflow lain (bukan salinan di KB):
+- `assets/ui-standards.md` — standar UI back-office dan front-office. Untuk tampilan front-office, agen **bertanya dulu**: *sederhana* (HTML5 + CSS mengikuti theme) atau *interaktif* (library JS pihak ketiga), dengan satu rekomendasi yang paling cocok. Jawabannya dicatat sebagai keputusan module (`- <tanggal> — UI FO <fungsi>: sederhana|interaktif (<library>): <alasan>`), jadi tak ditanya ulang. Mode headless tak bertanya; back-office tak pernah ditanya. Aturan ini dipakai psm-scaffold, psm-plan, dan psm-develop.
+- `assets/js-libraries.md` — daftar library JS yang direkomendasikan (mis. Swiper untuk carousel) beserta cara mengapalkannya tanpa npm dan tanpa build: versi **tak di-hardcode** (dicari versi stabil terbaru saat dipasang), file dikapalkan di dalam module, tanpa CDN saat runtime. Library yang lolos di project dikumpulkan dulu sebagai kandidat, lalu dinaikkan ke daftar ini.
+
 ---
 
 ### psm-setup — pasang & konfigurasi
 
 Sekali di awal project, dan kapan pun untuk memeriksa atau memperbaiki pemasangan. Tiap run dimulai dengan `setup-status.py`, yang hanya memeriksa dan tak menulis apa pun: skill yang hilang atau ganda, config, skrip runtime, registrasi, `.gitignore`, aturan agen, penjaga bahasa, sisa paket lama, uv/docker. Lalu setup hanya memperbaiki yang kamu minta. Ia menanyakan nilai konfigurasi (semua ada default), menulis section `psm` ke `_bmad/config.yaml`, mendaftarkan capability ke help system, dan membuat folder KB. `apply-runtime-files.py` menyalin `memlog.py` + `resolve_customization.py` ke `_bmad/scripts/` (dipakai skill psm; sebelumnya hanya ada bila BMAD ikut terpasang), membuat `_bmad/custom/`, dan mendaftarkan `[modules.psm]` + `[agents.psm-agent-expert]` di `_bmad/custom/config.toml`. `cleanup-legacy.py` mencadangkan apa pun yang akan dihapus ke `_bmad/.psm-cleanup-backup-<waktu>/`. Idempoten — aman dijalankan ulang.
 
-Setup juga menulis **aturan agen** ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh) lewat `write-agent-rules.py`:
+Setup juga menulis **aturan agen** ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh; `.omp/RULES.md` dapat bentuk ringkas) lewat `write-agent-rules.py`, plus file penjaga bahasa `.omp/rules/psm-language-guard.md` bila `psm_language_guard_words` diisi:
 - **bahasa** — bahasa percakapan & dokumen dari config, supaya tak bergeser ke bahasa/dialek lain setelah context dipadatkan (compaction);
-- **file skill** — `.claude/skills/psm-*` milik repo psm; sebelum mengubahnya agen menyimpan patch di `_bmad-output/psm-skill-patches/`, mencatatnya di memlog, dan memberi tahu kamu.
+- **bahasa juga di teks tak terlihat** — pesan ke subagent, todo, dan pesan commit ikut bahasa dokumen; teks berbahasa lain yang dibaca agen bukan alasan pindah bahasa;
+- **file skill** — `.claude/skills/psm-*` milik repo psm; sebelum mengubahnya agen menyimpan patch di `_bmad-output/psm-skill-patches/`, mencatatnya di memlog, dan memberi tahu kamu. Agen **tak pernah** meng-commit, merge, atau push perubahan psm sendiri — tidak di repo psm, tidak juga di clone installer (mis. `/tmp/psm-installer`). Patch itulah serah-terimanya; kamu yang membawanya ke repo psm.
 - **pilihan skill** — bila skill BMad generik tumpang tindih dengan skill psm, untuk kerja module agen memakai yang psm, kecuali kamu menyebut skill lainnya: ide module → `psm-ideate` (bukan `bmad-brainstorming`/`bmad-forge-idea`), review spec/rencana → `psm-review-loop` (bukan `bmad-review-adversarial-general`/`bmad-review-edge-case-hunter` terpisah, lensanya sudah di dalam), uji browser/E2E → `psm-validate` (bukan `bmad-qa-generate-e2e-tests`).
 
 Jalankan ulang skrip itu setelah update skill. Session agen yang sedang jalan tak membaca ulang aturannya — mulai session baru.
@@ -179,14 +184,14 @@ Jalankan ulang skrip itu setelah update skill. Session agen yang sedang jalan ta
 
 ### psm-scaffold — module baru dari nol
 
-Membangkitkan kerangka module PrestaShop lewat generator deterministik (`ps-scaffold.py`), bukan mengarang file satu per satu — jadi struktur, `ps_versions_compliancy`, `index.php` per folder, dan composer sudah benar sejak baris pertama. Kerangkanya **tak dinyatakan siap sebelum lolos psm-validate**, yang dipanggil otomatis di akhir.
+Membangkitkan kerangka module PrestaShop lewat generator deterministik (`ps-scaffold.py`), bukan mengarang file satu per satu — jadi struktur, `ps_versions_compliancy`, `index.php` per folder, dan composer sudah benar sejak baris pertama. Sesudah kerangka jadi, ia menawarkan fungsi e-commerce awal (bila ada tampilan front-office, ia bertanya dulu sederhana atau interaktif). Module-nya **tak dinyatakan siap sebelum lolos psm-validate**, yang dijalankan **sekali** di akhir — atas hasil akhir, bukan atas kerangka telanjang lalu lagi sesudah fungsi.
 
 Panggil saat: belum ada module sama sekali. Bila module sudah ada, ini bukan skillnya — pakai psm-develop atau psm-cross-version.
 
 ```
 /psm-scaffold ps_loyaltypoint
    → tanya nama, author, maksud module satu kalimat
-   → bangkitkan kerangka → psm-validate → tawarkan fungsi e-commerce awal
+   → bangkitkan kerangka → tawarkan fungsi e-commerce awal → psm-validate (sekali)
 ```
 
 **Hasil:** folder module baru di `psm_modules_dir` + vonis validate per versi. Menolak menimpa folder yang sudah ada (tak akan `--force` atas inisiatif sendiri).
@@ -215,8 +220,10 @@ Tiga fase awal psm-develop (**pahami existing → rancang → konfirmasi**) lalu
 
 Rencananya divalidasi terhadap inventaris nyata sebelum ditampilkan: hook yang sudah terdaftar, titik sisip yang tak ada, `$definition` yang diubah tanpa folder `upgrade/` — semua ketahuan di sini, bukan saat apply.
 
+**Fakta rencana.** Klaim tentang PrestaShop yang menopang desain tapi belum terbukti di pohon module (perilaku API core, skema core, beda antarversi) ditulis sebagai fakta berprobe di `<module-path>/.psm-plan-facts.json` dan diuji `ps-fact-probe.py` (milik psm-validate) di core asli sebelum review. Fakta yang `refuted` berarti rencananya salah di titik itu, jadi dirancang ulang dulu. Aturannya: `psm-develop/references/plan-facts.md`; psm-develop memakai aturan yang sama.
+
 ```
-/psm-plan ps_banner
+/psm-plan modules/ps_banner
    → inventaris + baseline static scan → tawarkan fungsi → rancang → validasi → konfirmasi → STOP
 ```
 
@@ -231,19 +238,26 @@ Menanam fungsi e-commerce baru ke module yang **sudah ada dan berjalan**, tanpa 
 Bisa mulai dari nol (merancang sendiri) atau melanjutkan rencana psm-plan — bila artefak rencana ada, dia resume dari situ, merekonsiliasi status dulu terhadap kode (kalau kamu git-revert sesuatu, statusnya dikoreksi, bukan dipercaya buta).
 
 ```
-/psm-develop ps_banner              # rancang + terapkan dalam satu sesi
-/psm-develop ps_banner              # bila .psm-develop-plan.md ada → resume dari rencana
+/psm-develop modules/ps_banner      # rancang + terapkan dalam satu sesi
+/psm-develop modules/ps_banner      # bila .psm-develop-plan.md ada → resume dari rencana
 ```
 
 **Hasil:** module bertambah fungsi + artefak rencana ter-update (item jadi `diterapkan`) + vonis psm-validate. Tak ada yang disebut selesai sebelum validate hijau di ketiga versi.
 
-**Review dan arsip rencana.** Rencana berisiko (data yang sudah ada atau multistore, atau kamu memintanya) direview `psm-review-loop` sebelum diterapkan; rencana berisiko rendah melewatinya dan mencatat `review-loop skipped: low risk — <alasan>`. Saat resume, siklus yang sudah tertutup (semua item `diterapkan`/`batal`) dipindah dulu ke `.psm-develop-plan.archive.md` + `.archive.json` lewat `ps-plan-archive.py`, jadi rencana aktif tak terus membengkak. psm-plan, psm-cross-version, dan psm-optimize memakai aturan yang sama.
+**Review dan arsip rencana.** Rencana berisiko (data yang sudah ada atau multistore, atau kamu memintanya) direview `psm-review-loop` (satu ronde secara default) sebelum diterapkan; rencana berisiko rendah melewatinya dan mencatat `review-loop skipped: low risk — <alasan>`. Saat resume, siklus yang sudah tertutup (semua item `diterapkan`/`batal`) dipindah dulu ke `.psm-develop-plan.archive.md` + `.archive.json` lewat `ps-plan-archive.py`, jadi rencana aktif tak terus membengkak. psm-plan, psm-cross-version, dan psm-optimize memakai aturan yang sama.
 
 ---
 
 ### psm-cross-version — satu codebase, tiga versi
 
 Mengubah module existing — sering ditulis untuk versi lawas — jadi **satu codebase yang jalan di 1.7.x, 8.x, dan 9.x sekaligus**. Bukan upgrade satu arah, bukan dua codebase. Memetakan API berisiko per versi, merancang cabang `version_compare`/shim yang aman, lalu membuktikannya.
+
+Selain API yang sudah dihapus (Lapis 1), ia memakai `ps-deprecated-scan.py` (milik psm-validate) untuk peringatan dini API ber-`@deprecated` yang akan hilang di versi berikutnya. Acuannya:
+- `references/version-safe-patterns.md` — cara aman menjembatani legacy/modern per area (hook, controller, template, persistence, service);
+- `references/core-api-traps.md` — jebakan core yang **diam** dan tak bergantung versi: hook terdaftar di nama alias tetap hidup, `Cache::getInstance()` bisa melempar `Error`, key Memcache(d) di atas 250 byte gagal tanpa pesan, dan lainnya;
+- `references/upgrade-cleanup.md` — pembersihan file sisa rilis lama (lihat di bawah).
+
+Widget jQuery tulisan tangan diganti library dari `psm-agent-expert/assets/js-libraries.md`, bukan ditulis ulang dari nol.
 
 Panggil saat: module lama mau jalan di versi baru, atau psm-validate menemukan API yang dihapus.
 
@@ -260,29 +274,40 @@ Panggil saat: module lama mau jalan di versi baru, atau psm-validate menemukan A
 
 ### psm-optimize — percepat tanpa memecah
 
-Mempercepat module lewat cache & service container PrestaShop, **tanpa** mengubah perilaku fungsional dan tanpa memecah kompatibilitas. Disiplinnya ukur-dulu: profil (Blackfire/Xdebug + `ps-hotspot-scan.py`) sebelum merancang, dan verifikasi **ganda** di akhir — tetap lolos validate di ketiga versi **dan** metriknya benar-benar membaik.
+Mempercepat module lewat cache & service container PrestaShop, **tanpa** mengubah perilaku fungsional dan tanpa memecah kompatibilitas. Disiplinnya ukur-dulu:
+- **Triase porsi dulu.** Sebelum katalog, rencana, atau profiler: alur-alur module diukur di core asli lewat `ps-perf-probe.py` (milik psm-validate; spesifikasinya di `<module-path>/.psm-perf-probes.json`) — berapa milidetik dan berapa query porsi module di tiap alur. `ps-hotspot-scan.py` menunjuk kandidat statis (mis. N+1); profiler (Blackfire/Xdebug) hanya dipakai untuk atribusi yang tak bisa dipisah probe.
+- **Verifikasi ganda di akhir** — tetap lolos validate di ketiga versi **dan** angka probe benar-benar membaik terhadap baseline yang ditulis ke `.psm-optimize-plan.md` sebelum apa pun diubah.
+
+**Ramping code mati & usang.** Jalur terpisah dari performa — dijalankan bila kamu menanyakannya atau memberi `--ramping`, dan ditawarkan sekali saat module sudah ramping. `ps-dead-code.py` mencari kandidat code mati secara statis, `ps-deprecated-scan.py` menandai API usang. Tiap kandidat dibuktikan dulu sebelum dihapus; aturannya di `references/lean-code.md`.
 
 ```
 /psm-optimize /home/budi/modules/ps_banner
-   → profil → rencana → konfirmasi → terapkan → validate + banding metrik
+   → triase probe → rencana → konfirmasi → terapkan → validate + banding angka probe
+/psm-optimize /home/budi/modules/ps_banner --ramping
+   → kandidat code mati & usang → bukti → konfirmasi → hapus → validate
 ```
 
-**Hasil:** module teroptimasi + `.psm-optimize-plan.md` + metrik sebelum/sesudah. Bila hotspot-scan tak menemukan apa pun, statusnya `sudah-ramping` — no-op sukses, bukan run rusak.
+**Hasil:** module teroptimasi + `.psm-optimize-plan.md` + metrik sebelum/sesudah. Bila probe menunjukkan module sudah ramping (`summary.lean`) dan tak ada kandidat yang biayanya berarti, statusnya `sudah-ramping` — no-op sukses, bukan run rusak.
 
 ---
 
 ### psm-validate — vonis berbasis bukti
 
-Menilai apakah module sehat di 1.7/8/9 lewat **empat lapis**, dari yang murah dan deterministik sampai yang mahal dan nyata:
+Menilai apakah module sehat di 1.7/8/9 lewat **lima lapis**, dari yang murah dan deterministik sampai yang mahal dan nyata:
 
 | Lapis | Apa | Butuh |
 |---|---|---|
 | 1 | Pindai statis terhadap `ps-rules.json` (API/hook/kelas/dependency yang dihapus per versi) | — |
-| 2 | Uji di PrestaShop core asli via `prestashop-flashlight` + PHPStan | Docker |
-| 3 | Review adversarial e-commerce (uang, stok, pajak, multi-shop) | — |
-| 4 | Uji perilaku browser E2E (Playwright) | Docker + browser |
+| 2 | Uji install di PrestaShop core asli via `prestashop-flashlight` + PHPStan | Docker |
+| 3 | Review adversarial e-commerce (uang, stok, pajak, multi-shop) — empat reviewer paralel, satu per lensa, dengan sumber core dari image lokal | subagent (atau fallback inline) |
+| 4 | Uji perilaku browser E2E (Playwright), spec di `tests/e2e/*.json` | Docker + browser |
+| 5 | Skenario kondisi-rusak: `given` (SQL/shell) membentuk keadaan rusak, `when` menjalankan install/upgrade/uninstall/reset, `then` memeriksa DB. Spec di `tests/scenarios/*.json` | Docker |
 
 Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tidaknya bukti; `ready` baru `true` bila tiap lapis yang diwajibkan benar-benar terevaluasi. Runner tanpa Docker menghasilkan `ready: false` — itu jujur, bukan cacat module.
+
+**Lapis 5 menggerbang hanya module yang mengapalkan skenario.** Module tanpa `tests/scenarios/` tak dihukum; module yang punya, wajib lolos. Nol skenario tak pernah dihitung lolos, dan file skenario yang **dilewati** karena bentuknya salah ikut menjatuhkan `ready` — satu file rusak tak menggagalkan lapis, tapi skenario itu juga tak boleh diklaim teruji. Cek spec Lapis 4/5 tanpa Docker dengan `scripts/ps-spec-lint.py`: ia menolak bentuk salah dan SQL yang pasti salah — nama tabel `ps_` diketik langsung (pakai `{prefix}`), `TABLE_NAME` information_schema tanpa `{prefix}` (selalu 0, hijau palsu), atau `INSERT` ke `{prefix}configuration` tanpa `date_add`/`date_upd` (ERROR 1364).
+
+**Vonis basi.** Sebelum skill pemanggil menyatakan lolos atau meng-commit, `ps-verdict-fresh.py` memastikan vonis itu masih atas isi module yang sekarang. Aturan lengkap untuk skill yang memakai psm-validate sebagai gerbang: `references/caller-contract.md`.
 
 ```
 /psm-validate ps_banner
@@ -314,18 +339,19 @@ Yang membuatnya bukan sekadar catatan: **rekonsiliasi deterministik**. Fakta yan
 
 ### psm-review-loop — review rencana sampai bersih
 
-QA dokumen sebelum implementasi. Reviewer independen mencari celah, editor triase memperbaiki yang nyata, lalu diulang sampai satu ronde segar tak menemukan temuan berat. Hasilnya dokumen yang sama, diperbaiki di tempat, plus jejak tiap ronde di memlog.
+QA dokumen sebelum implementasi. Reviewer independen — tiga lensa: adversarial, edge-case, dan *implementer* (developer yang harus menerapkan dokumen besok tanpa bisa bertanya ke penulisnya) — mencari celah, editor triase memperbaiki yang nyata. Hasilnya dokumen yang sama, diperbaiki di tempat, plus jejak tiap ronde di memlog. Lensa tambahan bisa dipasang lewat `review_lenses` di `customize.toml`.
 
 ```
 /psm-review-loop <module-path>/.psm-develop-plan.md
 ```
 
-- **Batas ronde dikunci skrip** (`review-round.py`): default 3 (`max_rounds` di `customize.toml`). Agen hanya boleh menurunkannya. Menambah ronde hanya atas permintaanmu, dicatat di memlog — tak pernah di run headless.
-- **Berhenti** saat bersih, menunggu keputusanmu, berputar-putar (oscillation), tak ada kemajuan, lensa gagal, atau batas tercapai.
+- **Batas ronde dikunci skrip** (`review-round.py`): default **1** (`max_rounds` di `customize.toml`) — satu review, satu triase, lalu berhenti dengan `selesai (single pass)` setelah jawaban yang kamu setujui diterapkan. Satu ronde mahal (~1M token), jadi menambah ronde hanya atas permintaanmu, dicatat di memlog — tak pernah di run headless.
+- **Berhenti** saat satu ronde tuntas, bersih, menunggu keputusanmu, berputar-putar (oscillation), tak ada kemajuan, lensa gagal, atau batas tercapai.
+- **Tak mengulang review atas isi yang sama.** `review-round.py reviewed` dijalankan skill pemanggil lebih dulu: rencana yang sudah bersih atau sudah kamu setujui (`approve`, dicatat dengan sha256 isinya) tak direview lagi selama isinya tak berubah.
 - Dipanggil otomatis oleh psm-plan, psm-develop, psm-cross-version, dan psm-optimize **hanya untuk rencana berisiko**.
 - **Tak butuh BMAD.** Lensa adversarial dan edge-case adalah salinan utuh skill BMAD `bmad-review-adversarial-general` dan `bmad-review-edge-case-hunter` (lisensi MIT), dibundel di `psm-review-loop/references/lenses/`, jadi review berjalan sama di project yang tak memasang BMAD. Asal-usul, versi, dan cara memperbarui: `references/lenses/NOTICE.md`.
 
-**Hasil:** dokumen yang diperbaiki + status penutupan (`clean`, `awaiting_decision`, `cap`, …).
+**Hasil:** dokumen yang diperbaiki + status penutupan (`single_pass`, `clean`, `awaiting_decision`, `cap`, …).
 
 ---
 
@@ -351,8 +377,8 @@ psm-validate <module>        # verifikasi
 
 **Module lambat → cepat**
 ```
-psm-optimize <module>        # profil (Blackfire/Xdebug) → rencana → terapkan
-                             # verifikasi GANDA: kompatibilitas + metrik membaik
+psm-optimize <module>        # triase probe → rencana → terapkan
+                             # verifikasi GANDA: kompatibilitas + angka probe membaik
 ```
 
 **Memperdalam module yang sudah jalan** — rantai penuh, tiap panah boleh jadi sesi terpisah
@@ -365,7 +391,7 @@ psm-plan <module>            # rancang + validasi rencana → BERHENTI
         ↓ (pasangan artefak rencana)
 psm-develop <module>         # resume dari rencana → terapkan
         ↓
-psm-validate <module>        # vonis 4 lapis
+psm-validate <module>        # vonis 5 lapis
 ```
 
 > Rantai ini sengaja bisa dipotong di mana saja. Backlog dan artefak rencana bertahan lintas sesi, jadi menggali hari ini dan menerapkan minggu depan adalah alur yang didukung, bukan penyimpangan. Kalau maksudmu sudah jelas, lompat langsung ke `psm-develop` — psm-ideate dan psm-plan opsional.
@@ -384,12 +410,13 @@ Ada **tiga bentuk keterkaitan** yang berbeda, dan membedakannya penting saat kam
 
 ### 1. Delegasi skill → skill (satu skill memanggil skill lain)
 
-Hanya ada dua arah, dan keduanya searah:
+Ada tiga arah, semuanya searah:
 
 | Pemanggil | Yang dipanggil | Kapan & kenapa |
 |---|---|---|
 | `psm-scaffold`, `psm-develop`, `psm-cross-version`, `psm-optimize` | **`psm-validate`** | Di fase verifikasi, otomatis. Vonis lolos/gagal **bukan** penilaian mereka sendiri — mereka membaca JSON psm-validate apa adanya. Tak satu pun boleh menyatakan "selesai" tanpa vonis itu. |
-| `psm-agent-expert` | semua workflow | Sebagai router. Memetakan maksud → workflow (`references/route-workflow.md`), menyiapkan konteks (path module, versi target, hasil brainstorm) lebih dulu, lalu meringkas hasilnya kembali. |
+| `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize` | **`psm-review-loop`** | Untuk rencana berisiko (data existing atau multistore, atau atas permintaanmu). Rencana berisiko rendah melewatinya dan mencatat alasannya. |
+| `psm-agent-expert` | tujuh workflow (scaffold, ideate, plan, develop, cross-version, optimize, validate) | Sebagai router. Memetakan maksud → workflow (`references/route-workflow.md`), menyiapkan konteks (path module, versi target, hasil brainstorm) lebih dulu, lalu meringkas hasilnya kembali. |
 
 Tiga workflow juga **mengarahkan ke `psm-scaffold` lalu berhenti** bila targetnya ternyata bukan module (`looks_like_module: false`): `psm-develop`, `psm-plan`, `psm-ideate`. Itu gerbang target — mereka menolak merancang di atas ketiadaan, alih-alih menghasilkan scan kosong yang menyerupai sukses.
 
@@ -401,15 +428,22 @@ Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting.
 
 | Skrip | Pemilik | Dipakai juga oleh | Untuk apa |
 |---|---|---|---|
-| `resolve-psm-config.py` | `psm-setup` | **kesembilan skill lain** | Satu-satunya cara membaca config. Tak ada skill yang boleh mem-parse `config.yaml` sendiri. |
-| `ps-module-inventory.py` | `psm-develop` | `psm-plan`, `psm-ideate`, `psm-optimize`, `psm-module-context` | Fakta module yang terderivasi dari kode: hook terdaftar, ObjectModel + tabel, controller, daftar file. Juga sumber gerbang `looks_like_module`. |
-| `ps-module-context.py` | `psm-module-context` | `psm-scaffold`, `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize`, `psm-validate` | `init`/`note`/`reconcile` atas profil per-module. Tiap workflow mencatat **satu baris** per run. |
+| `resolve-psm-config.py` | `psm-setup` | **kesepuluh skill lain** | Satu-satunya cara membaca config. Tak ada skill yang boleh mem-parse `config.yaml` sendiri. |
+| `ps-module-inventory.py` | `psm-develop` | `psm-plan`, `psm-ideate`, `psm-optimize`, `psm-module-context`, `psm-review-loop` | Fakta module yang terderivasi dari kode: hook terdaftar, ObjectModel + tabel, controller, daftar file. Juga sumber gerbang `looks_like_module`. |
+| `ps-module-context.py` | `psm-module-context` | `psm-scaffold`, `psm-ideate`, `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize`, `psm-validate` | `init`/`note`/`reconcile` atas profil per-module. Tiap workflow mencatat **satu baris** per run. |
 | `ps-static-scan.py` | `psm-validate` | `psm-plan`, `psm-develop`, `psm-cross-version` | Lapis 1. Dipakai sebagai **baseline** sebelum menyentuh file — supaya error pra-eksisting tak salah dituduhkan ke perubahan run ini. |
 | `ps-idea-backlog.py` | `psm-ideate` | `psm-plan` | Membaca ide berstatus `dipilih` sebagai masukan rencana. |
+| `ps-plan-archive.py` | `psm-develop` | `psm-plan`, `psm-cross-version`, `psm-optimize` | Memindah siklus rencana yang sudah tertutup ke `.archive.md`/`.json` supaya rencana aktif tak membengkak. |
+| `review-round.py` | `psm-review-loop` | `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize` | `reviewed` (perlu review lagi?) dan `approve` (catat persetujuanmu atas isi persis rencana). |
+| `ps-fact-probe.py` | `psm-validate` | `psm-plan`, `psm-develop` | Menguji fakta rencana di core asli sebelum review. |
+| `ps-deprecated-scan.py` | `psm-validate` | `psm-cross-version`, `psm-optimize` | Peringatan dini API ber-`@deprecated`. |
+| `ps-perf-probe.py`, `ps-plan-layers.py` | `psm-validate` | `psm-optimize` | Triase porsi per alur di core asli; rencana lapis untuk verifikasi. |
+| `ps-spec-lint.py` | `psm-validate` | `psm-develop` | Cek spec E2E/skenario tanpa Docker sebelum boot. |
+| `ps-removed-files.py` | `psm-cross-version` | `psm-review-loop` | Inventaris file sisa rilis lama (dipakai saat triase rencana pembersihan). |
 
-Sisanya milik satu skill saja: `ps-scaffold.py` (scaffold), `ps-hotspot-scan.py` + `ps-profile-summary.py` (optimize), dan skrip lapis lain di psm-validate (`ps-plan-layers`, `ps-run-layer`, `ps-flashlight-run`, `ps-e2e-run`, `ps-aggregate`, plus `ps-watch` dan `ps-wrap-up`). Plan `--per-version` memancarkan `adversarial` (reuse Lapis 3, dengan `--multistore`) dan `next_commands` (baris perintah persis langkah berikutnya: Lapis 1 satu pass, Lapis 2/5 versi tuan rumah serentak lalu versi lain di latar bersama langkah E2E, watch, gabung lensa, wrap-up); `ps-watch.py` memblokir atas log kemajuan dan hanya mencetak START/END gagal/SLOW/STALL/DONE (pengganti polling); `ps-wrap-up.py` menjalankan aturan Gabung Lapis 3, visual-pending, `--merge-only`, Lapis 1 kanonik, dan agregat. Kontrak bersama untuk skill yang memanggil psm-validate sebagai gerbang: `psm-validate/references/caller-contract.md`.
+Sisanya milik satu skill saja: `ps-scaffold.py` (scaffold), `ps-hotspot-scan.py` + `ps-profile-summary.py` + `ps-dead-code.py` (optimize), dan skrip lapis lain di psm-validate (`ps-run-layer`, `ps-flashlight-run`, `ps-e2e-run`, `ps-scenario-run`, `ps-aggregate`, `ps-core-src`, `ps-lens-index`, `ps-lens-save`, `ps-visual-save`, `ps-verdict-fresh`, plus `ps-watch` dan `ps-wrap-up`). Plan `--per-version` memancarkan `adversarial` (reuse Lapis 3, dengan `--multistore`) dan `next_commands` (baris perintah persis langkah berikutnya: Lapis 1 satu pass, Lapis 2/5 versi tuan rumah serentak lalu versi lain di latar bersama langkah E2E, watch, gabung lensa, wrap-up); `ps-watch.py` memblokir atas log kemajuan dan hanya mencetak START/END gagal/SLOW/STALL/DONE (pengganti polling); `ps-wrap-up.py` menjalankan aturan Gabung Lapis 3, visual-pending, `--merge-only`, Lapis 1 kanonik, dan agregat. Kontrak bersama untuk skill yang memanggil psm-validate sebagai gerbang: `psm-validate/references/caller-contract.md`.
 
-> Konsekuensi praktis: **mengubah output sebuah skrip berarti mengubah kontrak untuk setiap pemakainya.** `ps-module-inventory.py` punya empat pemakai di luar pemiliknya; `resolve-psm-config.py` punya sembilan.
+> Konsekuensi praktis: **mengubah output sebuah skrip berarti mengubah kontrak untuk setiap pemakainya.** `ps-module-inventory.py` punya lima pemakai di luar pemiliknya; `resolve-psm-config.py` punya sepuluh.
 
 ### 3. Artefak sebagai jembatan (satu menulis, lain membaca)
 
@@ -421,7 +455,12 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 | `<module>/.psm-develop-plan.md` + `.json` | `psm-plan` *dan* `psm-develop` | keduanya + `psm-module-context` | Kontrak bersama — namanya sengaja berprefix `psm-develop` meski psm-plan yang biasanya melahirkannya. psm-plan menulis status `direncanakan`; psm-develop yang mengubahnya jadi `diterapkan`. |
 | `_bmad/psm/memory/projects/<module>.md` | `psm-module-context` (+ satu baris dari tiap workflow) | **semua** workflow & agent-expert | Memori lintas sesi: konvensi, keputusan, jurnal. |
 | `_bmad/psm/memory/tech/` + `ecommerce/` | `psm-agent-expert` | semua workflow | Knowledge base bersama. |
-| `<module>/.psm-cross-plan.md`, `.psm-optimize-plan.md` | cross-version / optimize | pemiliknya sendiri (resume) | Bukan jembatan antar-skill — hanya negara-bagian lintas sesi bagi skill itu sendiri. |
+| `psm-agent-expert/assets/ui-standards.md`, `js-libraries.md` | repo psm (dirawat lewat agent-expert) | scaffold, ideate, plan, develop, cross-version, optimize | Standar UI dan daftar library JS. Satu sumber; salinan lama `tech/ui-standards.md` di KB diabaikan. |
+| `<module>/.psm-plan-facts.json` | `psm-plan` / `psm-develop` | `ps-fact-probe.py`, `psm-review-loop` | Fakta rencana berprobe; yang `holds` tak digugat lagi di review. |
+| `<module>/.psm-perf-probes.json` | `psm-optimize` | `ps-perf-probe.py` | Alur yang diukur untuk triase porsi dan baseline. |
+| `<module>/.memlog.md` | skill pemanggil + `psm-review-loop` | keduanya | Jejak ronde review, persetujuan rencana (`plan approved … sha256=`), dan asumsi run headless. |
+| `<module>/.psm-cross-plan.md`, `.psm-optimize-plan.md` | cross-version / optimize | pemiliknya sendiri (resume) + `psm-review-loop` | Status lintas sesi bagi skill itu sendiri; direview psm-review-loop bila berisiko. |
+| `<module>/.psm-*-plan.archive.md` + `.json` | `ps-plan-archive.py` | — (tak dibaca saat resume) | Siklus rencana yang sudah tertutup. |
 
 **Aturan yang berlaku di semua jembatan:** artefak dibaca untuk **rekonsiliasi**, bukan dipercaya buta. Setiap skill yang resume menjalankan ulang inventaris/scan lebih dulu dan mengoreksi status yang tak lagi didukung bukti — kalau kamu `git revert` sesuatu, status `diterapkan`-nya dikoreksi, bukan diteruskan sebagai kebohongan.
 
@@ -451,7 +490,8 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 
 - **Aturan kompatibilitas di-embed** — daftar API/hook/kelas/dependency yang dihapus per versi (PS8 & PS9) ada di `psm-validate/assets/ps-rules.json`, dari riset devdocs resmi. Validasi tak menebak.
 - **Uji di PrestaShop core asli** — `psm-validate` & `psm-optimize` menjalankan tool terhadap PrestaShop sungguhan di flashlight per versi, bukan stub.
-- **Pola version-safe** — katalog cara aman menjembatani legacy/modern (hook, controller, template, persistence, service) di `psm-cross-version/references/version-safe-patterns.md`.
+- **Pola version-safe** — katalog cara aman menjembatani legacy/modern (hook, controller, template, persistence, service) di `psm-cross-version/references/version-safe-patterns.md`, plus jebakan core yang diam di `core-api-traps.md`.
+- **Pelajaran dari project nyata** — perbaikan yang ditemukan agen di project (patch di `_bmad-output/psm-skill-patches/`, catatan memlog) dibawa kembali ke repo psm, diuji, lalu dipasang ulang ke semua project.
 - **Knowledge base hidup** — agent memperbarui pengetahuan saat menemukan breaking change/versi baru, jadi module makin pintar seiring waktu.
 
 ---
@@ -461,27 +501,40 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 ```
 .claude/skills/          # pohon skill terpasang (live)
   psm-agent-expert/      # agent hub + 4 capability (references/)
-  psm-validate/          # + ps-static-scan.py, ps-flashlight-run.py, uji E2E, ps-rules.json
-  psm-cross-version/     # + references/version-safe-patterns.md
+                         #   + assets/ui-standards.md, assets/js-libraries.md
+  psm-validate/          # 5 lapis: ps-static-scan.py + assets/ps-rules.json, ps-flashlight-run.py,
+                         #   ps-e2e-run.py, ps-scenario-run.py; orkestrasi ps-plan-layers.py,
+                         #   ps-run-layer.py, ps-watch.py, ps-wrap-up.py, ps-aggregate.py;
+                         #   ps-spec-lint.py, ps-fact-probe.py, ps-perf-probe.py, ps-verdict-fresh.py;
+                         #   references/caller-contract.md (kontrak skill pemanggil)
+  psm-cross-version/     # + references/version-safe-patterns.md, core-api-traps.md,
+                         #   upgrade-cleanup.md; scripts/ps-removed-files.py
   psm-scaffold/          # + ps-scaffold.py (generator kerangka)
   psm-ideate/            # + ps-idea-backlog.py (backlog ide per-module + sync ke rencana)
   psm-plan/              # perencanaan tanpa apply; artefak dilanjutkan psm-develop
-  psm-develop/           # + ps-module-inventory.py, references/ecommerce-function-catalog.md
-  psm-optimize/          # + ps-hotspot-scan.py, references/optimization-catalog.md
+  psm-develop/           # + ps-module-inventory.py, ps-plan-archive.py,
+                         #   references/ecommerce-function-catalog.md, plan-facts.md
+  psm-optimize/          # + ps-hotspot-scan.py, ps-dead-code.py, references/optimization-catalog.md,
+                         #   perf-probes.md, lean-code.md
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)
   psm-review-loop/       # + review-round.py (ronde review, batas dikunci, penutupan)
-  psm-setup/             # setup skill (module.yaml, merge scripts, resolver config runtime,
+  psm-setup/             # setup skill (assets/module.yaml, merge scripts, resolver config runtime,
+                         #   scripts/shared/: memlog.py + resolve_customization.py untuk _bmad/scripts,
                          #   setup-status.py: periksa tanpa menulis; apply-runtime-files.py: _bmad/scripts + registrasi,
                          #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md,
                          #   references/safe-stop.md: titik aman untuk ganti sesi)
 
 install-psm.py           # pasang/update skill ke project dengan cadangan editan lokal
+                         # (jejak install: .claude/skills/.psm-install-manifest.json di project)
+
+docs/psm/                # README ini + install.md (panduan instal)
 
 .pi/settings.json        # menunjuk pi ke pohon .claude/skills/ lewat path relatif
                          # (portabel & aman di-commit; opencode tak perlu apa pun)
 
 skills/reports/
   prestashop-module-builder-plan.md   # rencana & riset lengkap (sumber seed knowledge base)
+  psm-module-validation.md            # laporan validasi module psm
 
 _bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed oleh agent)
   tech/                  # breaking changes, hooks, services, persistence, dll
@@ -501,5 +554,6 @@ _bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed ol
 - **Mau melewati uji browser E2E** → set `psm_e2e_enabled: 'false'` di section `psm` pada `_bmad/config.yaml` (atau batasi engine via `psm_e2e_browsers`).
 - **Skill `psm-*` tak muncul di pi** → tersangka pertama bukan path, tapi trust: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya (`/trust`). Sesudah itu cek `skills` menunjuk `../.claude/skills`, dan ingat commandnya `/skill:<nama>`. Detail: [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill).
 - **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py` (atau `/psm-setup`), lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser. Teks lama berbahasa lain di project (komentar fixture, pesan commit, rencana, memlog) ikut memancing; aturannya menyebut itu bukan alasan pindah bahasa, tapi model lokal tetap terpengaruh. Arsipkan rencana yang tertutup (`ps-plan-archive.py`) dan terjemahkan teks itu ke bahasa dokumen saat sempat. Pergeseran juga bisa mulai di teks yang tak dilihat user — pesan agen ke subagent, todo, pesan commit — lalu menular bolak-balik; aturannya mewajibkan semua teks itu memakai bahasa dokumen. Untuk model lokal, pakai session pendek: `omp` baru per tahap (rencana, terapkan, validasi/rilis), bukan satu session belasan jam. Pindahlah di titik aman yang disebut agen (lihat *Alur kerja umum*). Masih bergeser juga? Pasang penjaga bahasa: isi `psm_language_guard_words` di `_bmad/config.user.yaml`, misalnya untuk bahasa Jawa `psm_language_guard_words: 'ora, wis, iki, kuwi, isih, durung, saiki, nanging, banjur, mung, kabeh, saka, sing, ing, lan, uga, kudu, amarga, telung, rong, mlaku, rampung, ijo, abang'`, jalankan ulang `write-agent-rules.py`, lalu buka session baru. Satu kata saja tidak memicu; dua kata berdekatan di satu baris memicu. Slug berstrip dan nama identifier tidak dihitung. Cek dengan `omp ttsr test --rule .omp/rules/psm-language-guard.md --source text '<kalimat>'`.
+- **`ready: false` padahal `pass: true`** → baca `inconclusive_note` tiap lapis di `versions.<v>.layers`: ada bukti yang tak tuntas (Docker absen, phpstan tak menganalisis, spec E2E atau file skenario Lapis 5 dilewati, browser tak jalan). Tambahkan bukti yang kurang — jangan menyempitkan `--require` demi hijau. File skenario dilewati? Jalankan `ps-spec-lint.py` untuk alasannya.
 - **Perbaikan di skill hilang setelah update** → cari salinannya di `_bmad-output/psm-skill-backup/<waktu>/` (lengkap dengan `local-changes.patch`) atau `_bmad-output/psm-skill-patches/`, lalu bawa ke repo psm.
 - **Skill `psm-*` tak muncul di opencode** → discovery-nya native, jadi biasanya soal izin: cek `permission.skill` di `opencode.json` (default bisa `ask`/`deny`) dan pastikan `tools.skill` tidak dimatikan untuk agent yang kamu pakai.

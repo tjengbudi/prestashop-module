@@ -92,7 +92,7 @@ Path **relatif**, bukan absolut: pi me-resolve path di `.pi/settings.json` relat
 
 Lalu jalankan `pi` di root project. pi akan **menanyakan trust** untuk project yang punya settings project-level; setujui, atau simpan keputusannya dengan `/trust` supaya tak ditanya lagi. Tanpa trust, `.pi/settings.json` diabaikan dan skill `psm-*` tak akan muncul. Mode non-interaktif (`-p`, `--mode json/rpc`) tak pernah menampilkan prompt trust — pakai `--approve` atau simpan keputusan trust lebih dulu.
 
-> Menunjuk seluruh folder berarti pi juga melihat skill BMad lain di pohon itu, bukan cuma sepuluh `psm-*`.
+> Menunjuk seluruh folder berarti pi juga melihat skill BMad lain di pohon itu, bukan cuma sebelas `psm-*`.
 
 ### 5. Jalankan setup
 
@@ -163,7 +163,7 @@ Alur: pahami existing → rancang → konfirmasi → terapkan → verifikasi.
 /psm-validate
 ```
 
-Empat lapis: pindai statis (selalu), uji flashlight Docker (bila Docker ada), review adversarial e-commerce (selalu), dan uji perilaku browser E2E Chromium+Firefox (bila Docker + Playwright ada). Output: laporan JSON per versi di `_bmad-output/psm-validate/`.
+Lima lapis: pindai statis (selalu), uji flashlight Docker (bila Docker ada), review adversarial e-commerce (selalu), uji perilaku browser E2E Chromium+Firefox (bila Docker + Playwright ada), dan skenario kondisi-rusak (bila module mengapalkan `tests/scenarios/` dan Docker ada). Output: laporan JSON per versi di `_bmad-output/psm-validate/`.
 
 ### Skenario 5 — Optimasi performa
 
@@ -193,7 +193,7 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 | psm-plan | `/psm-plan` | Rencanakan fitur tanpa menerapkan (dilanjutkan psm-develop) |
 | psm-develop | `/psm-develop` | Tambah fitur ke module existing |
 | psm-cross-version | `/psm-cross-version` | Jadikan satu codebase kompatibel 1.7/8/9 |
-| psm-validate | `/psm-validate` | Validasi & audit kompatibilitas (4 lapis) |
+| psm-validate | `/psm-validate` | Validasi & audit kompatibilitas (5 lapis) |
 | psm-optimize | `/psm-optimize` | Optimasi performa module |
 | psm-module-context | `/psm-module-context` | Rawat konteks per-module lintas sesi + rekonsiliasi |
 | psm-review-loop | `/psm-review-loop` | Review rencana/spec berulang sampai bersih (otomatis untuk rencana berisiko) |

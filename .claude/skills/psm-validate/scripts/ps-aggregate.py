@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Satukan empat lapis validasi jadi satu vonis terstruktur — deterministik.
+"""Satukan lima lapis validasi jadi satu vonis terstruktur — deterministik.
 
 Menerima output JSON ps-static-scan.py (Lapis 1) dan ps-flashlight-run.py
 (Lapis 2), file temuan adversarial buatan model (Lapis 3), plus histori bukti E2E
@@ -1008,7 +1008,7 @@ def release_gate_notes(payloads, required, versions, session, layers_fp):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Satukan empat lapis validasi jadi vonis terstruktur.",
+    ap = argparse.ArgumentParser(description="Satukan lima lapis validasi jadi vonis terstruktur.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--reports-dir", help="Folder laporan. Dengan --module, nama file lapis "
                                           "kanonik DITURUNKAN (<module>-<lapis>.json) dan lapis "
@@ -1041,8 +1041,8 @@ def main():
     ap.add_argument("--versions", help="Opsional, harus SAMA (sebagai himpunan) dengan "
                                        "psm_target_versions dari --config; beda = exit 2")
     ap.add_argument("--require", help="Lapis yang WAJIB tuntas agar `ready` true, dipisah koma "
-                                      f"({'|'.join(LAYERS)}). DEFAULT: KEEMPATNYA — siap-rilis berarti "
-                                      "keempat lapis membuktikannya. Runner yang tak sanggup (tanpa Docker/"
+                                      f"({'|'.join(LAYERS)}). DEFAULT: SEMUANYA (scenario hanya bila module mengapalkan skenario) — siap-rilis berarti "
+                                      "tiap lapis itu membuktikannya. Runner yang tak sanggup (tanpa Docker/"
                                       "browser) memang menghasilkan ready=false: itu jujur, bukan cacat. "
                                       "Sengaja menggating lebih sempit? Nyatakan di sini — pilihannya terekam "
                                       "di `required_layers`, bukan tersembunyi di flag yang kebetulan tak dipakai.")
@@ -1214,7 +1214,7 @@ def main():
 
     flashlight_ran = bool(flash and flash.get("docker_available"))
 
-    # Default KETAT: keempat lapis. Dulu defaultnya "lapis yang filenya diberikan" —
+    # Default KETAT: kelima lapis. Dulu defaultnya "lapis yang filenya diberikan" —
     # itu membuat lapis yang TAK dijalankan otomatis TAK diwajibkan, jadi pemanggil
     # yang melewatkan flag dapat ready=true atas satu lapis saja: bug lama bersalin nama.
     # Penyempitan harus jadi pernyataan sadar yang terekam, bukan efek samping kelalaian.
@@ -1229,7 +1229,7 @@ def main():
         if not required:
             print(f"error: --require tak menyebut satu lapis pun — sah: {', '.join(LAYERS)}",
                   file=sys.stderr)
-            print("hapus flagnya untuk default ketat (keempat lapis)", file=sys.stderr)
+            print("hapus flagnya untuk default ketat (kelima lapis)", file=sys.stderr)
             return 2
         bad = [l for l in required if l not in LAYERS]
         if bad:
