@@ -2412,6 +2412,15 @@ def test_ported_actions():
     r = mod.run_steps(FakePage(), [{"action": "expect_no_console_error"}], ctx)
     ok &= check("tanpa mark, error tetap dihitung (mark bukan hiasan)",
                 not _by_action(r, "expect_no_console_error")[0]["ok"])
+    long_err = ("TypeError: Cannot read properties of undefined (reading 'slidesPerView') "
+                "at initCarousel (carousel.js:42) " + "x" * 300)
+    ctx = {**_ctx(True), "console_sink": [{"type": "error", "text": long_err}]}
+    r = mod.run_steps(FakePage(), [{"action": "expect_no_console_error"}], ctx)
+    msg = _by_action(r, "expect_no_console_error")[0]["message"]
+    ok &= check("cuplikan error console cukup panjang untuk penyebabnya, tapi tetap dibatasi",
+                "slidesPerView" in msg and "initCarousel" in msg
+                and long_err[:mod.CONSOLE_SAMPLE_CHARS] in msg
+                and long_err[:mod.CONSOLE_SAMPLE_CHARS + 1] not in msg)
     r = mod.run_steps(FakePage(), [{"action": "console_error_mark"}], _ctx())
     got = _by_action(r, "console_error_mark")[0]
     ok &= check("console_error_mark tanpa penangkap console -> TAK menilai",
@@ -2426,6 +2435,106 @@ def test_ported_actions():
                                                           "console_error_mark")))
     ok &= check("expect_html/expect_no_html konklusif tanpa login BO",
                 all(a in mod.SESSION_INDEPENDENT_ACTIONS for a in ("expect_html", "expect_no_html")))
+    return ok
+
+
+def test_viewport_actions():
+    """`viewport` mengubah ukuran halaman; `expect_no_overflow` menegaskan tak ada scroll
+    horizontal di selector atau dokumen. Bentuknya dicek sebelum boot, perilakunya di sini."""
+    ok = True
+    print("\n[Aksi viewport & expect_no_overflow]")
+
+    class _VpPage(FakePage):
+        def __init__(self, dims=(375, 375), **kw):
+            super().__init__(**kw)
+            self._dims = dims
+
+        def set_viewport_size(self, size):
+            self.log.append(("viewport", size["width"], size["height"]))
+
+        def evaluate(self, script, arg=None):
+            self.log.append(("evaluate", arg))
+            return None if self._dims is None else list(self._dims)
+
+    sp = mod.step_problems
+    ok &= check("viewport 375x812 sah", sp({"action": "viewport", "width": 375, "height": 812}) == [])
+    ok &= check("viewport width string ditolak",
+                any("width" in x for x in sp({"action": "viewport", "width": "375", "height": 812})))
+    ok &= check("viewport di luar 200..4000 ditolak",
+                any("height" in x for x in sp({"action": "viewport", "width": 375, "height": 5000}))
+                and any("width" in x for x in sp({"action": "viewport", "width": 100, "height": 800})))
+    ok &= check("viewport bool ditolak",
+                any("width" in x for x in sp({"action": "viewport", "width": True, "height": 800})))
+    ok &= check("viewport tanpa height ditolak",
+                any("height" in x for x in sp({"action": "viewport", "width": 375})))
+    ok &= check("expect_no_overflow tanpa selector sah",
+                sp({"action": "expect_no_overflow"}) == []
+                and sp({"action": "expect_no_overflow", "selector": ".a", "timeout_ms": 50}) == [])
+    ok &= check("expect_no_overflow kunci asing ditolak",
+                any("tak dikenal" in x for x in sp({"action": "expect_no_overflow", "text": "x"})))
+
+    pg = _VpPage()
+    r = mod.run_steps(pg, [{"action": "viewport", "width": 375, "height": 812}], _ctx())
+    got = _by_action(r, "viewport")[0]
+    ok &= check("viewport -> page.set_viewport_size, lulus konklusif",
+                got["ok"] and got["conclusive"] and ("viewport", 375, 812) in pg.log)
+    pg = _VpPage(dims=(375, 375))
+    r = mod.run_steps(pg, [{"action": "expect_no_overflow", "timeout_ms": 50}], _ctx())
+    got = _by_action(r, "expect_no_overflow")[0]
+    ok &= check("tanpa overflow -> lulus, dokumen diukur (arg None)",
+                got["ok"] and ("evaluate", None) in pg.log)
+    pg = _VpPage(dims=(376, 375))
+    r = mod.run_steps(pg, [{"action": "expect_no_overflow", "selector": ".stl-root",
+                            "timeout_ms": 50}], _ctx())
+    ok &= check("selisih 1px (pembulatan) -> lulus", _by_action(r, "expect_no_overflow")[0]["ok"])
+    pg = _VpPage(dims=(420, 375))
+    r = mod.run_steps(pg, [{"action": "expect_no_overflow", "selector": ".stl-root",
+                            "timeout_ms": 50}], _ctx())
+    got = _by_action(r, "expect_no_overflow")[0]
+    ok &= check("overflow -> merah konklusif, ukuran di pesan",
+                not got["ok"] and got["conclusive"] and "420" in got["message"]
+                and ("evaluate", ".stl-root") in pg.log)
+    pg = _VpPage(dims=None)
+    r = mod.run_steps(pg, [{"action": "expect_no_overflow", "selector": ".nope",
+                            "timeout_ms": 50}], _ctx())
+    got = _by_action(r, "expect_no_overflow")[0]
+    ok &= check("selector tak cocok -> merah, bukan lulus",
+                not got["ok"] and "tak cocok" in got["message"])
+    ok &= check("expect_no_overflow ikut ASSERT_ACTIONS, viewport tidak",
+                "expect_no_overflow" in mod.ASSERT_ACTIONS and "viewport" not in mod.ASSERT_ACTIONS)
+    ok &= check("viewport ikut CASCADE_ACTIONS", "viewport" in mod.CASCADE_ACTIONS)
+
+    # Halaman dipakai bersama semua skenario satu engine: ukuran dari `viewport` skenario
+    # sebelumnya tak boleh bocor ke skenario berikutnya (patch carousel 2026-12-19).
+    class _SizedPage(FakePage):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.viewport_size = {"width": 1280, "height": 720}
+
+        def set_viewport_size(self, size):
+            self.viewport_size = dict(size)
+            self.log.append(("viewport", size["width"], size["height"]))
+
+    seen = []
+    real_run_steps = mod.run_steps
+
+    def spy(page, steps, ctx):
+        seen.append((ctx.get("scenario"), dict(page.viewport_size)))
+        return real_run_steps(page, steps, ctx)
+    scs = [{"name": "hp", "source": "hp.json",
+            "steps": [{"action": "viewport", "width": 375, "height": 812}]},
+           {"name": "desktop", "source": "desktop.json", "steps": [{"action": "screenshot"}]}]
+    pg = _SizedPage()
+    with mock.patch.object(mod, "run_steps", spy):
+        mod._drive_page(_FakeBrowser(pg), "chromium", scs, dict(_ctx(), nav_timeout=1000))
+    ok &= check("viewport skenario sebelumnya direset ke ukuran awal sebelum skenario berikutnya",
+                seen == [("hp", {"width": 1280, "height": 720}),
+                         ("desktop", {"width": 1280, "height": 720})])
+    pg = FakePage()   # tanpa viewport_size (mis. no_viewport) -> tak ada reset, tak crash
+    with mock.patch.object(mod, "run_steps", real_run_steps):
+        out, _a = mod._drive_page(_FakeBrowser(pg), "chromium", scs[1:], dict(_ctx(), nav_timeout=1000))
+    ok &= check("halaman tanpa viewport_size -> skenario tetap jalan tanpa reset",
+                len(out) == 1 and not any(e[0] == "viewport" for e in pg.log))
     return ok
 
 
@@ -5356,6 +5465,7 @@ def main():
     ok &= test_cap7_worker_spawn()
     ok &= test_step_problems()
     ok &= test_ported_actions()
+    ok &= test_viewport_actions()
     ok &= test_cascade_skip()
     ok &= test_browser_slow_after()
     ok &= test_cap4_discover()
