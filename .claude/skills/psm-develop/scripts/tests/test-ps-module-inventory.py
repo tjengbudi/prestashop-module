@@ -169,6 +169,36 @@ def main():
                     rr.returncode == 0 and json.loads(rr.stdout)["ok"] is True)
         (mod / "sql" / "install.php").unlink()
 
+        # --- tabel CREATE TABLE bernama konstanta kelas (mycarrier_rj 2026-12-20: 4 drift palsu) ---
+        (mod / "src").mkdir(exist_ok=True)
+        (mod / "src" / "InvmodCacheRepo.php").write_text(
+            "<?php\nclass InvmodCacheRepo\n{\n"
+            "    public const TABLE_COST = 'invmod_cost_cache';\n"
+            "    const TABLE = 'invmod_cache_tbl';\n"
+            "    public function create() {\n"
+            "        return 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . self::TABLE . '` (id INT)';\n"
+            "    }\n}\n")
+        (mod / "src" / "InvmodRateRepo.php").write_text(
+            "<?php\nfinal class InvmodRateRepo\n{\n"
+            "    private const TABLE = 'invmod_rate_tbl';\n"
+            "    public function create() {\n"
+            "        return 'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . static::TABLE . '` (id INT)';\n"
+            "    }\n}\n")
+        (mod / "src" / "InvmodInstaller.php").write_text(
+            "<?php\nclass InvmodInstaller\n{\n"
+            "    public function sql() {\n"
+            "        return [\n"
+            "            'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . InvmodCacheRepo::TABLE_COST . '` (id INT)',\n"
+            "            'CREATE TABLE IF NOT EXISTS `' . $prefix . InvmodUnknown::MYSTERY . '` (id INT)',\n"
+            "        ];\n    }\n}\n")
+        dconst = json.loads(subprocess.run(["uv", "run", str(INV), str(mod)],
+                                           capture_output=True, text=True).stdout)
+        ok &= check("CREATE TABLE bernama self::/static::CONST terselesaikan per-file (CONST tabrakan)",
+                    {"invmod_cache_tbl", "invmod_rate_tbl"} <= set(dconst["tables"]))
+        ok &= check("CREATE TABLE bernama Foo::CONST terselesaikan lintas file",
+                    "invmod_cost_cache" in set(dconst["tables"]))
+        ok &= check("CREATE TABLE bernama CONST tak terbiar dilewati, bukan ditebak",
+                    not any("MYSTERY" in t or "InvmodUnknown" in t for t in dconst["tables"]))
         # --- reconcile: hook yang cuma diimplementasi-sebagai-method (bare vs prefix) tak salah-drift ---
         # actionValidateOrder ada sbg method hookActionValidateOrder -> present via implemented_hooks
         rec_impl_plan = {"items": [{"function": "loyalty", "status": "diterapkan",

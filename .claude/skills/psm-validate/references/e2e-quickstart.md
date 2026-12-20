@@ -138,6 +138,8 @@ lain = spec dilewati dgn catatan). Aksi yang didukung:
 | `expect_no_console_error` | `ignore` opsional (regex) | tak ada error JS/console milik halaman (konklusif → memblok bila ditegakkan). Hanya error dari origin toko yang dinilai — termasuk override module di `/themes/<theme>/modules/` dan error tanpa URL sumber; error dari origin lain (CDN, halaman pembayaran), aset theme/core di `/themes/`, atau aset module **lain** (`/modules/<lain>/`, juga override-nya di theme) disebut jumlahnya tapi tak memblok; `pageerror` dinilai dari URL di stack-nya (diturunkan hanya bila tak satu frame pun milik halaman/module yang diuji); pesan menyebut sumber tiap error yang dinilai, dan nama sumber yang tak dinilai (`module ps_accounts`, `theme`, host pihak ketiga) |
 | `reset_console_baseline` (alias `console_error_mark`) | — | mulai hitung error console dari langkah ini |
 | `screenshot` | — | ambil screenshot manual (butuh `--screenshot-dir`) |
+| `viewport` | `width`, `height` (bilangan bulat, 200..4000) | ubah ukuran halaman untuk uji responsif (mis. 375×812, 820×1000, 1440×900); bukan assertion; berlaku sampai akhir skenario, lalu direset ke ukuran awal untuk skenario berikutnya |
+| `expect_no_overflow` | `selector`, `timeout_ms` opsional | tak ada overflow horizontal: `scrollWidth <= clientWidth + 1` pada elemen pertama yang cocok, atau seluruh dokumen bila tanpa selector; di-poll sampai batas waktu; selector yang tak pernah cocok = merah |
 
 Daftar kanonik = `SUPPORTED_ACTIONS` + `STEP_KEYS` di `scripts/ps-e2e-run.py`; aksi di luar itu
 membuat spec **dilewati** (bukan gagal), jadi jalankan `ps-spec-lint.py` sesudah menulis spec.

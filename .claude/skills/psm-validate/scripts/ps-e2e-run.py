@@ -130,6 +130,8 @@ opsional]; expect_html / expect_no_html [text — markup MENTAH di body respons,
 fill [selector, value — "" boleh]; select [selector, value, by label|value|index opsional];
 wait_for_text [text, timeout_ms opsional]; php [code]; expect_no_fatal, console_error_mark
 (= alias reset_console_baseline), reset_console_baseline, screenshot [—];
+viewport [width, height — bilangan bulat 200..4000 px]; expect_no_overflow [selector, timeout_ms
+opsional — tanpa selector = seluruh dokumen; scrollWidth <= clientWidth + 1];
 expect_no_console_error [ignore
 opsional = regex pesan yang ditoleransi, tetap dihitung di laporan]. Kunci
 lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewati dgn
@@ -222,6 +224,11 @@ SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_absent
                      "click", "click_optional", "dispatch_click", "click_force", "hover",
                      "press", "fill", "select", "wait_for_text", "screenshot",
                      "expect_html", "expect_no_html",
+                     # `viewport` = ubah ukuran halaman (uji responsif 375/820/1440 px);
+                     # `expect_no_overflow` = tak ada scroll horizontal di selector (atau seluruh
+                     # dokumen). Dari kbshopthelookcarousel Fase 5b (Des 2026): tata letak di
+                     # lebar HP tak bisa dibuktikan lewat keterlihatan atau teks saja.
+                     "viewport", "expect_no_overflow",
                      # `console_error_mark` = nama lama `reset_console_baseline` yang dipakai
                      # spec authored; keduanya punya cabang dan arti yang sama, dan keduanya
                      # BUKAN assertion sehingga tak masuk ASSERT_ACTIONS.
@@ -281,7 +288,7 @@ def browser_slow_after(n_scenarios):
 # (expect_*, wait_for_text) dan goto TAK memicu ini: kegagalannya vonis, dan langkah sesudahnya
 # tetap bermakna (mis. expect_no_fatal sesudah goto 500).
 CASCADE_ACTIONS = ("click", "click_optional", "dispatch_click", "click_force", "hover",
-                   "press", "fill", "select", "php")
+                   "press", "fill", "select", "php", "viewport")
 # Kunci langkah per aksi: (wajib, opsional) selain `action` dan `note` (komentar bebas). Dicek
 # discover_scenarios SEBELUM boot — dulu langkah tanpa `selector`, kunci salah ketik
 # (`selecter`), atau `area` "FO" (terbaca BO) baru ketahuan sesudah container boot, atau tak
@@ -315,7 +322,16 @@ STEP_KEYS = {
     "wait_for_text": (("text",), ("timeout_ms",)),
     "screenshot": ((), ()),
     "php": (("code",), ()),
+    # `width`/`height` bilangan bulat (px), dicek di step_problems — bukan string.
+    "viewport": (("width", "height"), ()),
+    "expect_no_overflow": ((), ("selector", "timeout_ms")),
 }
+CONSOLE_SAMPLE_CHARS = 200                # panjang cuplikan tiap error console di pesan
+VIEWPORT_MIN, VIEWPORT_MAX = 200, 4000   # batas `viewport.width/height` (px)
+# expect_no_overflow: [scrollWidth, clientWidth] dari elemen pertama yang cocok dgn selector,
+# atau elemen dokumen bila tanpa selector; null = tak ada yang cocok.
+OVERFLOW_JS = ("(sel) => { const el = sel ? document.querySelector(sel) "
+               ": document.documentElement; return el ? [el.scrollWidth, el.clientWidth] : null; }")
 STEP_COMMON_KEYS = ("action", "note")
 AREAS = ("fo", "bo")
 SELECT_BY = ("label", "value", "index")   # `select.by`; default label
@@ -695,6 +711,10 @@ def step_problems(step):
         out.append(f"kunci tak dikenal ({', '.join(extra)}; sah: {allowed})")
     for k in req:
         v = step.get(k)
+        if action == "viewport":
+            if isinstance(v, bool) or not isinstance(v, int) or not VIEWPORT_MIN <= v <= VIEWPORT_MAX:
+                out.append(f"`{k}` wajib bilangan bulat {VIEWPORT_MIN}..{VIEWPORT_MAX} (dapat {v!r})")
+            continue
         if not isinstance(v, str):
             out.append(f"`{k}` wajib (string)")
         elif not v and not (action in ("fill", "expect_value") and k == "value"):
@@ -1523,6 +1543,38 @@ def run_steps(page, steps, ctx):
                     time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
                 results.append(_res(action, attached, conclusive,
                                     f"attached={attached} sel={sel}", sel))
+            elif action == "viewport":
+                # Bukan assertion dan tak terikat sesi: ubah ukuran berlaku di halaman mana pun.
+                w, h = int(step["width"]), int(step["height"])
+                page.set_viewport_size({"width": w, "height": h})
+                results.append(_res(action, True, True, f"viewport {w}x{h}", f"{w}x{h}"))
+            elif action == "expect_no_overflow":
+                # Overflow horizontal = scrollWidth > clientWidth (+1 px untuk pembulatan
+                # sub-piksel). Di-poll seperti expect_attached: tata letak bisa baru stabil sesudah
+                # font, gambar, atau init JS. Selector yang tak pernah cocok = merah, bukan lulus.
+                sel = step.get("selector", "")
+                limit_ms = int(step.get("timeout_ms", SETTLE_TIMEOUT_MS))
+                try:
+                    page.wait_for_load_state("load", timeout=limit_ms)
+                except Exception:  # noqa: BLE001 — settle best-effort, assertion still evaluated
+                    pass
+                deadline = time.monotonic() + (limit_ms / 1000.0)
+                dims = None
+                while True:
+                    try:
+                        dims = page.evaluate(OVERFLOW_JS, sel or None)
+                    except Exception:  # noqa: BLE001 — evaluation error = not measurable yet
+                        dims = None
+                    ok = bool(dims) and int(dims[0]) <= int(dims[1]) + 1
+                    if ok or time.monotonic() >= deadline:
+                        break
+                    time.sleep(WAIT_TEXT_POLL_MS / 1000.0)
+                where = sel or "document"
+                if not dims:
+                    msg = f"overflow tak terukur: selector tak cocok ({where})"
+                else:
+                    msg = f"scrollWidth={dims[0]} clientWidth={dims[1]} ({where})"
+                results.append(_res(action, ok, conclusive, msg, where))
             elif action == "expect_value":
                 # Nilai input yang diisi JS hidup di PROPERTI .value, bukan atribut value:
                 # selector [value="..."] tak pernah cocok dan expect_text tak melihatnya.
@@ -1620,8 +1672,11 @@ def run_steps(page, steps, ctx):
                 if pat is not None or not ignore:
                     kept = [e for e in errs if pat is None or not pat.search(e.get("text") or "")]
                     skipped = len(errs) - len(kept)
+                    # 200, bukan 60: pesan error JS biasanya baru menyebut penyebabnya sesudah
+                    # nama kelas/fungsinya (carousel 2026-12-19: "TypeError: Cannot read
+                    # properties of undefined (reading '...')" terpotong sebelum nama propertinya).
                     sample = "; ".join(
-                        (e.get("text", "") or "")[:60]
+                        (e.get("text", "") or "")[:CONSOLE_SAMPLE_CHARS]
                         + (f" [{e.get('type')} @ {e['source'][:160]}]" if e.get("source") else f" [{e.get('type')}, no source]")
                         for e in kept[:3])
                     # Sumber yang tak dinilai disebut namanya, bukan cuma jumlahnya: "3 tak dinilai"
@@ -2184,8 +2239,13 @@ def _drive_page(browser, engine, scenarios, ctx):
     # dicabut dari base supaya tak ikut ke ctx lokal skenario.
     hook = base.pop("scenario_hook", None)
     base["bo_authed"] = _bo_login(page, base) if _needs_bo(scenarios) else False
+    # Halaman dipakai bersama semua skenario satu engine: tanpa reset, ukuran dari langkah
+    # `viewport` bocor ke skenario berikutnya (tata letak HP 375 px meruntuhkan alert BO).
+    default_vp = getattr(page, "viewport_size", None)
     out = []
     for k, sc in enumerate(scenarios):
+        if isinstance(default_vp, dict) and getattr(page, "viewport_size", None) != default_vp:
+            page.set_viewport_size(dict(default_vp))
         start = len(console_sink)
         local = dict(base)
         local["scenario"] = sc["name"]

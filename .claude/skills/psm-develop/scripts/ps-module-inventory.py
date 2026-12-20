@@ -73,6 +73,9 @@ def build_inventory(module_dir):
     object_models = []              # {class, table, file}
     controllers = []                # {type, class, file}
     tables = set()                  # nama tabel dari CREATE TABLE (juga tanpa ObjectModel)
+    table_refs = []                 # (ref, rel) — nama tabel via konstanta kelas, diselesaikan belakangan
+    class_consts = {}               # ClassName -> {CONST: literal} — pemecah 'Foo::TABLE'
+    file_consts = {}                # rel file -> {CONST: literal} — pemecah 'self::TABLE'
     declared = set()                # class/trait/interface/enum yang dideklarasikan
     module_class = None             # class utama module, dari file <module>.php
     module_version = None
@@ -99,11 +102,29 @@ def build_inventory(module_dir):
     ver_re = re.compile(r"\$this->version\s*=\s*['\"]([^'\"]+)['\"]")
     # bentuk PrestaShop: 'CREATE TABLE IF NOT EXISTS `' . $prefix . 'bankwire_order` ('
     # — tabel mentah tanpa ObjectModel, yang table_re (deklarasi ObjectModel) tak lihat
+    # Nama tabel boleh juga direferensikan lewat konstanta kelas:
+    # 'CREATE TABLE IF NOT EXISTS `' . $prefix . CacheRepository::TABLE_COST . '` ('
+    # — string konstanta itu sendiri dikumpulkan const_re, lalu direferensikan lewat
+    # table_refs (Foo::CONST) atau self::/static::CONST, karena regex ini tak bisa
+    # membaca nilai konstanta (mycarrier_rj 2026-12-20: 4 tabel raw-SQL drift palsu).
     create_re = re.compile(
         r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?"
-        r"(?:'\s*\.\s*\$?\w+\s*\.\s*'|\"\s*\.\s*\$?\w+\s*\.\s*\")?"
-        r"`?\s*([A-Za-z0-9_]{2,})`{0,1}\s*\(",
+        # prefix tabel disambung variabel di tengah string: `' . _DB_PREFIX_ . ` —
+        # kutip penutup potongan itu ADA saat nama ditulis literal di dalam string
+        # (' . $p . 'my_table` (') dan TAK ADA saat nama konstanta PHP
+        # (' . $prefix . self::TABLE . '` ('), jadi kutipnya opsional
+        r"(?:['\"]\s*\.\s*\$?\w+\s*\.\s*['\"]?)?"
+        r"`?\s*((?:(?:[A-Za-z_][A-Za-z0-9_]*)::[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9_]{2,}))"
+        # nama konstanta ditutup potongan string yang boleh belum tertutup di baris ini
+        # (` . CarrierMap::TABLE . '` (\n  id INT ...) — cukup kutip pembukanya saja
+        r"(?:\s*\.\s*['\"][^'\"]*)?`{0,1}\s*\(",
         re.IGNORECASE)
+    # const NAME = 'literal', dengan modifier visibility/final di depannya — hanya nilai
+    # bergaya identifier/nama tabel yang dikumpulkan; nilai lain tak pernah dipakai resolve
+    const_re = re.compile(
+        r"^[ \t]*(?:(?:public|protected|private|final)[ \t]+)*const[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+        r"[ \t]*=[ \t]*['\"]([A-Za-z_][A-Za-z0-9_]{1,})['\"]",
+        re.MULTILINE)
 
     for f in iter_php(module_dir):
         try:
@@ -116,8 +137,17 @@ def build_inventory(module_dir):
             registered_hooks.add(m.group(1))
         for m in hookm_re.finditer(text):
             implemented_hooks.add("hook" + m.group(1))
+        consts = dict(const_re.findall(text))
+        if consts:
+            file_consts[rel] = consts
+            for m in decl_re.finditer(text):
+                class_consts.setdefault(m.group(1), {}).update(consts)
         for m in create_re.finditer(text):
-            tables.add(m.group(1))
+            name = m.group(1)
+            if "::" in name:
+                table_refs.append((name, rel))
+            else:
+                tables.add(name)
         if module_version is None:
             vm = ver_re.search(text)
             if vm:
@@ -138,6 +168,18 @@ def build_inventory(module_dir):
                 controllers.append({"type": "front", "class": cls, "file": rel})
             elif any(a in parent for a in ADMIN_PARENTS):
                 controllers.append({"type": "admin", "class": cls, "file": rel})
+
+    # selesaikan nama tabel yang direferensikan lewat konstanta; nilai konstanta yang
+    # tak terbiar (konstanta computed / kelas di luar folder) dilewati, bukan ditebak
+    for ref, rel in table_refs:
+        owner, _, const = ref.rpartition("::")
+        if owner.lower() in ("self", "static", "parent"):
+            src = file_consts.get(rel)
+        else:
+            src = class_consts.get(owner)
+        val = (src or {}).get(const)
+        if val:
+            tables.add(val)
 
     file_list = sorted(str(p.relative_to(module_dir)) for p in module_dir.rglob("*")
                        if p.is_file() and not any(d in p.relative_to(module_dir).parts for d in SKIP_DIRS))
