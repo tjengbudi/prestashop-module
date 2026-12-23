@@ -171,6 +171,10 @@ uv run scripts/ps-flashlight-run.py --list-jobs          # job di host ini: pros
 uv run scripts/ps-flashlight-run.py --stop-job <job-id>  # hentikan SATU job
 ```
 
+Dua worktree atas module yang sama (kerja paralel) memberi job bernama module sama: bedakan
+lewat ID job yang kamu catat; di `--list-jobs`, `processes[].cwd` dan `progress_file` (path
+mutlak) menunjukkan worktree asalnya. `owner`/`module` level-job hanya ada pada keeper warm.
+
 `--stop-job` mengirim SIGTERM ke proses job itu saja (identitas PID diverifikasi), skrip
 membongkar container-nya sendiri (`DONE rc=stopped`); sisa sesudah 60 dtk di-SIGKILL dan
 container/network berlabel persis `psm.job=<id>` dihapus. Hentikan hanya job yang kamu mulai;

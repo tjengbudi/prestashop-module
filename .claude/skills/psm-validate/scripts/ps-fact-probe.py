@@ -167,7 +167,10 @@ def shell_for(kind, body, prefix):
     body = body.replace("{prefix}", prefix)
     if kind == "sh":
         return f"cd /var/www/html && ( {body}\n) 2>&1"
+    # Notice deprecation PHP baru (8.4/8.5 atas core lama) dibungkam sesudah boot: puluhan baris
+    # itu bukan nilai yang diukur. Error lain tetap tampil — fatal sering justru buktinya.
     return (f"cat > {PHP_FILE} <<'{HEREDOC_END}'\n<?php\nrequire '/var/www/html/config/config.inc.php';\n"
+            "error_reporting(error_reporting() & ~E_DEPRECATED & ~E_USER_DEPRECATED);\n"
             f"{body}\n{HEREDOC_END}\ncd /var/www/html && php -d display_errors=1 {PHP_FILE} 2>&1; "
             f"rc=$?; rm -f {PHP_FILE}; exit $rc")
 
@@ -200,8 +203,12 @@ def run_fact(session, fact, prefix, timeout):
     except subprocess.TimeoutExpired:
         out.update(verdict="error", actual="", detail=f"timeout {timeout} dtk")
         return out
-    actual = actual.strip()[-VALUE_LIMIT:]
-    out.update(rc=rc, actual=actual, verdict="holds" if matches(actual, fact) else "refuted")
+    # Vonis atas keluaran UTUH; yang disimpan hanya ekornya. Mencocokkan ekor saja membuat nilai
+    # yang tercetak lebih dulu lalu tertimbun keluaran lain terbaca `refuted` (bankwire 2026-12-23).
+    full = actual.strip()
+    out.update(rc=rc, actual=full[-VALUE_LIMIT:], verdict="holds" if matches(full, fact) else "refuted")
+    if len(full) > VALUE_LIMIT:
+        out["actual_truncated"] = True
     out["expected"] = fact.get("expect", fact.get("expect_re"))
     out["match"] = "regex" if "expect_re" in fact else "exact"
     return out

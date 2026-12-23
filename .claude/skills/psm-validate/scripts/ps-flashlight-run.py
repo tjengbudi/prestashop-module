@@ -888,7 +888,10 @@ def job_register(job_id, *, module, layer, versions=""):
              "boot": OWNER_BOOT, "ns": OWNER_NS, "script": _script_token(),
              "module": module, "layer": layer, "versions": versions,
              "started": datetime.now().isoformat(timespec="seconds"),
-             "progress_file": str(_PROGRESS["path"]) if _PROGRESS["path"] else None}
+             # cwd + path mutlak: dua worktree atas module yang sama (kerja paralel) bernama
+             # module dan ber-path relatif sama persis — hanya ini yang membedakannya.
+             "cwd": os.getcwd(),
+             "progress_file": os.path.abspath(_PROGRESS["path"]) if _PROGRESS["path"] else None}
     _JOB["entry"] = entry
     path = JOB_REGISTRY / job_id / f"{OWNER_PID}.json"
     try:
@@ -1242,8 +1245,9 @@ def list_jobs():
 
     Job yang punya `<WARM_DIR>/<job>/` (keeper warm, CAP-5) mendapat `owner` dan `module`
     (realpath, beda dari `processes[].module` yang berupa nama) level-job dari `session.json`,
-    else `starting` (null bila keduanya tak ter-parse atau WARM_DIR tak dipercaya). Hanya
-    membaca — tak pernah menghapus.
+    else `starting` (null bila keduanya tak ter-parse atau WARM_DIR tak dipercaya). Job lain tak
+    punya keduanya: `processes[].cwd` (folder kerja proses) dan `progress_file` mutlak yang
+    membedakan dua worktree atas module yang sama. Hanya membaca — tak pernah menghapus.
     """
     reg = _registry_entries()
     docker_ok = docker_available()
@@ -1256,7 +1260,7 @@ def list_jobs():
         for e in reg.get(job, []):
             state, reason = entry_state(e)
             procs.append({k: e.get(k) for k in ("pid", "script", "layer", "module", "versions",
-                                                "started", "progress_file")}
+                                                "started", "cwd", "progress_file")}
                          | {"state": state, "reason": reason})
         arts = labelled.get(job) or {"container": [], "network": []}
         item = {"job": job, "active": any(p["state"] == "alive" for p in procs),

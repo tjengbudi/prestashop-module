@@ -22,7 +22,7 @@ Tiap fakta mendapat `id` dan dikutip di rencana tepat di kalimat yang bersandar 
   "versions": ["1.7.8", "8.1", "9.1"]}]
 ```
 
-- `probe`: tepat satu dari `php` (jalan sesudah `config.inc.php`, konteks PS penuh), `sql` (sel pertama; `{prefix}`, jangan `ps_`), `sh` (di `/var/www/html`). Ambil pengamatan **terkecil** yang membedakan klaim benar dari salah, dan hanya membaca.
+- `probe`: tepat satu dari `php` (jalan sesudah `config.inc.php`, konteks PS penuh), `sql` (sel pertama; `{prefix}`, jangan `ps_`), `sh` (di `/var/www/html`). Ambil pengamatan **terkecil** yang membedakan klaim benar dari salah, dan hanya membaca. Klaim tentang API yang menulis tak bisa diukur tanpa menulis: tulis ke kunci atau baris buangan milik probe sendiri, hapus lagi di probe yang sama, dan sebut di `note`. Di probe `php`, notice deprecation PHP dibungkam sesudah boot core (probe yang justru mengukurnya memanggil `error_reporting(E_ALL);` sendiri); error lain tetap tercetak, jadi cetak nilai yang diukur dengan penanda yang tak mungkin muncul di pesan error.
 - `expect` (string persis) atau `expect_re` (regex): **yang diasumsikan rencana**, bukan yang kamu kira benar. Probe yang dirancang agar selalu lolos tak membuktikan apa pun.
 - `versions` bila klaimnya khusus versi; tanpa itu berlaku untuk semua versi target.
 
@@ -35,12 +35,12 @@ uv run <skills-dir>/psm-validate/scripts/ps-fact-probe.py <module-path> \
   --config <cfg> -o <psm_reports_dir>/<module>-facts.json
 ```
 
-`--check` dulu kalau ragu bentuknya (tanpa Docker, exit 2 bila cacat). Biaya: ±1 menit per versi (boot + install), detik per fakta. Image belum ada lokal = vonis `error` per fakta; tarik image hanya dengan izin (`--allow-image-pull`), sama aturannya dengan Lapis 2.
+`--check` dulu kalau ragu bentuknya (tanpa Docker, exit 2 bila cacat). Semua fakta murni tentang core (tak butuh module terpasang) → tambah `--no-install`. Biaya: ±1 menit per versi (boot + install), detik per fakta. Image belum ada lokal = vonis `error` per fakta; tarik image hanya dengan izin (`--allow-image-pull`), sama aturannya dengan Lapis 2.
 
 ## Membaca vonis
 
 - `holds` di semua versi yang berlaku → klaim terbukti; review loop tak perlu menggugatnya.
-- `refuted` → **rencana salah di titik itu.** Nilai `actual` adalah buktinya: rancang ulang bagian yang bersandar padanya (konflik mekanis bila tak mengubah cakupan; bila mengubah cakupan, ke Budi seperti konflik lain), perbarui klaim dan harapannya, jalankan ulang sampai `holds`. Fakta yang ternyata berbeda per versi menjadi baris *Per versi* di rencana.
+- `refuted` → **rencana salah di titik itu**, kecuali `actual` menunjukkan probe-nya yang salah ukur (keluaran lain ikut tercetak, harapan `expect` persis padahal ada baris tambahan): betulkan probe dan jalankan ulang sebelum merancang ulang. Vonis dihitung atas keluaran utuh; `actual` hanya ekornya (`actual_truncated`). Nilai `actual` adalah buktinya: rancang ulang bagian yang bersandar padanya (konflik mekanis bila tak mengubah cakupan; bila mengubah cakupan, ke Budi seperti konflik lain), perbarui klaim dan harapannya, jalankan ulang sampai `holds`. Fakta yang ternyata berbeda per versi menjadi baris *Per versi* di rencana.
 - `error` → probe tak jalan (timeout, image absen, install gagal). Perbaiki probe atau sebutkan di gerbang sebagai belum terbukti; jangan diam-diam dianggap benar.
 - Docker tak ada (`docker_available` false) → sebutkan di gerbang: "fakta belum dibuktikan".
 

@@ -57,7 +57,9 @@ yang sama, *Then* yang sama, tanpa menambah atau mengurangi assertion:
 - bentuk skenario Lapis 5: `uv run <skills-dir>/psm-validate/scripts/ps-scenario-run.py --help`.
 
 Sesudah spec ditulis, sebelum source disentuh: `uv run <skills-dir>/psm-validate/scripts/ps-spec-lint.py
-<module-path>` sampai exit 0 — spec yang dilewati lapisnya (salah ketik, field kosong) tak pernah
+<module-path> --config <cfg>` sampai exit 0 (`<cfg>` = field `config` keluaran `uv run
+<skills-dir>/psm-validate/scripts/ps-run-config.py --project-root "{project-root}"`; tanpa `--config`
+potongan PHP spec dicek di versi bawaan skrip, bukan versi target project) — spec yang dilewati lapisnya (salah ketik, field kosong) tak pernah
 merah karena alasan yang benar.
 
 Spec itu merah sampai fungsinya diterapkan — itu yang diharapkan (loop TDD Lapis 4). Menulis

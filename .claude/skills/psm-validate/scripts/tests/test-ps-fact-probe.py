@@ -97,7 +97,8 @@ def test_versions_and_shell():
     php = mod.shell_for("php", "echo _DB_PREFIX_ . '{prefix}';", "xy_")
     ok &= check("php: require config + heredoc + {prefix}",
                 "require '/var/www/html/config/config.inc.php';" in php and "<<'PSM_FACT_PROBE_EOF'" in php
-                and "'xy_'" in php and "php -d display_errors=1" in php and "rm -f" in php)
+                and "'xy_'" in php and "php -d display_errors=1" in php and "rm -f" in php
+                and "~E_DEPRECATED" in php and php.index("config.inc.php") < php.index("~E_DEPRECATED") < php.index("echo _DB_PREFIX_"))
     sh = mod.shell_for("sh", "ls {prefix}", "ab_")
     ok &= check("sh: di /var/www/html, stderr digabung", sh.startswith("cd /var/www/html && ( ls ab_")
                 and sh.endswith(") 2>&1"))
@@ -113,6 +114,8 @@ def test_run_fact():
         if "TIMEOUT" in inner:
             raise subprocess.TimeoutExpired(inner, timeout)
         out = "Bootstrap v4.6.2" if "grep" in inner else "error"
+        if "PANJANG" in inner:
+            out = "nilai-awal\n" + "Deprecated: x\n" * 400
         return subprocess.CompletedProcess([], 0, stdout=out + "\n", stderr="")
 
     orig_exec, orig_q = mod.fl._exec, mod.scen.query_scalar
@@ -126,6 +129,10 @@ def test_run_fact():
         r = mod.run_fact({}, {**GOOD[2], "expect": "v5"}, "xy_", 5)
         ok &= check("sh tak cocok -> refuted dgn nilai aktual",
                     r["verdict"] == "refuted" and r["actual"] == "Bootstrap v4.6.2")
+        r = mod.run_fact({}, {**GOOD[2], "probe": {"sh": "PANJANG"}, "expect_re": "^nilai-awal$"}, "xy_", 5)
+        ok &= check("keluaran panjang: vonis atas keluaran utuh, yang disimpan ekornya (ditandai terpotong)",
+                    r["verdict"] == "holds" and "nilai-awal" not in r["actual"]
+                    and len(r["actual"]) <= mod.VALUE_LIMIT and r.get("actual_truncated") is True)
         r = mod.run_fact({}, {**GOOD[2], "probe": {"sh": "TIMEOUT"}}, "xy_", 5)
         ok &= check("timeout -> error", r["verdict"] == "error" and "timeout" in r["detail"])
     finally:

@@ -1310,6 +1310,9 @@ def test_job_id():
             ok &= check("job: registry per proses ditulis (pid/script/progress_file)",
                         entry.is_file() and json.loads(entry.read_text())["pid"] == mod.OWNER_PID
                         and json.loads(entry.read_text())["progress_file"] == str(log))
+            ok &= check("job: registry mencatat folder kerja & log mutlak (pembeda dua worktree module sama)",
+                        json.loads(entry.read_text())["cwd"] == os.getcwd()
+                        and os.path.isabs(json.loads(entry.read_text())["progress_file"]))
             mod.progress("START", "x")
             ok &= check("job: baris log kemajuan memuat job=<id>",
                         f" job={jid} " in log.read_text(encoding="utf-8"))
