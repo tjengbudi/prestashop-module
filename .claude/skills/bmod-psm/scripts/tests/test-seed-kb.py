@@ -71,8 +71,11 @@ def test_seed_and_update():
 
         # Bibit versi berikut: a berubah (project tak menyentuhnya), b berubah (project mengeditnya), d baru.
         write(seed, **{"tech/a.md": "a v2\n", "tech/b.md": "b v2\n", "tech/d.md": "d v1\n"})
-        write(mem, **{"tech/b.md": "b v1\ntemuan project\n", "projects/mod.md": "profil\n",
-                      "tech/js-libraries.md": "kandidat\n"})
+        # Pengetahuan khusus project: file baru di samping bibit, folder topik sendiri, dan indeksnya.
+        own = {"tech/js-libraries.md": "kandidat\n", "tech/wordpress-rest-api.md": "wp\n",
+               "wordpress/auth.md": "kunci aplikasi\n",
+               "project-index.md": "- tech/wordpress-rest-api.md \u2014 REST API WordPress\n"}
+        write(mem, **{"tech/b.md": "b v1\ntemuan project\n", "projects/mod.md": "profil\n", **own})
         before = tree(root)
         rc, rep, _ = run(root, seed, "--dry-run")
         ok &= check("dry-run update: golongan benar, tak ada yang ditulis",
@@ -83,9 +86,13 @@ def test_seed_and_update():
                     rc == 0 and (mem / "tech/a.md").read_text() == "a v2\n" and (mem / "tech/d.md").read_text() == "d v1\n")
         ok &= check("diubah di project -> dibiarkan dan dilaporkan",
                     rep["local"] == ["tech/b.md"] and (mem / "tech/b.md").read_text() == "b v1\ntemuan project\n")
-        ok &= check("file project di luar bibit tak disentuh",
-                    (mem / "projects/mod.md").read_text() == "profil\n"
-                    and (mem / "tech/js-libraries.md").read_text() == "kandidat\n" and rep["backup"] is None)
+        def own_intact(report):
+            listed = {rel for key in (*mod.BUCKETS, "orphaned") for rel in report[key]}
+            return all((mem / rel).read_text(encoding="utf-8") == text for rel, text in own.items()) \
+                and not listed & set(own)
+
+        ok &= check("file project di luar bibit tak disentuh dan tak dilaporkan",
+                    (mem / "projects/mod.md").read_text() == "profil\n" and own_intact(rep) and rep["backup"] is None)
 
         rc, rep, _ = run(root, seed, "--replace", "--dry-run")
         ok &= check("--replace --dry-run: lapor, tanpa cadangan, tak ada yang ditulis",
@@ -98,6 +105,8 @@ def test_seed_and_update():
                     and backup is not None and backup.parent == root / "_bmad"
                     and (backup / "tech/b.md").read_text() == "b v1\ntemuan project\n"
                     and (backup / ".gitignore").read_text() == "*\n")
+        ok &= check("--replace: pengetahuan khusus project tetap utuh, tak ikut dicadangkan",
+                    own_intact(rep) and not any((backup / rel).exists() for rel in own))
         write(seed, **{"tech/b.md": "b v3\n"})
         rc, rep, _ = run(root, seed)
         ok &= check("sesudah --replace file itu kembali menerima bibit baru",
