@@ -113,7 +113,7 @@ def test_plan_lens_save():
         mod, rep, cfg = setup(Path(td))
         r = subprocess.run([sys.executable, str(PLAN), str(mod), "--reports-dir", str(rep),
                             "--session", S, "--config", str(cfg), "--per-version",
-                            "--multistore", "none"], capture_output=True, text=True)
+                            "--multistore", "tidak"], capture_output=True, text=True)
         d = json.loads(r.stdout) if r.returncode == 0 else {}
         nc = d.get("next_commands") or {}
         files = (d.get("adversarial") or {}).get("lens_files") or {}

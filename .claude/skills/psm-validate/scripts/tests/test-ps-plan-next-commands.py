@@ -198,7 +198,7 @@ def test_next_commands():
     ok = True
     with tempfile.TemporaryDirectory() as td:
         mod, rep, cfg = setup(Path(td))
-        r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "none")
+        r, d = plan(mod, rep, cfg, "--per-version", "--multistore", "tidak")
         nc = d["next_commands"]
         ok &= check("host default = versi e2e_focus_cell (canary 9.1)",
                     nc["host"] == "9.1" and d["e2e_focus_cell"].startswith("9.1:"))
@@ -228,16 +228,16 @@ def test_next_commands():
                     and e2e[-2:] == ["--screenshot-dir", str(rep / "e2e-shots")]
                     and e2e.index("--") < e2e.index("--screenshot-dir"))
         ok &= check("wrap_up & lenses_merge memuat --multistore",
-                    flag(argv_of(nc["wrap_up"]), "--multistore") == "none"
+                    flag(argv_of(nc["wrap_up"]), "--multistore") == "tidak"
                     and "--lenses-only" in argv_of(nc["lenses_merge"]))
         replan = argv_of(nc["plan"])
         ok &= check("plan: perintah ulang menyematkan --host & flag yang sama",
                     flag(replan, "--host") == "9.1" and "--per-version" in replan
-                    and flag(replan, "--multistore") == "none")
+                    and flag(replan, "--multistore") == "tidak")
         r2 = subprocess.run([sys.executable, *replan], capture_output=True, text=True)
         ok &= check("plan ulang dari next_commands.plan berjalan (exit 0)", r2.returncode == 0)
 
-        _r, dh = plan(mod, rep, cfg, "--per-version", "--multistore", "none", "--headless",
+        _r, dh = plan(mod, rep, cfg, "--per-version", "--multistore", "tidak", "--headless",
                       "--host", "8.1", "--tag-map", "9.1=9.1.4-nginx")
         nch = dh["next_commands"]
         e2eh = argv_of(nch["e2e"]["cmd"])

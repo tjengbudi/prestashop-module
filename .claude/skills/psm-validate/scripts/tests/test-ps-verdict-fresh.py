@@ -98,7 +98,7 @@ def main():
         cfg.write_text("{}")
         pr = subprocess.run([sys.executable, str(HERE / "ps-plan-layers.py"), str(mod),
                              "--reports-dir", str(rep), "--session", "abcdefghij012345",
-                             "--config", str(cfg), "--per-version", "--multistore", "none"],
+                             "--config", str(cfg), "--per-version", "--multistore", "tidak"],
                             capture_output=True, text=True)
         cmd = (json.loads(pr.stdout).get("next_commands") or {}).get("verdict_fresh") or "" \
             if pr.returncode == 0 else ""

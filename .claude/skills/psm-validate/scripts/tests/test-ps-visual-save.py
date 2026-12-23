@@ -122,7 +122,7 @@ def test_plan():
         mod, rep, cfg = setup(Path(td))
         r = subprocess.run([sys.executable, str(PLAN), str(mod), "--reports-dir", str(rep),
                             "--session", S, "--config", str(cfg), "--per-version",
-                            "--multistore", "none"], capture_output=True, text=True)
+                            "--multistore", "tidak"], capture_output=True, text=True)
         d = json.loads(r.stdout) if r.returncode == 0 else {}
         vs = (d.get("next_commands") or {}).get("visual_save") or {}
         return check("plan: next_commands.visual_save per sel cakupan run (--cell, --from -)",

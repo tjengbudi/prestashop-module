@@ -372,6 +372,18 @@ def merge_visual(existing, pending, *, session, source_fp):
     return existing, merged, skipped
 
 
+def delta_base_multistore(existing, delta, multistore):
+    """Nilai multistore review dasar bila ronde delta ini tak boleh membawa temuannya, else None.
+
+    Ronde delta membawa temuan review dasar di luar hunk. Review dasar yang dibuat di bawah nilai
+    multistore lain menilai scope toko dengan aturan lain: temuannya tak sah dibawa."""
+    if not delta:
+        return None
+    reviewed = (existing or {}).get("reviewed")
+    got = reviewed.get("multistore") if isinstance(reviewed, dict) else None
+    return (got or "absen") if got != multistore else None
+
+
 def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, multistore,
               cfg_versions, inline, log, module_dir=None):
     """Langkah 1. Return (merged_lenses, discarded_files)."""
@@ -423,6 +435,18 @@ def lens_step(pl, agg, reports, module_name, *, session, source_fp, layers_fp, m
         payloads.append(data)
     existing = read_json_obj(adv_path, "file adversarial")
     delta = pl.read_delta(reports, module_name, layers_fp, session)
+    base_value = delta_base_multistore(existing, delta, multistore)
+    if base_value is not None:
+        # Kembalian ronde delta ini ditulis sebelum nilainya berubah: dibuang bersama meta
+        # deltanya, supaya plan berikutnya men-spawn review penuh di bawah nilai sekarang.
+        for lens in present:
+            pl.lens_path(reports, module_name, lens, layers_fp, session).unlink(missing_ok=True)
+        for stale in pl.delta_paths(reports, module_name, layers_fp):
+            stale.unlink(missing_ok=True)
+        raise WrapError(f"ronde delta Lapis 3 ini berdasar review ber-multistore `{base_value}`, "
+                        f"sedangkan nilai efektif sekarang `{multistore}`: temuan lama tak boleh "
+                        "dibawa. Kembalian lensa ronde ini dibuang — jalankan plan lagi (ia "
+                        "men-spawn review penuh)")
     result = merge_lenses(existing, payloads, session=session, source_fp=source_fp,
                           layers_fp=layers_fp, multistore=multistore, delta=delta,
                           remap=pl.remap_location, module_name=module_name)
@@ -471,6 +495,9 @@ def salvage_lens_set(pl, agg, reports, module_name, *, session, source_fp, multi
                             f"({files[lens]}): " + "; ".join(notes) + " — ulangi lensa itu sekali")
         payloads.append(data)
     delta = pl.read_delta(reports, module_name, old_fp, session)
+    if delta_base_multistore(existing, delta, multistore) is not None:
+        log("penyelamatan lensa dilewati: nilai multistore berubah sejak review dasar")
+        return []
     result = merge_lenses(existing, payloads, session=session, source_fp=None, layers_fp=old_fp,
                           multistore=multistore, delta=delta, remap=pl.remap_location,
                           module_name=module_name, visual_fp=source_fp, salvaged=True)
@@ -536,7 +563,7 @@ def main(argv=None):
     ap.add_argument("--reports-dir", required=True)
     ap.add_argument("--session", required=True)
     ap.add_argument("--config")
-    ap.add_argument("--multistore", required=True, choices=("ya", "tidak", "none"),
+    ap.add_argument("--multistore", required=True, choices=("ya", "tidak"),
                     help="Keputusan multistore efektif yang diterima lensa (reviewed.multistore)")
     ap.add_argument("--versions", help="Cakupan run (merge-only Lapis 2/5); default semua "
                                        "versi terkonfigurasi")

@@ -130,7 +130,7 @@ def test_plan():
         cfg.write_text(json.dumps({"psm_target_versions": "8.1,9.1"}), encoding="utf-8")
         r = subprocess.run([sys.executable, str(PLAN), str(mod), "--reports-dir", str(rep),
                             "--session", S, "--config", str(cfg), "--per-version",
-                            "--multistore", "none"], capture_output=True, text=True)
+                            "--multistore", "tidak"], capture_output=True, text=True)
         d = json.loads(r.stdout) if r.returncode == 0 else {}
         adv = d.get("adversarial") or {}
         cmd = (d.get("next_commands") or {}).get("core_src") or ""

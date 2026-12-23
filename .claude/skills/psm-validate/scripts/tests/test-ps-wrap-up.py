@@ -90,7 +90,7 @@ def test_merge_rules():
     ok &= check("key lain file adversarial tak dibuang", out.get("note") == "dipertahankan")
     out = wu.merge_lenses({"versions": ["1.7.8", "8.1", "9.1"], "findings": [
         {"id": "adv-old-1", "severity": "error", "message": "lama"}]},
-        [lens("sec", scope=["9.1"])], session=S, source_fp=SFP, layers_fp=LFP, multistore="none")
+        [lens("sec", scope=["9.1"])], session=S, source_fp=SFP, layers_fp=LFP, multistore="tidak")
     ok &= check("aturan 4: tanpa yang dipertahankan -> cakupan lama tak ikut",
                 out["versions"] == ["9.1"] and ids(out) == ["adv-sec-1"])
     return ok
@@ -143,7 +143,7 @@ def write_lenses(rep, mod, payloads, session=S):
 
 def run(mod, rep, cfg, *extra, session=S):
     return subprocess.run([sys.executable, str(SCRIPT), str(mod), "--reports-dir", str(rep),
-                           "--session", session, "--config", str(cfg), "--multistore", "none", *extra],
+                           "--session", session, "--config", str(cfg), "--multistore", "tidak", *extra],
                           capture_output=True, text=True)
 
 
@@ -275,13 +275,13 @@ def test_cli_inputs():
     with tempfile.TemporaryDirectory() as td:
         mod, rep, cfg = make_module(Path(td))
         r = subprocess.run([sys.executable, str(SCRIPT), str(mod), "--reports-dir", str(rep),
-                            "--session", "BAD", "--config", str(cfg), "--multistore", "none"],
+                            "--session", "BAD", "--config", str(cfg), "--multistore", "tidak"],
                            capture_output=True, text=True)
         ok &= check("--session salah bentuk -> exit 2", r.returncode == 2)
         r = run(mod, rep, cfg, "--versions", "7.0")
         ok &= check("--versions di luar terkonfigurasi -> exit 2", r.returncode == 2)
         r = subprocess.run([sys.executable, str(SCRIPT), str(mod), "--reports-dir", str(rep),
-                            "--session", S, "--multistore", "none"], capture_output=True, text=True)
+                            "--session", S, "--multistore", "tidak"], capture_output=True, text=True)
         ok &= check("psm-config.json ada tapi --config tak diberi -> exit 2", r.returncode == 2)
     return ok
 
@@ -678,7 +678,7 @@ def test_delta_resolved():
     out = wu.merge_lenses({"findings": [{**f_keep, "session": S, "layers_fingerprint": LFP}]},
                           [{"versions": VERS, "findings": [],
                             "resolved": [{"id": "adv-sec-keep", "reason": "x"}]}],
-                          session=S, source_fp=SFP, layers_fp="n" * 64, multistore="none")
+                          session=S, source_fp=SFP, layers_fp="n" * 64, multistore="tidak")
     ok &= check("ronde penuh: resolved diabaikan (tak ada temuan bawaan)",
                 "resolved_by_delta" not in out["reviewed"])
     # midtrans 2026-12-15: gabung delta diulang atas isi yang sama + lensa melapor ulang temuan
@@ -690,7 +690,7 @@ def test_delta_resolved():
     out = wu.merge_lenses({"findings": [carried, dict(carried), {**f_out, "session": S,
                                                                  "layers_fingerprint": NFP}]},
                           [{"versions": VERS, "findings": [dup]}],
-                          session=S, source_fp=SFP, layers_fp=NFP, multistore="none",
+                          session=S, source_fp=SFP, layers_fp=NFP, multistore="tidak",
                           delta=delta, remap=pl.remap_location, module_name="mymod")
     got = [(f["id"], f["location"]) for f in out["findings"]]
     ok &= check("satu id = satu temuan: laporan lensa ronde ini menggantikan salinan lama",
@@ -699,7 +699,7 @@ def test_delta_resolved():
     out = wu.merge_lenses({"findings": [carried]},
                           [{"versions": VERS, "findings": [],
                             "resolved": [{"id": "adv-sec-keep", "reason": "ditambal"}]}],
-                          session=S, source_fp=SFP, layers_fp=NFP, multistore="none",
+                          session=S, source_fp=SFP, layers_fp=NFP, multistore="tidak",
                           delta=delta, remap=pl.remap_location, module_name="mymod")
     ok &= check("gabung delta diulang: resolved membersihkan temuan bawaan yang sudah dicap isi ini",
                 out["findings"] == []
@@ -719,21 +719,21 @@ def test_closed_this_session():
                           "origin": "visual", "source_fingerprint": "q" * 64}]}
     r1 = wu.merge_lenses(base, [{"versions": VERS, "findings": [
         {"id": "adv-sec-b", "severity": "error", "message": "b"}]}],
-        session=S, source_fp=SFP, layers_fp=LFP, multistore="none")
+        session=S, source_fp=SFP, layers_fp=LFP, multistore="tidak")
     c1 = r1["reviewed"].get("closed_this_session") or []
     ok = check("ronde 2: error sesi ini yang hilang tercatat (bukan warning/sesi lain/visual)",
                [c["id"] for c in c1] == ["adv-sec-a"] and c1[0]["location"] == "x.php:1")
     r2 = wu.merge_lenses(r1, [{"versions": VERS, "findings": []}],
-                         session=S, source_fp="2" * 64, layers_fp="m" * 64, multistore="none")
+                         session=S, source_fp="2" * 64, layers_fp="m" * 64, multistore="tidak")
     ok &= check("ronde 3: diakumulasi (a dari ronde 2 + b ronde ini)",
                 [c["id"] for c in r2["reviewed"].get("closed_this_session") or []] == ["adv-sec-a", "adv-sec-b"])
     r3 = wu.merge_lenses(r2, [{"versions": VERS, "findings": [
         {"id": "adv-sec-a", "severity": "error", "message": "kambuh"}]}],
-        session=S, source_fp="3" * 64, layers_fp="k" * 64, multistore="none")
+        session=S, source_fp="3" * 64, layers_fp="k" * 64, multistore="tidak")
     ok &= check("id yang muncul lagi dikeluarkan dari daftar",
                 [c["id"] for c in r3["reviewed"].get("closed_this_session") or []] == ["adv-sec-b"])
     r4 = wu.merge_lenses(r3, [{"versions": VERS, "findings": []}],
-                         session=OTHER, source_fp="4" * 64, layers_fp="j" * 64, multistore="none")
+                         session=OTHER, source_fp="4" * 64, layers_fp="j" * 64, multistore="tidak")
     ok &= check("sesi baru: akumulasi sesi lama tak diwarisi",
                 [c["id"] for c in r4["reviewed"].get("closed_this_session") or []] == [])
     return ok
@@ -832,9 +832,75 @@ def test_stale_delta_other_session():
     return ok
 
 
+def test_multistore_change_forces_full():
+    """Nilai multistore berubah sejak review dasar -> tak ada ronde delta dan tak ada temuan lama
+    yang dibawa: plan memaksa review penuh, wrap-up menolak kembalian delta yang telanjur ada."""
+    ok = True
+
+    def run_ms(mod, rep, cfg, value, *extra):
+        return subprocess.run([sys.executable, str(SCRIPT), str(mod), "--reports-dir", str(rep),
+                               "--session", S, "--config", str(cfg), "--multistore", value, *extra],
+                              capture_output=True, text=True)
+
+    def status(rep, mod, lfp, value):
+        return pl.adversarial_status(str(rep), "mymod", list(VERS), 0.0, None, lfp, S,
+                                     multistore=value, module_dir=mod.resolve())
+
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        body = ["<?php", "class Mymod extends Module", "{"] + [f"    public $p{i} = {i};" for i in range(1, 40)] + ["}"]
+        (mod / "mymod.php").write_text("\n".join(body) + "\n", encoding="utf-8")
+        shop = {"id": "adv-cart-shop", "severity": "error", "message": "query tanpa id_shop",
+                "location": "modules/mymod/mymod.php:30", "fix": "scope per toko", "versions": []}
+        full = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        full["cart"]["findings"] = [shop]
+        write_lenses(rep, mod, full)
+        r = run_ms(mod, rep, cfg, "ya", "--lenses-only")
+        adv_path = rep / "mymod-adversarial.json"
+        ok &= check("dasar: review penuh di bawah multistore ya",
+                    r.returncode == 0 and json.loads(adv_path.read_text())["reviewed"]["multistore"] == "ya")
+        lines = (mod / "mymod.php").read_text().splitlines()
+        lines[4] = "    public $p2 = 22; // tambal"
+        (mod / "mymod.php").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lfp1 = pl.source_fingerprint(mod.resolve(), str(rep), scope="layers")
+        st = status(rep, mod, lfp1, "ya")
+        ok &= check("kontrol: nilai sama -> ronde delta, meta delta tertulis",
+                    st["mode"] == "delta" and pl.read_delta(str(rep), "mymod", lfp1, S) is not None)
+        st = status(rep, mod, lfp1, "tidak")
+        ok &= check("nilai berubah (ya -> tidak) -> review penuh dengan alasannya, meta delta dibuang",
+                    st["spawn"] is True and st["mode"] == "full" and st["delta"] is None
+                    and "nilai multistore berubah" in st["delta_reason"] and "ya -> tidak" in st["delta_reason"]
+                    and pl.read_delta(str(rep), "mymod", lfp1, S) is None)
+        # Kembalian ronde delta yang telanjur ditulis sebelum nilainya berubah.
+        status(rep, mod, lfp1, "ya")
+        empty = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        write_lenses(rep, mod, empty)
+        before = adv_path.read_bytes()
+        r = run_ms(mod, rep, cfg, "tidak", "--lenses-only")
+        ok &= check("wrap-up: ronde delta atas dasar bernilai lain -> exit 2, kembalian & meta dibuang, "
+                    "file adversarial utuh",
+                    r.returncode == 2 and "review ber-multistore `ya`" in r.stderr
+                    and not list(rep.glob("mymod-lens-*.json"))
+                    and pl.read_delta(str(rep), "mymod", lfp1, S) is None and adv_path.read_bytes() == before)
+        st = status(rep, mod, lfp1, "tidak")
+        ok &= check("plan sesudahnya: spawn review penuh", st["spawn"] is True and st["mode"] == "full")
+        write_lenses(rep, mod, empty)
+        r = run_ms(mod, rep, cfg, "tidak", "--lenses-only")
+        adv = json.loads(adv_path.read_text())
+        ok &= check("gabung penuh di bawah tidak: temuan scope toko lama tak dibawa",
+                    r.returncode == 0 and adv["reviewed"]["multistore"] == "tidak"
+                    and adv["reviewed"]["mode"] == "full"
+                    and "adv-cart-shop" not in {f["id"] for f in adv["findings"]})
+        st = status(rep, mod, lfp1, "tidak")
+        ok &= check("sesudah itu reuse di bawah tidak, dan tak reuse di bawah ya",
+                    st["reuse"] is True and status(rep, mod, lfp1, "ya")["reuse"] is False)
+    return ok
+
+
 def main():
     results = [f() for f in (test_merge_rules, test_merge_visual, test_lens_step_gates,
                              test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round,
+                             test_multistore_change_forces_full,
                              test_lens_salvage, test_lens_identity,
                              test_delta_resolved, test_closed_this_session,
                              test_commit_scope, test_cross_session_delta,

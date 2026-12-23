@@ -385,6 +385,87 @@ def multistore_cases():
         ok &= check("multistore: --help subcommand memuat aturan baca",
                     "multistore=<ya|tidak>: <alasan>" in run("multistore", "--help").stdout)
     ok &= multistore_effective_cases()
+    ok &= multistore_all_and_set_cases()
+    return ok
+
+
+def multistore_all_and_set_cases():
+    """Ikhtisar semua module (--all) dan penulis baris keputusan (multistore-set)."""
+    ok = True
+    day = "2026-06-15"
+    ya = "- 2026-02-01 \u2014 multistore=ya: toko kedua dibuka"
+    with tempfile.TemporaryDirectory() as td:
+        mem = Path(td) / "mem"
+        (mem / "projects").mkdir(parents=True)
+        (mem / "projects" / "lama.md").write_text(ctx_doc(ya), encoding="utf-8")
+        (mem / "projects" / "kosong.md").write_text(ctx_doc(""), encoding="utf-8")
+        (mem / "projects" / "rusak.md").write_text(ctx_doc("- 2026-02-01 - multistore=Ya: salah bentuk"),
+                                                    encoding="utf-8")
+        (mem / "projects" / "_prefs.md").write_text(ctx_doc(ya), encoding="utf-8")
+        r = run("multistore", "--memory-dir", str(mem), "--all", "--default", "tidak", "--today", day)
+        o = json.loads(r.stdout) if r.stdout.strip() else {}
+        by = {m["module"]: m for m in o.get("modules", [])}
+        ok &= check("--all: tiap module dengan nilai efektifnya; file berawalan _ dilewati",
+                    r.returncode == 0 and sorted(by) == ["kosong", "lama", "rusak"]
+                    and by["lama"]["effective"] == "ya" and by["lama"]["source"] == "keputusan"
+                    and by["kosong"]["effective"] == "tidak" and by["kosong"]["source"] == "default")
+        ok &= check("--all: module yang berbeda dari default dan yang barisnya salah bentuk didaftar",
+                    o.get("differs_from_default") == ["lama"] and o.get("malformed") == ["rusak"]
+                    and o.get("default") == "tidak" and o.get("default_source") == "argument")
+        r = run("multistore", "--memory-dir", str(mem), "--all", "--module", "lama")
+        ok &= check("--all bersama --module -> rc=2", r.returncode == 2)
+        r = run("multistore", "--path", str(mem / "projects" / "lama.md"), "--all")
+        ok &= check("--all bersama --path -> rc=2", r.returncode == 2)
+        r = run("multistore", "--memory-dir", str(Path(td) / "tak-ada"), "--all", "--default", "tidak")
+        ok &= check("--all: folder KB belum ada -> daftar kosong, rc=0",
+                    r.returncode == 0 and json.loads(r.stdout)["modules"] == [])
+
+        def setv(module, value, reason, *extra):
+            r = run("multistore-set", "--memory-dir", str(mem), "--module", module, "--value", value,
+                    "--reason", reason, "--today", day, "--lang", "Indonesia", *extra)
+            return r.returncode, (json.loads(r.stdout) if r.stdout.strip() else {}), r.stderr
+
+        def effective(module):
+            r = run("multistore", "--memory-dir", str(mem), "--module", module, "--default", "ya", "--today", day)
+            return json.loads(r.stdout)
+
+        lama = mem / "projects" / "lama.md"
+        code, o, _ = setv("lama", "tidak", "toko kedua\n ditutup", "--by", "psm-develop")
+        text = lama.read_text(encoding="utf-8")
+        want = f"- {day} \u2014 multistore=tidak: toko kedua ditutup"
+        ok &= check("multistore-set: baris baru ditambahkan terakhir, baris lama utuh, alasan satu baris",
+                    code == 0 and o["written"] is True and o["line"] == want and o["previous"] == "ya"
+                    and ya in text and text.index(ya) < text.index(want)
+                    and text.index(want) < text.index("psm:fakta"))
+        e = effective("lama")
+        ok &= check("multistore-set: baris yang ditulis dibaca kembali sebagai keputusan terbaru",
+                    e["value"] == "tidak" and e["line"] == want and e["malformed"] == [])
+        code, o, _ = setv("lama", "tidak", "alasan lain")
+        ok &= check("multistore-set: nilai sama dengan keputusan terbaru -> tak ada yang ditulis",
+                    code == 0 and o["written"] is False and lama.read_text(encoding="utf-8") == text)
+        code, o, _ = setv("lama", "tidak", "alasan baru dari Budi", "--even-if-same")
+        ok &= check("multistore-set --even-if-same: baris beralasan baru ditambahkan",
+                    code == 0 and o["written"] is True
+                    and lama.read_text(encoding="utf-8").count("multistore=tidak") == 2)
+        code, o, _ = setv("lama", "ya", "dibuka lagi")
+        ok &= check("multistore-set: tanggal sama -> baris terakhir menang",
+                    code == 0 and effective("lama")["value"] == "ya")
+        code, o, _ = setv("baru", "ya", "module baru multi toko")
+        ok &= check("multistore-set: artefak belum ada -> dibuat, keputusan terbaca",
+                    code == 0 and o["written"] is True and o["previous"] == "none"
+                    and effective("baru")["value"] == "ya")
+        code, o, _ = setv("rusak", "tidak", "diputuskan ulang")
+        ok &= check("multistore-set: baris salah bentuk dibiarkan dan dilaporkan",
+                    code == 0 and o["written"] is True and len(o["malformed"]) == 1
+                    and "multistore=Ya: salah bentuk" in (mem / "projects" / "rusak.md").read_text(encoding="utf-8")
+                    and effective("rusak")["value"] == "tidak")
+        code, _, err = setv("lama", "tidak", "   ")
+        ok &= check("multistore-set: alasan kosong -> rc=2, tak menulis", code == 2 and "--reason" in err)
+        r = run("multistore-set", "--memory-dir", str(mem), "--module", "lama", "--value", "mungkin", "--reason", "x")
+        ok &= check("multistore-set: nilai selain ya/tidak -> rc=2", r.returncode == 2)
+        r = run("multistore-set", "--memory-dir", str(mem), "--module", "lama", "--value", "ya", "--reason", "x",
+                "--today", "15-06-2026")
+        ok &= check("multistore-set: --today tak sah -> rc=2", r.returncode == 2)
     return ok
 
 

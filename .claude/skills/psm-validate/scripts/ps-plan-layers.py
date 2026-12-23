@@ -2071,7 +2071,9 @@ def _parse_scope_versions(raw):
 # menunggu digabung) dan `next_commands` (baris perintah persis langkah berikutnya). Fungsi di
 # bawah murni tambahan: derivasi lapis/tier di atas tak disentuh.
 LENSES = ("sec", "cart", "xver", "perf")
-MULTISTORE_VALUES = ("ya", "tidak", "none")
+# Nilai efektif (keputusan module, else default project) selalu ya/tidak. "none" dulu berarti
+# "belum ada keputusan" dan membuat validate meninjau scope toko di project ber-default tidak.
+MULTISTORE_VALUES = ("ya", "tidak")
 DOCKER_RUN_LAYERS = ("flashlight", "scenario")
 COMBINED_RUN_LAYER = "flashlight,scenario"   # = ps-run-layer COMBINED_LAYER
 
@@ -2633,7 +2635,7 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
                        shadow_ctx=None):
     """Reuse Lapis 3 kanonik (= `layers.adversarial` mode kanonik) + cek multistore.
 
-    `multistore` (ya|tidak|none, keputusan efektif) diberi -> reuse juga menuntut
+    `multistore` (ya|tidak, nilai efektif) diberi -> reuse juga menuntut
     `reviewed.multistore` file adversarial sama (key absen = file pra-fitur, tak pernah sama);
     None -> tak dicek (`multistore_checked: false`, orkestrator membandingkan sendiri).
     `spawn` = keempat lensa perlu di-spawn: tak reuse dan belum ada kembalian lensa atas isi
@@ -2650,15 +2652,23 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     if release_session is None:  # gerbang rilis Lapis 3 menilai sesi saja, bukan isi: dijaga di sini
         entry = apply_adversarial_shadow(entry, path, shadow_ctx)
     entry = dict(entry, multistore_checked=multistore is not None)
-    if multistore is not None and entry["reuse"]:
+    # Nilai multistore review dasar dibandingkan juga saat isi sudah berubah (reuse sudah false):
+    # ronde delta membawa temuan lama di luar hunk, dan temuan "kurang id_shop" dari review
+    # ber-`ya` tak boleh ikut ke run ber-`tidak` (atau sebaliknya: scope yang tak pernah ditinjau).
+    multistore_changed = None
+    if multistore is not None:
         try:
             reviewed = json.loads(path.read_text(encoding="utf-8")).get("reviewed")
         except (OSError, json.JSONDecodeError, AttributeError):
             reviewed = None
         got = reviewed.get("multistore") if isinstance(reviewed, dict) else None
         if got != multistore:
-            entry.update(reuse=False, reason=f"keputusan multistore review ({got or 'absen'}) "
-                                             f"!= keputusan efektif ({multistore})")
+            if entry["reuse"]:
+                entry.update(reuse=False, reason=f"keputusan multistore review ({got or 'absen'}) "
+                                                 f"!= keputusan efektif ({multistore})")
+            if isinstance(reviewed, dict):
+                multistore_changed = (f"nilai multistore berubah sejak review dasar "
+                                      f"({got or 'absen'} -> {multistore})")
     entry["previous_session"] = None if entry["reuse"] else previous_session(path, session)
     # Dinilai SEBELUM snapshot spawn baru disimpan: sesudahnya snapshot terbaru = isi sekarang.
     entry["unmerged_round"] = unmerged_lens_round(reports_dir, module_name, session, layers_fp)
@@ -2676,6 +2686,13 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     mode, delta, why = "full", None, "tak dinilai (module_dir tak diberikan)"
     if entry["reuse"]:
         why = "reuse"
+    elif multistore_changed and not pending:
+        # Review penuh: tak ada temuan review dasar yang dibawa. Meta delta sesi ini atas isi yang
+        # sama (plan sebelum nilainya berubah) dibuang, supaya gabung ronde ini tak membacanya.
+        why = multistore_changed
+        if read_delta(reports_dir, module_name, layers_fp, session) is not None:
+            for stale in delta_paths(reports_dir, module_name, layers_fp):
+                stale.unlink(missing_ok=True)
     elif module_dir is not None:
         delta = read_delta(reports_dir, module_name, layers_fp, session) if pending else None
         if delta is None and not pending:
@@ -2714,7 +2731,7 @@ def lenses_merge_cmd(module_path, reports_dir, session, config=None, multistore=
     yang belum digabung, dan ps-run-layer memakai bentuk yang sama."""
     return _cmd("ps-wrap-up.py", module_path, "--reports-dir", reports_dir, "--session", session,
                 *(["--config", config] if config else []),
-                "--multistore", multistore or "<ya|tidak|none>", "--lenses-only")
+                "--multistore", multistore or "<ya|tidak>", "--lenses-only")
 
 
 def _passthrough_tags(explicit):

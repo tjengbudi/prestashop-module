@@ -1864,13 +1864,13 @@ def test_previous_session():
         ok &= check("unit: file tak ada -> None",
                     mod.previous_session(reports / "x.json", SESSION) is None)
         cfg = _cfg(root, versions="9.1", browsers="chromium")
-        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--multistore", "none")
+        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--multistore", "tidak")
         a = (plan or {}).get("adversarial") or {}
         ok &= check("plan: previous_session + warnings/stderr menyebut --session token lama",
                     r.returncode == 0 and (a.get("previous_session") or {}).get("session") == other
                     and any(f"--session {other}" in w for w in plan.get("warnings") or [])
                     and "JANGAN spawn lensa penuh" in r.stderr)
-        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--multistore", "none",
+        r, plan = _plan(m, reports, "--config", str(cfg), "--per-version", "--multistore", "tidak",
                         "--session", other)
         a = (plan or {}).get("adversarial") or {}
         ok &= check("plan dgn token lama itu -> tanpa petunjuk",

@@ -173,6 +173,17 @@ Keluaran: {"module", "context", "exists", "value": "ya|tidak|none", "date", "lin
 "differs_from_default": bool}. 'differs_from_default' = ada keputusan module yang berlawanan
 dengan default project (untuk disebut ke Budi; keputusan tetap menang).
 rc=0; rc=1 resolver config ada tetapi gagal (nilai efektif tak diketahui); rc=2 argumen salah.
+
+`multistore --memory-dir <dir> --all` (tanpa --module): semua artefak `projects/*.md` (nama
+berawalan `_` dilewati) dalam satu keluaran {"memory_dir", "default", "default_source",
+"modules": [{module, value, date, effective, source, differs_from_default, malformed, future}],
+"differs_from_default": [module], "malformed": [module]} — untuk melihat sekaligus module mana
+yang masih memegang keputusan lama sesudah default project diubah.
+
+Menulis keputusan: `multistore-set --memory-dir <dir> --module <m> --value <ya|tidak> --reason
+"<alasan>"` menambahkan baris berbentuk sah, bertanggal hari ini, sebagai baris terakhir seksi
+keputusan (auto-init). Baris lama tak pernah diubah. Nilai sama dengan keputusan terbaru -> tak
+ada yang ditulis ("written": false), kecuali dengan --even-if-same (alasan baru).
 """
 
 MULTISTORE_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) — multistore=(ya|tidak): (?=\S)(.+)$")
@@ -618,31 +629,112 @@ def multistore_default(args, path: Path):
     return "tidak", "shipped"
 
 
-def cmd_multistore(args) -> int:
-    path = resolve(args)
+def reference_day(args):
+    """Tanggal acuan (--today atau hari ini) sebagai ISO, atau None + pesan bila tak sah."""
     today_iso = args.today or today()
     try:
         date.fromisoformat(today_iso)
     except ValueError:
         print(f"error: --today harus YYYY-MM-DD, dapat {today_iso!r}", file=sys.stderr)
-        return 2
+        return None
+    return today_iso
+
+
+def multistore_state(path: Path, today_iso, default):
+    """Keputusan + nilai efektif satu artefak (tanpa module/context/default)."""
     if path.exists():
         result = read_multistore(path.read_text(encoding="utf-8", errors="replace"), today_iso)
     else:
         result = {"exists": False, "value": "none", "date": None, "line": None,
                   "malformed": [], "future": []}
+    decided = result["value"] != "none"
+    return {**result, "effective": result["value"] if decided else default,
+            "source": "keputusan" if decided else "default",
+            "differs_from_default": decided and result["value"] != default}
+
+
+def cmd_multistore(args) -> int:
+    today_iso = reference_day(args)
+    if today_iso is None:
+        return 2
+    if args.all:
+        return multistore_all(args, today_iso)
+    path = resolve(args)
     try:
         default, default_source = multistore_default(args, path)
     except RuntimeError as e:
         print(f"error: psm_multistore_default tak terbaca, nilai efektif tak diketahui: {e}", file=sys.stderr)
         return 1
-    decided = result["value"] != "none"
-    out = {"module": module_name(args, path), "context": str(path), **result,
+    state = multistore_state(path, today_iso, default)
+    out = {"module": module_name(args, path), "context": str(path),
+           **{k: state[k] for k in ("exists", "value", "date", "line", "malformed", "future")},
            "default": default, "default_source": default_source,
-           "effective": result["value"] if decided else default,
-           "source": "keputusan" if decided else "default",
-           "differs_from_default": decided and result["value"] != default}
+           **{k: state[k] for k in ("effective", "source", "differs_from_default")}}
     print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def multistore_all(args, today_iso) -> int:
+    """Semua module di <memory-dir>/projects dalam satu keluaran (lihat MULTISTORE_RULE)."""
+    if not args.memory_dir or args.module:
+        print("error: --all dipakai dengan --memory-dir saja (tanpa --module / --path)", file=sys.stderr)
+        return 2
+    projects = Path(args.memory_dir) / "projects"
+    try:
+        default, default_source = multistore_default(args, projects / "_.md")
+    except RuntimeError as e:
+        print(f"error: psm_multistore_default tak terbaca, nilai efektif tak diketahui: {e}", file=sys.stderr)
+        return 1
+    modules = []
+    for path in sorted(projects.glob("*.md")) if projects.is_dir() else []:
+        if path.name.startswith("_"):  # catatan non-module (mis. preferensi pengguna)
+            continue
+        state = multistore_state(path, today_iso, default)
+        modules.append({"module": path.stem,
+                        **{k: state[k] for k in ("value", "date", "effective", "source",
+                                                 "differs_from_default", "malformed", "future")}})
+    print(json.dumps({"memory_dir": str(Path(args.memory_dir)), "default": default,
+                      "default_source": default_source, "modules": modules,
+                      "differs_from_default": [m["module"] for m in modules if m["differs_from_default"]],
+                      "malformed": [m["module"] for m in modules if m["malformed"]]},
+                     indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_multistore_set(args) -> int:
+    """Tambahkan satu baris keputusan multistore berbentuk sah (lihat MULTISTORE_RULE)."""
+    reason = " ".join((args.reason or "").split())  # satu baris; baris baru jadi spasi
+    if not reason:
+        print("error: --reason kosong — keputusan tanpa alasan tak ditulis", file=sys.stderr)
+        return 2
+    today_iso = reference_day(args)
+    if today_iso is None:
+        return 2
+    path = resolve(args)
+    doc = load_doc(path, args, autoinit_by=args.by or "workflow psm")
+    if isinstance(doc, int):
+        return doc
+    head, sections, order = doc
+    before = read_multistore(render_doc(head, sections, order), today_iso)
+    report = {"ok": True, "context": str(path), "module": module_name(args, path),
+              "previous": before["value"], "malformed": before["malformed"], "future": before["future"]}
+    if before["value"] == args.value and not args.even_if_same:
+        print(json.dumps({**report, "written": False, "line": before["line"],
+                          "why": "sama dengan keputusan terbaru"}, ensure_ascii=False))
+        return 0
+    line = f"- {today_iso} — multistore={args.value}: {reason}"
+    if not MULTISTORE_RE.match(line):  # jaring: baris yang ditulis harus yang dibaca
+        print(f"error: baris yang akan ditulis tak lolos bentuk: {line!r}", file=sys.stderr)
+        return 2
+    body = list(sections[SEC_KEPUTUSAN])
+    while body and not body[-1].strip():
+        body.pop()
+    body.append(line)  # selalu terakhir: tanggal sama -> baris terakhir menang
+    sections[SEC_KEPUTUSAN] = body
+    stamp_updated(head, args.by, doc_lang(args, path))
+    write_atomic(path, render_doc(head, sections, order))
+    print(json.dumps({**report, "written": True, "line": line, "value": args.value},
+                     ensure_ascii=False))
     return 0
 
 
@@ -707,10 +799,23 @@ def main() -> int:
     pm.add_argument("--today", help="tanggal acuan YYYY-MM-DD untuk aturan tanggal-depan (default: hari ini)")
     pm.add_argument("--default", choices=("ya", "tidak"),
                     help="default project bila pemanggil sudah memegangnya (default: resolver config psm)")
+    pm.add_argument("--all", action="store_true",
+                    help="semua module di <memory-dir>/projects sekaligus (tanpa --module)")
     pm.set_defaults(func=cmd_multistore)
 
+    ps = sub.add_parser("multistore-set", help="tambah satu baris keputusan multistore (auto-init)",
+                        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=MULTISTORE_RULE)
+    add_target(ps)
+    ps.add_argument("--value", required=True, choices=("ya", "tidak"))
+    ps.add_argument("--reason", required=True, help="alasan keputusan, satu baris")
+    ps.add_argument("--by", help="skill/pelaku yang menulis (untuk cap 'Updated')")
+    ps.add_argument("--even-if-same", action="store_true",
+                    help="tulis juga bila nilainya sama dengan keputusan terbaru (alasan baru)")
+    ps.add_argument("--today", help="tanggal baris YYYY-MM-DD (default: hari ini)")
+    ps.set_defaults(func=cmd_multistore_set)
+
     args = p.parse_args()
-    if args.memory_dir and not args.module:
+    if args.memory_dir and not args.module and not getattr(args, "all", False):
         print("error: --memory-dir butuh --module", file=sys.stderr)
         return 2
     return args.func(args)
