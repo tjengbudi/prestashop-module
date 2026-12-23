@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-develop"]
+
+[skill.help]
+phase = "anytime"
+when = "Konvensi, keputusan, dan fakta per module lintas sesi, dicocokkan dengan kode"
+writes = "_bmad/psm/memory/projects/<module>.md"

@@ -103,7 +103,7 @@ def load_sibling(path, name):
     `assert spec and spec.loader` tak menjaga apa pun: spec_from_file_location tetap
     mengembalikan spec sah untuk path yang tak ada, jadi kegagalannya jatuh di exec_module
     sebagai traceback mentah. Folder scripts/ yang disalin sebagian adalah skenario nyata
-    (SKILL.md sendiri mengantisipasi salinan tanpa psm-setup).
+    (SKILL.md sendiri mengantisipasi salinan tanpa resolver).
     """
     try:
         spec = importlib.util.spec_from_file_location(name, path)
@@ -321,15 +321,15 @@ def record_session_start(reports_dir, module_name, module_dir, session):
     return rec
 
 
-PROJECT_CONFIG_FILES = ("config.yaml", "config.user.yaml")  # masukan resolve-psm-config.py
+PROJECT_CONFIG_FILES = ("config.toml", "custom/config.toml", "custom/config.user.toml")  # masukan resolve-psm-config.py
 
 
 def stale_config_note(config_path, module_path=None):
-    """PERINGATAN bila `_bmad/config.yaml`/`config.user.yaml` project lebih baru dari salinan
+    """PERINGATAN bila file config BMad project (PROJECT_CONFIG_FILES) lebih baru dari salinan
     `--config` (psm-config.json) -> None bila segar/tak terlacak. whatsappchat 2026-12-15:
     psm_incremental_classes diaktifkan 14:01, sesi terus memakai psm-config.json 12:19 -> kelas
     baru tak pernah berlaku. Project = leluhur pertama (dari --config, lalu module) yang punya
-    `_bmad/config.yaml`."""
+    `_bmad/config.toml`."""
     if not config_path:
         return None
     cfg = Path(config_path)
@@ -340,7 +340,7 @@ def stale_config_note(config_path, module_path=None):
     root = None
     for start in (cfg.resolve().parent, Path(module_path).resolve() if module_path else None):
         for d in ([start, *start.parents] if start else []):
-            if (d / "_bmad" / "config.yaml").is_file():
+            if (d / "_bmad" / "config.toml").is_file():
                 root = d
                 break
         if root:
@@ -354,7 +354,7 @@ def stale_config_note(config_path, module_path=None):
         return None
     when = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
     files = ", ".join(f"_bmad/{f} ({when(t)})" for f, t in newer)
-    resolver = Path(__file__).resolve().parents[2] / "psm-setup" / "scripts" / "resolve-psm-config.py"
+    resolver = root / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py"
     return (f"PERINGATAN: config project berubah sesudah {cfg} dibuat ({when(cfg_mtime)}): "
             f"{files} — setelan barunya belum berlaku. Resolve ulang dulu: uv run {resolver} "
             f"--project-root {root} > {cfg}")

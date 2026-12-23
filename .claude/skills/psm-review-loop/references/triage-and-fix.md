@@ -12,7 +12,7 @@ The orchestrating agent's prompt gives you these values. Nothing else from that 
 - `communication_language`: the language for your questions to Budi. Follow it exactly as configured, including any constraints it states; do not drift into another language or dialect.
 - `document_output_language`: the language for every fix and memlog entry you write.
 
-Write fixes and memlog entries in `document_output_language`. If `<doc>` is written in another language, only the parts you write or change use it; do not translate text you do not change. Machine tokens (`<!-- psm:… -->` markers, status values such as `direncanakan`, JSON fields) stay as they are. Append to the memlog only through `uv run <skills-dir>/psm-setup/scripts/shared/memlog.py append --path <memlog> --type <type> --text "<doc-tag> <text>"`: every entry you write starts with `<doc-tag>`. Never edit or reorder existing entries.
+Write fixes and memlog entries in `document_output_language`. If `<doc>` is written in another language, only the parts you write or change use it; do not translate text you do not change. Machine tokens (`<!-- psm:… -->` markers, status values such as `direncanakan`, JSON fields) stay as they are. Append to the memlog only through `uv run "{project-root}/_bmad/psm/scripts/memlog.py" append --path <memlog> --type <type> --text "<doc-tag> <text>"`: every entry you write starts with `<doc-tag>`. Never edit or reorder existing entries.
 
 ## Triage a round
 

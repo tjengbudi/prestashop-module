@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 DEFAULT_RULES = Path(__file__).resolve().parent.parent / "assets" / "ps-rules.json"
-# Cerminan `psm_target_versions` (psm-setup). Konstanta, bukan literal di argparse:
+# Cerminan `psm_target_versions` (bmod-psm). Konstanta, bukan literal di argparse:
 # aturan khas-minor hanya menyala bila target menyebut minor-nya, jadi test perlu
 # membandingkan ruleset terhadap daftar ini — dan menyalinnya ke test bikin copy
 # yang bisa menyimpang diam-diam dari yang benar-benar dipakai CLI.
@@ -673,8 +673,7 @@ def unresolved_path_args(named_paths):
     Token itu hanya bermakna di dalam nilai config; argumen path filesystem harus sudah
     diresolve. Gagal keras mencegah ps-plan-layers exit 0 sambil melihat folder harfiah
     `{project-root}/...` lalu melaporkan 'file lapis belum ada' dengan percaya diri (rerun
-    semua lapis mahal). Satu pemilik di ps-static-scan; ps-plan-layers memanggilnya via sibling
-    (dulu reject_unresolved_paths ada 3x di psm-setup, 0x di psm-validate — konsumen terberat).
+    semua lapis mahal). Satu pemilik di ps-static-scan; ps-plan-layers memanggilnya via sibling.
     Mengembalikan daftar (nama, nilai) yang melanggar; pemanggil cetak + return 2 (error input).
     """
     return [(name, val) for name, val in named_paths if val and "{project-root}" in val]

@@ -8,12 +8,11 @@ Module BMad untuk membuat, mengembangkan, meng-cross-version-kan, memvalidasi, d
 
 ## Apa isinya
 
-Satu agent konsultan + sembilan workflow + satu setup skill, berbagi knowledge base PrestaShop yang hidup.
+Satu agent konsultan + sembilan workflow, berbagi knowledge base PrestaShop yang hidup.
 
 | Skill | Peran | Panggil | Menghasilkan |
 |---|---|---|---|
 | 🛒 **psm-agent-expert** | Agent hub: konsultan PrestaShop & e-commerce, pintu masuk + router | `/psm-agent-expert` | jawaban & arahan (+ KB tumbuh) |
-| **psm-setup** | Pasang & konfigurasi module ke project | `/psm-setup` | section `psm` di `_bmad/config.yaml` |
 | **psm-scaffold** | Bikin module PrestaShop baru cross-version dari nol | `/psm-scaffold <nama>` | folder module baru |
 | **psm-ideate** | Gali & rawat backlog ide untuk memperdalam module dalam domainnya sendiri | `/psm-ideate <module>` | `.psm-ideas.md` |
 | **psm-plan** | Rencanakan fungsi e-commerce tanpa menerapkan; dilanjutkan psm-develop | `/psm-plan <module>` | `.psm-develop-plan.md` + `.json` |
@@ -32,11 +31,11 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 
 0. **Salin skill ke project** — pakai `install-psm.py` dari repo ini, untuk pasang pertama maupun update ([langkah 3 panduan instal](install.md#3-tambahkan-module-psm)). Jangan `cp -r`: editan lokal hilang tanpa jejak. Installer mencadangkan file yang berbeda dari install terakhir ke `_bmad-output/psm-skill-backup/<waktu>/` dan tak pernah menimpa `.memlog.md` skill.
 
-1. **Pasang module** — jalankan setup skill:
+1. **Pasang module** — jalankan setup BMad:
    ```
-   /psm-setup
+   /bmad setup psm
    ```
-   Setup akan menanyakan 5 nilai konfigurasi (semua punya default masuk akal — balas "pakai default semua" bila cocok), mendaftarkan capability ke help system, dan membuat folder knowledge base `_bmad/psm/memory/`.
+   Setup menanyakan bahasa percakapan dan bahasa dokumen, mengisi setelan lain dengan default, dan memasang skrip bersama ke `_bmad/psm/scripts/`. Butuh BMad v7.
 
 2. **Seed knowledge base** — jalankan agent sekali agar pengetahuannya terisi:
    ```
@@ -46,7 +45,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 
 3. **Pastikan Docker ada** — uji `psm-validate` & `psm-optimize` berjalan di dalam container `prestashop/prestashop-flashlight`. Cek `docker --version`; image flashlight ditarik otomatis saat workflow uji pertama dijalankan.
 
-### Konfigurasi (config section `psm`)
+### Konfigurasi (`[modules.psm]`)
 
 | Key | Arti | Default |
 |---|---|---|
@@ -65,13 +64,20 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 | `psm_e2e_warm_ttl` | Menit menganggur sebelum keeper container warm Lapis 4 (loop perbaikan sel fokus, `ps-run-layer.py --warm`, interaktif saja) membongkar dirinya sendiri; bilangan bulat ≥ 1, lain itu = exit 2 di tiap run E2E non-`--merge-only` (warm atau tidak). Tak ditanyakan saat install | `60` |
 | `psm_e2e_extra_modules` | Module **pendamping** Lapis 4: folder module lain yang dibutuhkan module yang diuji saat runtime (mis. `../bankwire/modules/bankwire` untuk module konfirmasi pembayaran), dipisah koma, relatif terhadap root project. Di-mount & di-install sebelum module yang diuji, diverifikasi ke `ps_module`; spec `requires_modules`/`absent_modules` disaring terhadap yang benar-benar terpasang, dan perubahan source pendamping membasikan bukti E2E. Kosong = tanpa pendamping. Tak ditanyakan saat install | `""` |
 | `psm_incremental_classes` | Kelas perubahan (`css-js`, `tpl`) yang boleh melewati ulang Lapis 2/5 di mode harian bila hanya file kelas itu yang berubah. Kosong = mode bayangan saja: psm-validate mencatat apa yang *akan* dipakai ulang dan membandingkannya dengan run penuh (`shadow_summary`); nyalakan sebuah kelas setelah ia `ready_to_enable`. Tak ditanyakan saat install | `""` |
-| `psm_language_guard_words` | Penjaga bahasa untuk omp. Isinya kata penanda bahasa/dialek yang **tidak** kamu mau, dipisah koma. Bila diisi, `write-agent-rules.py` menulis aturan TTSR `.omp/rules/psm-language-guard.md`: begitu dua kata itu muncul berdekatan di keluaran agen (teks ke user atau argumen tool apa pun, termasuk pesan ke subagent, todo, dan pesan commit), omp memotongnya dan agen menulis ulang dalam bahasa yang dikonfigurasi. Tulis di **`config.user.yaml`** (root, di samping `communication_language`): di situ ia menang dan bertahan saat setup diulang. Kosongkan untuk mematikan (file penjaganya dihapus). Tak ditanyakan saat install | `""` |
+| `psm_language_guard_words` | Penjaga bahasa untuk omp. Isinya kata penanda bahasa/dialek yang **tidak** kamu mau, dipisah koma. Bila diisi, `write-agent-rules.py` menulis aturan TTSR `.omp/rules/psm-language-guard.md`: begitu dua kata itu muncul berdekatan di keluaran agen (teks ke user atau argumen tool apa pun, termasuk pesan ke subagent, todo, dan pesan commit), omp memotongnya dan agen menulis ulang dalam bahasa yang dikonfigurasi. Tulis di `[modules.psm]` pada **`_bmad/custom/config.user.toml`** (pribadi, menang atas file lain). Kosongkan untuk mematikan (file penjaganya dihapus). Tak ditanyakan saat install | `""` |
+| `communication_language` | Bahasa percakapan agen psm; ditanyakan saat setup, disimpan sebagai setelan pribadi | `Indonesia` |
+| `document_output_language` | Bahasa dokumen, catatan, dan pesan commit; ditanyakan saat setup | `English` |
 | `psm_modules_dir` | Folder tempat module PrestaShop kamu | `{project-root}/modules` |
 | `psm_reports_dir` | Output laporan validasi/optimasi | `{project-root}/_bmad-output/psm-validate` |
 
-> **Sumber kebenaran** daftar key & default di atas: `PSM_DEFAULTS` di `.claude/skills/psm-setup/scripts/resolve-psm-config.py` — resolver yang dibaca semua workflow psm saat runtime. Default yang juga dideklarasikan `assets/module.yaml` psm-setup dijaga selaras oleh test anti-drift; key baru harus mendarat di resolver **dan** tabel ini.
+> **Sumber kebenaran** daftar key & default di atas: `PSM_DEFAULTS` di `.claude/skills/bmod-psm/scripts/resolve-psm-config.py` — resolver yang dibaca semua workflow psm saat runtime. `[bmod.config_defaults]` di `bmod-psm/bmod.toml` dijaga identik oleh test anti-drift; key baru harus mendarat di resolver, `bmod.toml`, **dan** tabel ini.
 
-Ubah kapan saja dengan menjalankan ulang `/psm-setup` atau menyunting `_bmad/config.yaml`.
+Ubah kapan saja: minta ke `/bmad`, atau tulis key-nya di `[modules.psm]` pada `_bmad/custom/config.toml` (tim) atau `_bmad/custom/config.user.toml` (pribadi). Keduanya menang atas `_bmad/config.toml`, tempat `/bmad setup psm` menyimpan jawaban dan default. Contoh:
+
+```toml
+[modules.psm]
+psm_target_versions = "1.7.8,8.1,9.1,9.2"
+```
 
 ---
 
@@ -88,7 +94,7 @@ Skill `psm-*` mengikuti **Agent Skills open standard** — frontmatter hanya `na
 
 **pi** tidak memindai `.claude/skills/` sendiri — dia harus ditunjuk lewat array `skills` di `.pi/settings.json`, dan project-nya harus dipercaya (`/trust`) sebelum settings itu dibaca sama sekali. Perintahnya terdaftar sebagai `/skill:<nama>` (mis. `/skill:psm-validate`), bukan `/psm-validate`. Mekanik lengkapnya ada di [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill) — sengaja satu salinan supaya tak mendrift.
 
-Menunjuk seluruh folder berarti pi juga melihat semua skill bmad di pohon itu, bukan cuma sebelas `psm-*`.
+Menunjuk seluruh folder berarti pi juga melihat semua skill bmad di pohon itu, bukan cuma sepuluh `psm-*`.
 
 **droid** belum disiapkan. Dia hanya memindai `<repo>/.factory/skills/`, `~/.factory/skills/`, dan folder kompat `.agent/skills/` — `.claude/skills/` tidak termasuk, jadi butuh symlink per-skill. Dua hambatan harus diuji lebih dulu:
 
@@ -161,24 +167,25 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 ---
 
-### psm-setup — pasang & konfigurasi
+### Setup — `/bmad setup psm`
 
-Sekali di awal project, dan kapan pun untuk memeriksa atau memperbaiki pemasangan. Tiap run dimulai dengan `setup-status.py`, yang hanya memeriksa dan tak menulis apa pun: skill yang hilang atau ganda, config, skrip runtime, registrasi, `.gitignore`, aturan agen, penjaga bahasa, sisa paket lama, uv/docker. Lalu setup hanya memperbaiki yang kamu minta. Ia menanyakan nilai konfigurasi (semua ada default), menulis section `psm` ke `_bmad/config.yaml`, mendaftarkan capability ke help system, dan membuat folder KB. `apply-runtime-files.py` menyalin `resolve_customization.py` ke `_bmad/scripts/` (dipakai psm-review-loop; `memlog.py` dipanggil langsung dari folder psm-setup, karena `bmad setup` di BMad v7 menghapus file yang bukan miliknya dari `_bmad/scripts/`), membuat `_bmad/custom/`, dan mendaftarkan `[modules.psm]` + `[agents.psm-agent-expert]` di `_bmad/custom/config.toml`. `cleanup-legacy.py` mencadangkan apa pun yang akan dihapus ke `_bmad/.psm-cleanup-backup-<waktu>/`. Idempoten — aman dijalankan ulang.
+Setup psm ditangani skill `bmad` (BMad v7) memakai record `bmod-psm`. Jalankan sekali di awal project dan sesudah tiap update; `/bmad status` hanya memeriksa. Ia menanyakan dua bahasa, mengisi setelan lain dengan default ke `_bmad/config.toml`, memasang skrip bersama ke `_bmad/psm/scripts/`, dan menawarkan membuang skill yang sudah dipensiunkan. Jawaban yang sudah ada tak ditimpa dan tak ditanyakan lagi. Config psm 1.x dipindahkan `migrate-config.py`, yang dijalankan `install-psm.py`.
 
-Setup juga menulis **aturan agen** ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh; `.omp/RULES.md` dapat bentuk ringkas) lewat `write-agent-rules.py`, plus file penjaga bahasa `.omp/rules/psm-language-guard.md` bila `psm_language_guard_words` diisi:
+> **Mencopot modul psm lewat `/bmad` menghapus seluruh `_bmad/psm/`, termasuk knowledge base**, dan pratinjaunya tak menyebut itu. Salin `_bmad/psm/memory/` dulu bila masih perlu.
+
+**Aturan agen.** Sesudah setup, jalankan `uv run _bmad/psm/scripts/write-agent-rules.py --project-root .`. Skrip ini menulis aturan ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh; `.omp/RULES.md` dapat bentuk ringkas), plus file penjaga bahasa `.omp/rules/psm-language-guard.md` bila `psm_language_guard_words` diisi:
 - **bahasa** — bahasa percakapan & dokumen dari config, supaya tak bergeser ke bahasa/dialek lain setelah context dipadatkan (compaction);
 - **bahasa juga di teks tak terlihat** — pesan ke subagent, todo, dan pesan commit ikut bahasa dokumen; teks berbahasa lain yang dibaca agen bukan alasan pindah bahasa;
-- **file skill** — `.claude/skills/psm-*` milik repo psm; sebelum mengubahnya agen menyimpan patch di `_bmad-output/psm-skill-patches/`, mencatatnya di memlog, dan memberi tahu kamu. Agen **tak pernah** meng-commit, merge, atau push perubahan psm sendiri — tidak di repo psm, tidak juga di clone installer (mis. `/tmp/psm-installer`). Patch itulah serah-terimanya; kamu yang membawanya ke repo psm.
-- **pilihan skill** — bila skill BMad generik tumpang tindih dengan skill psm, untuk kerja module agen memakai yang psm, kecuali kamu menyebut skill lainnya: ide module → `psm-ideate` (bukan `bmad-brainstorming`/`bmad-forge-idea`), review spec/rencana → `psm-review-loop` (bukan `bmad-review`, atau di BMad v6 `bmad-review-adversarial-general`/`bmad-review-edge-case-hunter`, secara terpisah, lensanya sudah di dalam), uji browser/E2E → `psm-validate` (bukan `bmad-qa-generate-e2e-tests`).
+- **file skill** — `.claude/skills/psm-*`, `.claude/skills/bmod-psm`, dan `_bmad/psm/scripts/` milik repo psm; sebelum mengubahnya agen menyimpan patch di `_bmad-output/psm-skill-patches/`, mencatatnya di memlog, dan memberi tahu kamu. Agen **tak pernah** meng-commit, merge, atau push perubahan psm sendiri — tidak di repo psm, tidak juga di clone installer (mis. `/tmp/psm-installer`). Patch itulah serah-terimanya; kamu yang membawanya ke repo psm.
+- **pilihan skill** — bila skill BMad generik tumpang tindih dengan skill psm, untuk kerja module agen memakai yang psm, kecuali kamu menyebut skill lainnya: ide module → `psm-ideate` (bukan `bmad-brainstorming`/`bmad-forge-idea`), review spec/rencana → `psm-review-loop` (bukan `bmad-review`, lensanya sudah di dalam), uji browser/E2E → `psm-validate` (bukan `bmad-qa-generate-e2e-tests`).
 
-Jalankan ulang skrip itu setelah update skill. Session agen yang sedang jalan tak membaca ulang aturannya — mulai session baru.
+Jalankan ulang skrip itu setelah mengubah bahasa; `install-psm.py` menjalankannya sendiri saat update. Session agen yang sedang jalan tak membaca ulang aturannya — mulai session baru.
 
 ```
-/psm-setup
-> "pakai default semua"
+/bmad setup psm
 ```
 
-**Hasil:** `_bmad/config.yaml` section `psm` + `_bmad/psm/memory/` kosong. Jalankan `/psm-agent-expert` sesudahnya untuk mengisinya.
+**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Jalankan `/psm-agent-expert` sesudahnya untuk mengisi knowledge base.
 
 ---
 
@@ -349,7 +356,7 @@ QA dokumen sebelum implementasi. Reviewer independen — tiga lensa: adversarial
 - **Berhenti** saat satu ronde tuntas, bersih, menunggu keputusanmu, berputar-putar (oscillation), tak ada kemajuan, lensa gagal, atau batas tercapai.
 - **Tak mengulang review atas isi yang sama.** `review-round.py reviewed` dijalankan skill pemanggil lebih dulu: rencana yang sudah bersih atau sudah kamu setujui (`approve`, dicatat dengan sha256 isinya) tak direview lagi selama isinya tak berubah.
 - Dipanggil otomatis oleh psm-plan, psm-develop, psm-cross-version, dan psm-optimize **hanya untuk rencana berisiko**.
-- **Tak butuh BMAD.** Lensa adversarial dan edge-case adalah salinan utuh skill BMAD `bmad-review-adversarial-general` dan `bmad-review-edge-case-hunter` (lisensi MIT), dibundel di `psm-review-loop/references/lenses/`, jadi review berjalan sama di project yang tak memasang BMAD. Asal-usul, versi, dan cara memperbarui: `references/lenses/NOTICE.md`.
+- **Lensa bawaan.** Lensa adversarial dan edge-case adalah salinan utuh skill BMAD `bmad-review-adversarial-general` dan `bmad-review-edge-case-hunter` (lisensi MIT), dibundel di `psm-review-loop/references/lenses/`, jadi review berjalan sama apa pun versi BMad yang terpasang. Asal-usul, versi, dan cara memperbarui: `references/lenses/NOTICE.md`.
 
 **Hasil:** dokumen yang diperbaiki + status penutupan (`single_pass`, `clean`, `awaiting_decision`, `cap`, …).
 
@@ -396,7 +403,7 @@ psm-validate <module>        # vonis 5 lapis
 
 > Rantai ini sengaja bisa dipotong di mana saja. Backlog dan artefak rencana bertahan lintas sesi, jadi menggali hari ini dan menerapkan minggu depan adalah alur yang didukung, bukan penyimpangan. Kalau maksudmu sudah jelas, lompat langsung ke `psm-develop` — psm-ideate dan psm-plan opsional.
 
-> **Titik aman untuk ganti sesi.** Alur panjang (develop, cross-version, optimize, validate) menyebut sendiri tiap kali mencapai titik aman: rencana disetujui, semua item diterapkan, Fase 0 tergabung, satu versi bersih, vonis keluar. Di titik itu agen menampilkan satu baris berisi apa yang tersimpan dan perintah untuk melanjutkan. Mau berhenti? Ketik "simpan dan berhenti": agen menyelesaikan langkah yang sedang jalan, mencatat status, lalu berhenti. Setelah itu buka sesi baru (`omp`, bukan `omp -c`) dan jalankan perintah tadi. Jangan memutus agen di tengah edit file atau uji Docker. Aturannya: `psm-setup/references/safe-stop.md`.
+> **Titik aman untuk ganti sesi.** Alur panjang (develop, cross-version, optimize, validate) menyebut sendiri tiap kali mencapai titik aman: rencana disetujui, semua item diterapkan, Fase 0 tergabung, satu versi bersih, vonis keluar. Di titik itu agen menampilkan satu baris berisi apa yang tersimpan dan perintah untuk melanjutkan. Mau berhenti? Ketik "simpan dan berhenti": agen menyelesaikan langkah yang sedang jalan, mencatat status, lalu berhenti. Setelah itu buka sesi baru (`omp`, bukan `omp -c`) dan jalankan perintah tadi. Jangan memutus agen di tengah edit file atau uji Docker. Aturannya: `bmod-psm/scripts/safe-stop.md`.
 
 > **Pola keamanan:** semua workflow yang mengubah source (cross-version, develop, optimize) bekerja **rencana → konfirmasi → terapkan → verifikasi**. Perubahan tak diterapkan tanpa persetujuanmu, dan tak ada yang dinyatakan "selesai" sebelum lolos `psm-validate` di ketiga versi. Gunakan git untuk pembatalan.
 
@@ -404,7 +411,7 @@ psm-validate <module>        # vonis 5 lapis
 
 ## Bagaimana skill saling memanggil
 
-Sebelas skill ini bukan sebelas alat terpisah yang kebetulan senama. Sebagian besar pekerjaan tiap workflow justru dikerjakan **milik skill lain** — dan itu disengaja: satu kemampuan punya satu pemilik, sisanya memakai, supaya tak ada dua implementasi yang boleh berbeda jawaban.
+Sepuluh skill ini bukan sepuluh alat terpisah yang kebetulan senama. Sebagian besar pekerjaan tiap workflow justru dikerjakan **milik skill lain** — dan itu disengaja: satu kemampuan punya satu pemilik, sisanya memakai, supaya tak ada dua implementasi yang boleh berbeda jawaban.
 
 Ada **tiga bentuk keterkaitan** yang berbeda, dan membedakannya penting saat kamu memodifikasi skill:
 
@@ -424,11 +431,12 @@ Di dalam dirinya sendiri, `psm-validate` mendelegasikan ke **empat** subagent (b
 
 ### 2. Skrip milik bersama (skill X menjalankan skrip milik skill Y)
 
-Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting. Tiap skrip punya **satu skill pemilik**; yang lain memanggilnya lewat path `<skills-dir>/<pemilik>/scripts/…`:
+Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting. Tiap skrip punya **satu skill pemilik**; yang lain memanggilnya lewat path `<skills-dir>/<pemilik>/scripts/…`. Kekecualiannya milik `bmod-psm`: `/bmad setup psm` memasangnya ke `_bmad/psm/scripts/`, dan di situlah semua skill memanggilnya:
 
 | Skrip | Pemilik | Dipakai juga oleh | Untuk apa |
 |---|---|---|---|
-| `resolve-psm-config.py` | `psm-setup` | **kesepuluh skill lain** | Satu-satunya cara membaca config. Tak ada skill yang boleh mem-parse `config.yaml` sendiri. |
+| `resolve-psm-config.py` | `bmod-psm` | **kesepuluh skill** | Satu-satunya cara membaca config. Tak ada skill yang boleh mem-parse file config sendiri. |
+| `memlog.py` | `bmod-psm` | workflow yang mencatat memlog | Menambah catatan ke `.memlog.md`. |
 | `ps-module-inventory.py` | `psm-develop` | `psm-plan`, `psm-ideate`, `psm-optimize`, `psm-module-context`, `psm-review-loop` | Fakta module yang terderivasi dari kode: hook terdaftar, ObjectModel + tabel, controller, daftar file. Juga sumber gerbang `looks_like_module`. |
 | `ps-module-context.py` | `psm-module-context` | `psm-scaffold`, `psm-ideate`, `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize`, `psm-validate` | `init`/`note`/`reconcile` atas profil per-module. Tiap workflow mencatat **satu baris** per run. |
 | `ps-static-scan.py` | `psm-validate` | `psm-plan`, `psm-develop`, `psm-cross-version` | Lapis 1. Dipakai sebagai **baseline** sebelum menyentuh file — supaya error pra-eksisting tak salah dituduhkan ke perubahan run ini. |
@@ -467,7 +475,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 ### Membacanya sebagai satu gambar
 
 ```
-                    psm-setup ──resolve-psm-config.py──> (semua skill)
+                     bmod-psm ──resolve-psm-config.py──> (semua skill)
                          │
                 psm-agent-expert ──routing──> (semua workflow)
                          │
@@ -518,11 +526,11 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
                          #   perf-probes.md, lean-code.md
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)
   psm-review-loop/       # + review-round.py (ronde review, batas dikunci, penutupan)
-  psm-setup/             # setup skill (assets/module.yaml, merge scripts, resolver config runtime,
-                         #   scripts/shared/: memlog.py (dipanggil di tempat) + resolve_customization.py (untuk _bmad/scripts),
-                         #   setup-status.py: periksa tanpa menulis; apply-runtime-files.py: _bmad/scripts + registrasi,
+  bmod-psm/              # record module untuk BMad v7: bmod.toml (versi, default, pertanyaan setup),
+                         #   roster.toml, help/routing.toml, retired.toml; scripts/ dipasang ke
+                         #   _bmad/psm/scripts/: resolve-psm-config.py, memlog.py, migrate-config.py,
                          #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md,
-                         #   references/safe-stop.md: titik aman untuk ganti sesi)
+                         #   safe-stop.md: titik aman untuk ganti sesi
 
 install-psm.py           # pasang/update skill ke project dengan cadangan editan lokal
                          # (jejak install: .claude/skills/.psm-install-manifest.json di project)
@@ -550,10 +558,10 @@ _bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed ol
 - **"Docker tidak tersedia"** saat validasi/optimasi → uji flashlight dilewati; validasi tetap jalan dengan aturan statis saja, tapi uji perilaku di core asli butuh Docker. Pasang Docker lalu ulangi.
 - **Knowledge base kosong** → jalankan `/psm-agent-expert` sekali untuk men-seed-nya.
 - **Image flashlight lama diunduh** → image besar (GB); unduhan pertama per tag versi makan waktu, setelahnya di-cache lokal.
-- **Mau ubah versi target** → jalankan ulang `/psm-setup` atau sunting `psm_target_versions` di `_bmad/config.yaml`.
-- **Mau melewati uji browser E2E** → set `psm_e2e_enabled: 'false'` di section `psm` pada `_bmad/config.yaml` (atau batasi engine via `psm_e2e_browsers`).
+- **Mau ubah versi target** → tulis `psm_target_versions` di `[modules.psm]` pada `_bmad/custom/config.toml`.
+- **Mau melewati uji browser E2E** → tulis `psm_e2e_enabled = "false"` di `[modules.psm]` pada `_bmad/custom/config.toml` (atau batasi engine via `psm_e2e_browsers`).
 - **Skill `psm-*` tak muncul di pi** → tersangka pertama bukan path, tapi trust: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya (`/trust`). Sesudah itu cek `skills` menunjuk `../.claude/skills`, dan ingat commandnya `/skill:<nama>`. Detail: [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill).
-- **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py` (atau `/psm-setup`), lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser. Teks lama berbahasa lain di project (komentar fixture, pesan commit, rencana, memlog) ikut memancing; aturannya menyebut itu bukan alasan pindah bahasa, tapi model lokal tetap terpengaruh. Arsipkan rencana yang tertutup (`ps-plan-archive.py`) dan terjemahkan teks itu ke bahasa dokumen saat sempat. Pergeseran juga bisa mulai di teks yang tak dilihat user — pesan agen ke subagent, todo, pesan commit — lalu menular bolak-balik; aturannya mewajibkan semua teks itu memakai bahasa dokumen. Untuk model lokal, pakai session pendek: `omp` baru per tahap (rencana, terapkan, validasi/rilis), bukan satu session belasan jam. Pindahlah di titik aman yang disebut agen (lihat *Alur kerja umum*). Masih bergeser juga? Pasang penjaga bahasa: isi `psm_language_guard_words` di `_bmad/config.user.yaml`, misalnya untuk bahasa Jawa `psm_language_guard_words: 'ora, wis, iki, kuwi, isih, durung, saiki, nanging, banjur, mung, kabeh, saka, sing, ing, lan, uga, kudu, amarga, telung, rong, mlaku, rampung, ijo, abang'`, jalankan ulang `write-agent-rules.py`, lalu buka session baru. Satu kata saja tidak memicu; dua kata berdekatan di satu baris memicu. Slug berstrip dan nama identifier tidak dihitung. Cek dengan `omp ttsr test --rule .omp/rules/psm-language-guard.md --source text '<kalimat>'`.
+- **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py`, lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser. Teks lama berbahasa lain di project (komentar fixture, pesan commit, rencana, memlog) ikut memancing; aturannya menyebut itu bukan alasan pindah bahasa, tapi model lokal tetap terpengaruh. Arsipkan rencana yang tertutup (`ps-plan-archive.py`) dan terjemahkan teks itu ke bahasa dokumen saat sempat. Pergeseran juga bisa mulai di teks yang tak dilihat user — pesan agen ke subagent, todo, pesan commit — lalu menular bolak-balik; aturannya mewajibkan semua teks itu memakai bahasa dokumen. Untuk model lokal, pakai session pendek: `omp` baru per tahap (rencana, terapkan, validasi/rilis), bukan satu session belasan jam. Pindahlah di titik aman yang disebut agen (lihat *Alur kerja umum*). Masih bergeser juga? Pasang penjaga bahasa: isi `psm_language_guard_words` di `[modules.psm]` pada `_bmad/custom/config.user.toml`, misalnya untuk bahasa Jawa `psm_language_guard_words = "ora, wis, iki, kuwi, isih, durung, saiki, nanging, banjur, mung, kabeh, saka, sing, ing, lan, uga, kudu, amarga, telung, rong, mlaku, rampung, ijo, abang"`, jalankan ulang `write-agent-rules.py`, lalu buka session baru. Satu kata saja tidak memicu; dua kata berdekatan di satu baris memicu. Slug berstrip dan nama identifier tidak dihitung. Cek dengan `omp ttsr test --rule .omp/rules/psm-language-guard.md --source text '<kalimat>'`.
 - **`ready: false` padahal `pass: true`** → baca `inconclusive_note` tiap lapis di `versions.<v>.layers`: ada bukti yang tak tuntas (Docker absen, phpstan tak menganalisis, spec E2E atau file skenario Lapis 5 dilewati, browser tak jalan). Tambahkan bukti yang kurang — jangan menyempitkan `--require` demi hijau. File skenario dilewati? Jalankan `ps-spec-lint.py` untuk alasannya.
 - **Perbaikan di skill hilang setelah update** → cari salinannya di `_bmad-output/psm-skill-backup/<waktu>/` (lengkap dengan `local-changes.patch`) atau `_bmad-output/psm-skill-patches/`, lalu bawa ke repo psm.
 - **Skill `psm-*` tak muncul di opencode** → discovery-nya native, jadi biasanya soal izin: cek `permission.skill` di `opencode.json` (default bisa `ask`/`deny`) dan pastikan `tools.skill` tidak dimatikan untuk agent yang kamu pakai.

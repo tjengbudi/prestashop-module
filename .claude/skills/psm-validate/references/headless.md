@@ -37,7 +37,7 @@ canary `8.1:chromium` → salinan ber-`psm_e2e_canary: ""` + assumption "psm_e2e
 
 Catat asumsi yang diambil (module-path di-infer, default resolver dipakai) ke
 `<psm_reports_dir>/<module>-validate.memlog.md` via
-`uv run <skills-dir>/psm-setup/scripts/shared/memlog.py` — `init --path <file> --field skill=psm-validate`
+`uv run "{project-root}/_bmad/psm/scripts/memlog.py"` — `init --path <file> --field skill=psm-validate`
 dulu bila file itu belum ada (`append` ke file absen gagal), lalu
 `append --path <file> --type assumption --text <asumsi>`.
 

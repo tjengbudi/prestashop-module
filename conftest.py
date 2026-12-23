@@ -15,7 +15,7 @@ Two hooks close both holes without rewriting a thousand `check()` calls:
 * a test that grows its module's `_fail` list — the `check()` appends style — fails,
   naming the checks that broke.
 
-Style is per-file and both exist here (psm-validate returns, psm-setup appends), so the
+Style is per-file and both exist here (psm-validate returns, others append), so the
 hook watches whichever signal the module actually uses.
 """
 

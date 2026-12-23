@@ -1,0 +1,71 @@
+# Everything true of the whole psm module. Unknown keys and tables are ignored.
+
+[bmod]
+code = "psm"
+version = "2.0.0"
+update_source = "github:tjengbudi/prestashop-module/.claude/skills"
+skills = [
+  "psm-agent-expert",
+  "psm-cross-version",
+  "psm-develop",
+  "psm-ideate",
+  "psm-module-context",
+  "psm-optimize",
+  "psm-plan",
+  "psm-review-loop",
+  "psm-scaffold",
+  "psm-validate",
+]
+required_skills = [{ skill = "bmad", version = "7.2.1", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" }]
+# Placed in _bmad/psm/scripts/ by `bmad setup`; every psm skill calls them there.
+scripts = [
+  "scripts/resolve-psm-config.py",
+  "scripts/migrate-config.py",
+  "scripts/memlog.py",
+  "scripts/write-agent-rules.py",
+  "scripts/safe-stop.md",
+]
+pre_install_message = '''
+psm diperbarui lewat install-psm.py, bukan `npx skills update`: installer itu mencadangkan editan lokal di .claude/skills/psm-*, mempertahankan .memlog.md, dan memindahkan config psm lama. Caranya: https://github.com/tjengbudi/prestashop-module#memperbarui-skill
+'''
+post_install_message = '''
+PrestaShop Module Builder siap. Langkah lanjutan:
+1. Tulis aturan agen (bahasa, file skill, pilihan skill) ke AGENTS.md, CLAUDE.md, dan .omp/RULES.md: uv run _bmad/psm/scripts/write-agent-rules.py --project-root .
+2. Jalankan psm-agent-expert sekali untuk mengisi knowledge base di _bmad/psm/memory/.
+3. Pastikan Docker terpasang; psm-validate dan psm-optimize menguji module di image prestashop-flashlight.
+Knowledge base tinggal di _bmad/psm/: mencopot modul psm lewat bmad ikut menghapusnya, jadi salin dulu bila masih perlu.
+'''
+
+# Seeded silently into _bmad/config.toml; what each one means is documented beside PSM_DEFAULTS in
+# scripts/resolve-psm-config.py. A test keeps the two lists identical.
+[bmod.config_defaults]
+psm_target_versions = "1.7.8,8.1,9.1"
+psm_flashlight_tag_map = "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx"
+psm_flashlight_orchestrator = "auto"
+psm_flashlight_db_image = "mariadb:lts"
+psm_flashlight_ps_domain = "localhost:8000"
+psm_flashlight_startup_timeout = "180"
+psm_e2e_enabled = "true"
+psm_e2e_browsers = "chromium,firefox"
+psm_e2e_slots = "6"
+psm_e2e_canary = ""
+psm_e2e_warm_ttl = "60"
+psm_e2e_browser_mode = "isolated"
+psm_e2e_extra_modules = ""
+psm_incremental_classes = ""
+psm_multistore_default = "tidak"
+psm_language_guard_words = ""
+psm_modules_dir = "{project-root}/modules"
+psm_reports_dir = "{project-root}/_bmad-output/psm-validate"
+
+# Asked by `bmad setup` in this order. Members read each answer as modules.psm.<key>.
+[[bmod.config_questions]]
+key = "communication_language"
+prompt = "Bahasa percakapan agen psm denganmu? Boleh disertai gaya, mis. `Indonesian, brief`."
+default = "Indonesia"
+scope = "user"
+
+[[bmod.config_questions]]
+key = "document_output_language"
+prompt = "Bahasa dokumen dan artefak yang ditulis psm (rencana, laporan, catatan, pesan commit)?"
+default = "English"

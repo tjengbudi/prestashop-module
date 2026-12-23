@@ -33,29 +33,17 @@ claude .      # Claude Code
 
 > Project ini adalah folder tempat kamu mengembangkan module PrestaShop — bukan folder instalasi PrestaShop-nya.
 
-### 2. Pastikan BMad sudah terpasang di project
+### 2. Pastikan BMad v7 sudah terpasang di project
 
-Jika belum ada BMad, install dulu:
+psm 2.x membaca config dan skrip yang dipasang BMad v7. Bila skill `bmad` belum ada:
 
 ```bash
-npx bmad-method install
+npx skills add bmad-code-org/BMAD-METHOD/skills/core-tools --skill '*' -y
 ```
 
-Ikuti prompt interaktif — pilih modul yang kamu butuhkan (minimal `core`). Jika BMad sudah ada, lewati langkah ini.
+Lalu jalankan `/bmad setup` di harness-mu. Project yang tetap di BMad v6 memakai psm 1.x: jalankan `git checkout psm-v1` di clone installer pada langkah 3, lalu ikuti panduan instal versi itu.
 
 ### 3. Tambahkan module PSM
-
-Pilih salah satu cara:
-
-**Opsi A — via BMad installer (direkomendasikan jika BMad sudah terpasang)**
-
-```bash
-npx bmad-method install --action update --custom-source https://github.com/<owner>/prestashop-module
-```
-
-BMad akan mengunduh module dari GitHub, menyalin skills ke `.claude/skills/`, dan mendaftarkannya ke instalasi yang sudah ada.
-
-**Opsi B — manual**
 
 ```bash
 git clone https://github.com/<owner>/prestashop-module /tmp/psm-installer
@@ -63,11 +51,13 @@ python3 /tmp/psm-installer/install-psm.py --project /path/ke/project-kamu   # --
 rm -rf /tmp/psm-installer
 ```
 
-Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi perbaikan yang dibuat agen langsung di project hilang diam-diam (2026-12-08 di bankwire: harness Lapis 4/5 rusak berjam-jam). `install-psm.py` menyalin dan memperbarui seperti biasa, tapi file project yang berbeda dari install terakhir dicadangkan dulu ke `_bmad-output/psm-skill-backup/<waktu>/` beserta `local-changes.patch` (untuk dibawa ke repo psm), file yang isinya persis versi lama di riwayat repo cukup diperbarui tanpa cadangan (karena itu clone penuh, bukan `--depth 1`), file sisa milik psm dihapus sementara sisa lain dilaporkan (`--prune` mencadangkan lalu menghapusnya), `.analysis/` (laporan QA skill) tidak dipasang, dan manifest `.claude/skills/.psm-install-manifest.json` dicatat supaya install berikutnya bisa membedakan versi lama yang tak disentuh dari editan lokal. Agen sendiri diminta menyimpan patch di `_bmad-output/psm-skill-patches/` sebelum mengubah file skill (aturan di blok `AGENTS.md` yang ditulis psm-setup).
+Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi perbaikan yang dibuat agen langsung di project hilang diam-diam (2026-12-08 di bankwire: harness Lapis 4/5 rusak berjam-jam). `install-psm.py` menyalin dan memperbarui seperti biasa, tapi file project yang berbeda dari install terakhir dicadangkan dulu ke `_bmad-output/psm-skill-backup/<waktu>/` beserta `local-changes.patch` (untuk dibawa ke repo psm), file yang isinya persis versi lama di riwayat repo cukup diperbarui tanpa cadangan (karena itu clone penuh, bukan `--depth 1`), file sisa milik psm dihapus sementara sisa lain dilaporkan (`--prune` mencadangkan lalu menghapusnya), `.analysis/` (laporan QA skill) tidak dipasang, dan manifest `.claude/skills/.psm-install-manifest.json` dicatat supaya install berikutnya bisa membedakan versi lama yang tak disentuh dari editan lokal. Agen sendiri diminta menyimpan patch di `_bmad-output/psm-skill-patches/` sebelum mengubah file skill (aturan di blok `AGENTS.md` yang ditulis `write-agent-rules.py`).
 
 > Bila `.claude/skills/` belum ada: `mkdir -p /path/ke/project-kamu/.claude/skills/`
 
-**Memperbarui** memakai perintah yang sama. Sesudahnya jalankan ulang `uv run .claude/skills/psm-setup/scripts/write-agent-rules.py --project-root /path/ke/project-kamu` supaya aturan agen ikut baru, lalu mulai session agen baru.
+**Memperbarui** memakai perintah yang sama, lalu langkah 5 di session agen baru. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang.
+
+`/bmad` memberi tahu bila versi baru tersedia. Pasang lewat `install-psm.py`, bukan `npx skills update`: hanya installer ini yang melindungi editan lokal dan `.memlog.md`.
 
 ### 4. Sambungkan harness ke pohon skill
 
@@ -92,28 +82,31 @@ Path **relatif**, bukan absolut: pi me-resolve path di `.pi/settings.json` relat
 
 Lalu jalankan `pi` di root project. pi akan **menanyakan trust** untuk project yang punya settings project-level; setujui, atau simpan keputusannya dengan `/trust` supaya tak ditanya lagi. Tanpa trust, `.pi/settings.json` diabaikan dan skill `psm-*` tak akan muncul. Mode non-interaktif (`-p`, `--mode json/rpc`) tak pernah menampilkan prompt trust — pakai `--approve` atau simpan keputusan trust lebih dulu.
 
-> Menunjuk seluruh folder berarti pi juga melihat skill BMad lain di pohon itu, bukan cuma sebelas `psm-*`.
+> Menunjuk seluruh folder berarti pi juga melihat skill BMad lain di pohon itu, bukan cuma sepuluh `psm-*`.
 
 ### 5. Jalankan setup
 
 Panggil skill setup — sintaksnya berbeda per harness:
 
 ```
-/psm-setup          # Claude Code
-/skill:psm-setup    # pi (skill terdaftar sebagai command /skill:<nama>)
+/bmad setup psm         # Claude Code
+/skill:bmad setup psm   # pi (skill terdaftar sebagai command /skill:<nama>)
 ```
 
-Di harness yang tak punya command eksplisit, sebut saja maksudnya (mis. "jalankan psm-setup") — skill dipilih model dari `description`-nya. Contoh perintah di sisa dokumen ini memakai sintaks Claude Code; padankan dengan harness-mu.
+Di harness yang tak punya command eksplisit, sebut saja maksudnya (mis. "bmad, setup psm") — skill dipilih model dari `description`-nya. Contoh perintah di sisa dokumen ini memakai sintaks Claude Code; padankan dengan harness-mu.
 
-Skill akan:
-- Menanyakan nama kamu, bahasa komunikasi, dan preferensi folder
-- Menulis config ke `_bmad/config.yaml` dan `_bmad/config.user.yaml`
-- Mendaftarkan skill ke help system (`_bmad/module-help.csv`)
-- Membuat folder output yang diperlukan
-- Menulis aturan agen (bahasa + larangan mengedit skill psm diam-diam) ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md`
-- Membersihkan file installer sementara
+Setup akan:
+- Menanyakan bahasa percakapan (setelan pribadi) dan bahasa dokumen (setelan tim)
+- Mengisi setelan lain dengan default di `[modules.psm]` pada `_bmad/config.toml`
+- Memasang skrip bersama ke `_bmad/psm/scripts/`
 
-Terima default dengan mengetik "semua default oke" — atau sebutkan hanya nilai yang ingin diubah. Daftar key config & default-nya ada di [README module](README.md#konfigurasi-config-section-psm).
+Sesudahnya, tulis aturan agen (bahasa, larangan mengedit skill psm diam-diam, pilihan skill) ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md`:
+
+```bash
+uv run _bmad/psm/scripts/write-agent-rules.py --project-root .
+```
+
+Daftar key config & default-nya ada di [README module](README.md#konfigurasi-modulespsm).
 
 ---
 
@@ -183,7 +176,7 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 
 ---
 
-## Sebelas skill
+## Sepuluh skill
 
 | Skill | Perintah | Fungsi |
 |---|---|---|
@@ -197,7 +190,6 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 | psm-optimize | `/psm-optimize` | Optimasi performa module |
 | psm-module-context | `/psm-module-context` | Rawat konteks per-module lintas sesi + rekonsiliasi |
 | psm-review-loop | `/psm-review-loop` | Review rencana/spec berulang sampai bersih (otomatis untuk rencana berisiko) |
-| psm-setup | `/psm-setup` | Install & konfigurasi module ini |
 
 Tabel ini sengaja ringkas. Deskripsi lengkap, kapan memanggil, contoh invokasi, dan artefak yang dihasilkan tiap skill ada di [Referensi per skill](README.md#referensi-per-skill).
 
@@ -225,16 +217,19 @@ KB diperbarui otomatis saat psm-agent-expert menemukan info baru. Tidak perlu di
 
 ## Troubleshooting
 
-**`/psm-setup` tidak dikenali (Claude Code)**
-→ Pastikan `npx bmad-method install --action update --custom-source ...` sudah selesai dan restart Claude Code. Skill harus ada di `.claude/skills/psm-setup/`.
+**`/psm-setup` tidak ada lagi**
+→ Sejak psm 2.0 tugasnya diambil `/bmad setup psm`. Bila `/bmad` tak dikenali, pasang BMad v7 (langkah 2) lalu mulai ulang harness-mu.
+
+**`resolve-psm-config.py` tak ditemukan di `_bmad/psm/scripts/`**
+→ Setup belum dijalankan sesudah pasang atau update: `/bmad setup psm`.
 
 **Skill `psm-*` tak muncul di pi**
-→ Tersangka pertama bukan path, tapi **trust**: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya. Jalankan `pi` interaktif dan setujui promptnya, atau `/trust` untuk menyimpannya. Sesudah itu baru cek `skills` di `.pi/settings.json` benar-benar menunjuk pohonnya (`../.claude/skills` dari `.pi/`). Ingat commandnya `/skill:psm-setup`, bukan `/psm-setup`.
+→ Tersangka pertama bukan path, tapi **trust**: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya. Jalankan `pi` interaktif dan setujui promptnya, atau `/trust` untuk menyimpannya. Sesudah itu baru cek `skills` di `.pi/settings.json` benar-benar menunjuk pohonnya (`../.claude/skills` dari `.pi/`). Ingat commandnya `/skill:psm-develop`, bukan `/psm-develop`.
 
 **Skill `psm-*` tak muncul di opencode**
 → Discovery-nya native, jadi biasanya soal izin: cek `permission.skill` di `opencode.json` (default bisa `ask`/`deny`) dan pastikan `tools.skill` tak dimatikan untuk agent yang kamu pakai.
 
-**`npx bmad-method` tidak ditemukan**
+**`npx` tidak ditemukan**
 → Pastikan Node.js dan npm terpasang: `node --version`. Install Node.js dari [nodejs.org](https://nodejs.org) jika belum ada.
 
 **`python3` not found**

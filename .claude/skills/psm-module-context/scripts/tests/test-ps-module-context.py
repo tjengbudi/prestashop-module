@@ -33,6 +33,13 @@ def run(*args, stdin=None):
                           text=True, input=stdin)
 
 
+def stub_resolver(proj, lang):
+    """Resolver config psm tiruan: kontraknya `--key document_output_language` -> satu nilai."""
+    d = proj / "_bmad" / "psm" / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "resolve-psm-config.py").write_text(f"print({lang!r})\n", encoding="utf-8")
+
+
 def main():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -248,11 +255,9 @@ def main():
                     r.returncode == 0 and json.loads(r.stdout)["ok"])
 
         # 21 — BAHASA DOKUMEN: kerangka mengikuti document_output_language di
-        # _bmad/config.yaml terdekat (bukan bahasa skrip), seksi berpenanda ID.
+        # config psm terdekat (bukan bahasa skrip), seksi berpenanda ID.
         proj = root / "proj"
-        (proj / "_bmad").mkdir(parents=True)
-        (proj / "_bmad" / "config.yaml").write_text(
-            "document_output_language: English\npsm:\n  name: x\n", encoding="utf-8")
+        stub_resolver(proj, "English")
         memp = proj / "_bmad" / "psm" / "memory"
         addrp = ("--memory-dir", str(memp), "--module", "ctxmod")
         run("init", *addrp)
@@ -262,8 +267,7 @@ def main():
                     and "## Journal <!-- psm:jurnal -->" in tp
                     and "## Reconciled facts <!-- psm:fakta -->" in tp
                     and "Konvensi" not in tp and "Jurnal" not in tp)
-        (proj / "_bmad" / "config.yaml").write_text(
-            "document_output_language: Indonesia\n", encoding="utf-8")
+        stub_resolver(proj, "Indonesia")
         run("note", "--memory-dir", str(memp), "--module", "ctxmod2", "--text", "x")
         tp2 = (memp / "projects" / "ctxmod2.md").read_text(encoding="utf-8")
         ok &= check("lang: config Indonesia -> auto-init kerangka Indonesia",

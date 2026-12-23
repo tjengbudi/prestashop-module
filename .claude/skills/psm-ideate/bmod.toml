@@ -1,0 +1,15 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-develop", "psm-module-context"]
+recommended_skills = [
+  { skill = "bmad-brainstorming", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" },
+  { skill = "bmad-advanced-elicitation", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" },
+]
+
+[skill.help]
+phase = "analyze"
+when = "Backlog ide untuk memperdalam satu module dalam domainnya"
+not_when = "Ide di luar module PrestaShop (bmad-brainstorming)"
+writes = ".psm-ideas.md"
+after = ["psm-plan"]

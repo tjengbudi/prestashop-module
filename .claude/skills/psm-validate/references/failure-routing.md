@@ -42,6 +42,6 @@ Satu pengecualian: warning yang terbukti menyebabkan sebuah kegagalan (error/sel
 
 - Jalur cepat tak menambah `verify_attempts`. Kegagalan yang sama (lapis, sel, dan langkah/temuan yang sama) yang masih bertahan sesudah dua perbaikan jalur cepat naik ke `desain`.
 - Sesudah tiap perbaikan jalur cepat, validasi ulang lewat psm-validate mode harian (hanya lapis yang basi yang jalan).
-- Catat tiap klasifikasi satu baris ke `<module-path>/.memlog.md` (`memlog.py init --path …` dulu bila belum ada): `uv run <skills-dir>/psm-setup/scripts/shared/memlog.py append --path <module-path>/.memlog.md --type failure --by <by> --text "class=<kelas> layer=<lapis> cell=<ver:browser|-> <apa yang gagal → apa yang diubah>"` — data untuk mengukur kelas mana yang paling sering.
+- Catat tiap klasifikasi satu baris ke `<module-path>/.memlog.md` (`memlog.py init --path …` dulu bila belum ada): `uv run "{project-root}/_bmad/psm/scripts/memlog.py" append --path <module-path>/.memlog.md --type failure --by <by> --text "class=<kelas> layer=<lapis> cell=<ver:browser|-> <apa yang gagal → apa yang diubah>"` — data untuk mengukur kelas mana yang paling sering.
 - Ringkasan ke Budi menyebut tiap perbaikan jalur cepat beserta kelasnya; catatan satu baris skill pemanggil ke konteks module menyertakan jumlahnya per kelas (mis. `spec=2 kode=1`).
 - Headless: aturan sama — jalur cepat jalan tanpa operator, tiap perbaikannya tercatat lewat baris `failure` di memlog.

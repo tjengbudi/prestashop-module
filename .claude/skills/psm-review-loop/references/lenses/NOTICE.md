@@ -1,7 +1,7 @@
 # Bundled review lenses — source and license
 
 The two lens folders here are **verbatim copies** of BMAD-METHOD skills, bundled so that
-psm-review-loop works in a project without BMAD installed:
+psm-review-loop reviews the same way whatever BMAD version a project has:
 
 | Lens folder | Upstream skill | Upstream file |
 |---|---|---|

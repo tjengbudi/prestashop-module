@@ -27,6 +27,13 @@ def plan_file(root, items):
     return p
 
 
+def stub_resolver(proj, lang):
+    """Resolver config psm tiruan: kontraknya `--key document_output_language` -> satu nilai."""
+    d = proj / "_bmad" / "psm" / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "resolve-psm-config.py").write_text(f"print({lang!r})\n", encoding="utf-8")
+
+
 def main():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -195,11 +202,9 @@ def main():
                     run("sync", *addr, "--plan", str(bad)).returncode == 2)
 
         # 19 — BAHASA DOKUMEN: kerangka mengikuti document_output_language di
-        # _bmad/config.yaml terdekat (bukan bahasa skrip), seksi berpenanda ID.
+        # config psm terdekat (bukan bahasa skrip), seksi berpenanda ID.
         proj = root / "proj"
-        (proj / "_bmad").mkdir(parents=True)
-        (proj / "_bmad" / "config.yaml").write_text(
-            "document_output_language: English\n", encoding="utf-8")
+        stub_resolver(proj, "English")
         modp = proj / "modules" / "demo"
         modp.mkdir(parents=True)
         run("add", "--module-path", str(modp), "--key", "a", "--status", "baru", "--arah", "varian")

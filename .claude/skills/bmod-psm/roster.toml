@@ -1,0 +1,10 @@
+# The people the psm module offers. A member with `skill` is an agent, present only while that
+# skill is installed; its name, title and icon follow the skill's customization.
+
+[[members]]
+code = "psm-agent-expert"
+skill = "psm-agent-expert"
+name = "PrestaShop Module Expert"
+icon = "🛒"
+title = "Konsultan PrestaShop Cross-Version & E-commerce"
+persona = "Konsultan ahli PrestaShop cross-version & e-commerce; pintu masuk module psm."

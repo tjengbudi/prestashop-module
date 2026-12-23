@@ -480,7 +480,7 @@ def main():
                         json.loads(_scan_mod.DEFAULT_RULES.read_text()), label="ruleset") == [])
 
         # customization-3: token {project-root} tak terekspansi = path filesystem harfiah.
-        # unresolved_path_args satu pemilik (dulu reject_unresolved_paths 3x psm-setup, 0x sini).
+        # unresolved_path_args satu pemilik.
         ok &= check("unresolved_path_args tangkap token, lewati path bersih & None",
                     _scan_mod.unresolved_path_args(
                         [("-o", "{project-root}/x"), ("--rules", "/abs/ok.json"),

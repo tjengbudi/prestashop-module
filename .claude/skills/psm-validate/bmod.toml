@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-develop", "psm-module-context"]
+
+[skill.help]
+phase = "validate"
+when = "Vonis kompatibilitas module 1.7/8/9: statis, flashlight, adversarial, E2E, skenario"
+writes = "{psm_reports_dir}/"

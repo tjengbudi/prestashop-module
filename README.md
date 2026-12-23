@@ -6,20 +6,19 @@ Module BMad untuk membuat, mengembangkan, meng-cross-version-kan, memvalidasi, d
 — konfigurasi, [cara pakai + alur kerja](docs/psm/README.md#cara-pakai), [referensi per skill](docs/psm/README.md#referensi-per-skill), [knowledge base](docs/psm/install.md#knowledge-base), dan troubleshooting. Panduan pasang dari nol: [`docs/psm/install.md`](docs/psm/install.md).
 
 Mulai cepat:
-0. Salin skill ke project — `install-psm.py` (perintah yang sama untuk update; **jangan** `cp -r`, lihat [Memperbarui skill](#memperbarui-skill))
+0. Pastikan project memakai BMad v7 (skill `bmad`), lalu salin skill psm — `install-psm.py` (perintah yang sama untuk update; **jangan** `cp -r`, lihat [Memperbarui skill](#memperbarui-skill))
 1. Sambungkan harness ke pohon skill — **Claude Code** & **opencode** nol konfigurasi; **pi** butuh satu baris di `.pi/settings.json` ([langkah 4](docs/psm/install.md#4-sambungkan-harness-ke-pohon-skill))
-2. `/psm-setup` — pasang & konfigurasi module
+2. `/bmad setup psm` — tanya bahasa percakapan & dokumen, pasang skrip bersama dan nilai default
 3. `/psm-agent-expert` — seed knowledge base (10 file `tech/` termasuk standar UI default + 3 `ecommerce/`) & mulai berkonsultasi
 4. Pastikan Docker terpasang untuk uji di `prestashop-flashlight`
 
-> Sintaks perintah mengikuti harness: `/psm-setup` di Claude Code, `/skill:psm-setup` di pi.
+> Sintaks perintah mengikuti harness: `/psm-develop` di Claude Code, `/skill:psm-develop` di pi.
 
-## Sebelas skill
+## Sepuluh skill
 
 | Skill | Fungsi | Panggil |
 |---|---|---|
 | 🛒 **psm-agent-expert** | Konsultan PrestaShop & e-commerce; pintu masuk + router ke workflow | `/psm-agent-expert` |
-| **psm-setup** | Pasang & konfigurasi module ke project (sekali di awal) | `/psm-setup` |
 | **psm-scaffold** | Bikin module baru cross-version dari nol, lolos standar sejak awal | `/psm-scaffold <nama>` |
 | **psm-ideate** | Gali & rawat backlog ide untuk memperdalam module dalam domainnya sendiri | `/psm-ideate <module>` |
 | **psm-plan** | Rencanakan fungsi tanpa menyentuh file; rencananya dilanjutkan psm-develop | `/psm-plan <module>` |
@@ -56,8 +55,12 @@ python3 /tmp/psm-installer/install-psm.py --project /path/ke/project
 rm -rf /tmp/psm-installer
 ```
 
-Sesudah update, jalankan ulang aturan agen supaya `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` ikut baru:
-`uv run .claude/skills/psm-setup/scripts/write-agent-rules.py --project-root /path/ke/project`
+Lalu buka session agen baru di project itu dan jalankan `/bmad setup psm`: ini memasang skrip bersama ke `_bmad/psm/scripts/`. Installer sudah menyegarkan aturan agen di `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` bila project memakainya.
+
+**Dari psm 1.x ke 2.x.** psm 2.x wajib **BMad v7**; installer menolak project yang belum memakainya sebelum menulis apa pun. Project yang tetap di BMad v6 memakai psm 1.x (`git checkout psm-v1` di clone installer). Jawaban config lama dipindahkan otomatis ke `[modules.psm]`, jadi `/bmad setup psm` tak menanyakannya lagi; `psm-setup` dibuang karena tugasnya diambil `/bmad setup psm`. File config lama dicadangkan ke `_bmad/.psm-config-backup-<waktu>/`.
+
+> **Jangan mencopot modul psm lewat `/bmad` tanpa menyalin `_bmad/psm/memory/` dulu.** Pencopotan menghapus seluruh `_bmad/psm/`, termasuk knowledge base, dan pratinjaunya tak menyebut itu. Upgrade dan setup biasa tak menyentuhnya.
+
 
 - File project yang berbeda dari install terakhir **dicadangkan dulu** ke `_bmad-output/psm-skill-backup/<waktu>/` (plus `local-changes.patch`), baru ditimpa.
 - `.memlog.md` di folder skill (catatan agen di project) tak pernah ditimpa.

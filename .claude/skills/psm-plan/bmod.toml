@@ -1,0 +1,11 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-develop", "psm-review-loop", "psm-module-context", "psm-validate"]
+
+[skill.help]
+phase = "plan"
+when = "Rencana fungsi module tanpa menerapkan"
+not_when = "Langsung menerapkan (psm-develop)"
+writes = ".psm-develop-plan.md + .json"
+after = ["psm-develop"]

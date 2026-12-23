@@ -1,0 +1,11 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-validate", "psm-develop", "psm-module-context"]
+
+[skill.help]
+phase = "implement"
+when = "Module PrestaShop baru cross-version dari nol"
+not_when = "Module yang sudah ada (psm-develop)"
+writes = "kerangka module"
+after = ["psm-develop", "psm-validate"]

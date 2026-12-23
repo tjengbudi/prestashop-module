@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-develop"]
+
+[skill.help]
+phase = "validate"
+when = "Review spec atau rencana berulang sampai tak ada temuan berat"
+not_when = "Review diff atau code (bmad-review)"
+writes = "dokumen yang direview + .memlog.md"

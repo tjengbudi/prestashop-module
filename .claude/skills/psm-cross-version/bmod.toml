@@ -1,0 +1,11 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-validate", "psm-review-loop", "psm-develop", "psm-module-context"]
+
+[skill.help]
+phase = "implement"
+when = "Module lama jadi satu codebase untuk 1.7/8/9"
+not_when = "Module baru (psm-scaffold)"
+writes = "module + .psm-cross-plan.md"
+after = ["psm-validate"]

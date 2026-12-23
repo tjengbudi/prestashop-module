@@ -1,0 +1,59 @@
+[module]
+role = "Membuat, mengembangkan, meng-cross-version-kan (1.7/8/9), memvalidasi, dan mengoptimasi module PrestaShop."
+not_for = "Pekerjaan di luar module PrestaShop: PRD, arsitektur, dan tiket umum (method), atau membuat skill (toolsmith)."
+docs_url = "https://github.com/tjengbudi/prestashop-module/blob/main/docs/psm/README.md"
+rules = [
+  "Untuk kerja module PrestaShop pakai skill psm, bukan skill BMad generik yang tumpang tindih, kecuali user menyebut skill lainnya.",
+  "Sebuah module baru disebut selesai bila psm-validate hijau di semua versi target.",
+  "Rencana berisiko (menyentuh data yang sudah ada, atau multistore) melewati psm-review-loop sebelum diterapkan.",
+]
+
+[[routes]]
+kind = "entry"
+when = "Bingung mulai dari mana, atau pertanyaan teknis PrestaShop"
+recommend = "psm-agent-expert"
+why = "Menjawab dari knowledge base dan mengarahkan ke workflow yang tepat."
+
+[[routes]]
+kind = "entry"
+when = "Module baru dari nol"
+recommend = "psm-scaffold"
+alt = ["psm-develop (sesudah kerangka jadi)"]
+why = "Kerangka lolos standar 1.7/8/9 sejak awal."
+
+[[routes]]
+kind = "entry"
+when = "Module lama harus jalan di 1.7, 8, dan 9"
+recommend = "psm-cross-version"
+why = "Satu codebase untuk ketiga versi, ditutup psm-validate."
+
+[[routes]]
+kind = "intent"
+when = "Mencari ide untuk memperdalam module"
+recommend = "psm-ideate"
+why = "Backlog idenya dibaca psm-plan; bukan bmad-brainstorming atau bmad-forge-idea."
+
+[[routes]]
+kind = "intent"
+when = "Menambah fungsi ke module yang ada"
+recommend = "psm-develop"
+alt = ["psm-plan (rencana saja, tanpa menerapkan)"]
+why = "psm-develop melanjutkan rencana yang ditulis psm-plan."
+
+[[routes]]
+kind = "intent"
+when = "Uji browser, E2E, atau cek kompatibilitas module"
+recommend = "psm-validate"
+why = "Menguji tiap versi dan browser terkonfigurasi; bukan bmad-qa-generate-e2e-tests."
+
+[[routes]]
+kind = "intent"
+when = "Review spec atau rencana berulang sampai bersih"
+recommend = "psm-review-loop"
+why = "Sudah menjalankan lensa adversarial dan edge-case; bukan bmad-review pada dokumen yang sama."
+
+[[routes]]
+kind = "intent"
+when = "Module lambat, atau mencari code mati dan usang"
+recommend = "psm-optimize"
+why = "Mengukur sebelum dan sesudah."

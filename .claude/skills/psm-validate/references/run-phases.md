@@ -42,7 +42,7 @@ menolak (exit 2) bila `<psm_reports_dir>/psm-config.json` ada tapi `--config` ta
 
 `warnings` plan (juga di stderr) wajib ditanggapi sebelum menjalankan apa pun: ronde lensa Lapis 3
 yang belum digabung (`adversarial-lens.md` > Gabung 7), dan `PERINGATAN: config project berubah
-sesudah <cfg> dibuat` — `_bmad/config.yaml`/`config.user.yaml` lebih baru dari `<cfg>`, jadi
+sesudah <cfg> dibuat` — file config `[modules.psm]` lebih baru dari `<cfg>`, jadi
 setelan barunya (kelas inkremental, versi, browser) belum berlaku: resolve ulang `<cfg>` dengan
 perintah di pesan itu, lalu plan lagi (whatsappchat 2026-12-15: kelas yang diaktifkan 14:01 tak
 pernah berlaku karena sesi memakai `<cfg>` 12:19). Module tanpa spec `tests/scenarios/*.json`:

@@ -6,17 +6,23 @@ diperbarui tanpa cadangan; (3) file diubah di project -> dicadangkan + patch, la
 (4) tanpa manifest, file berbeda dianggap mungkin-editan -> dicadangkan; (5) file sisa
 dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) input salah -> 2;
 (8) repo checkout git: versi lama dari riwayat = diperbarui tanpa cadangan, editan sungguhan tetap
-dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune.
+dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune;
+(9) project tanpa BMad v7 ditolak sebelum menulis; (10) dari psm 1.x: psm-setup dibuang seutuhnya
+(editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "install-psm.py"
+REPO = Path(__file__).resolve().parent.parent
+SCRIPT = REPO / "install-psm.py"
+RECORD = REPO / ".claude" / "skills" / "bmod-psm"
 
 
 def check(name, cond):
@@ -37,9 +43,18 @@ def fake_repo(root):
     return repo
 
 
-def run(repo, project, *extra):
+def new_project(root, name="proj"):
+    """Project dengan BMad v7: penandanya skill `bmad`."""
+    project = root / name
+    (project / ".claude" / "skills" / "bmad").mkdir(parents=True)
+    (project / ".claude" / "skills" / "bmad" / "SKILL.md").write_text("# bmad\n")
+    return project
+
+
+def run(repo, project, *extra, home=None):
+    env = {**os.environ, **({"HOME": str(home)} if home else {})}
     r = subprocess.run([sys.executable, str(repo / "install-psm.py"), "--project", str(project), *extra],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -57,8 +72,7 @@ def history_cases():
     ok = True
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        repo, project = fake_repo(root), root / "proj"
-        project.mkdir()
+        repo, project = fake_repo(root), new_project(root)
         sk = repo / ".claude" / "skills" / "psm-x"
         (sk / "old-name.md").write_text("dipindah nanti\n")
         (sk / ".analysis" / "2026-01-01").mkdir(parents=True)
@@ -106,13 +120,93 @@ def history_cases():
     return ok
 
 
+def upgrade_cases():
+    """Upgrade dari psm 1.x memakai record bmod-psm yang asli."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        repo = fake_repo(root)
+        bare = root / "bare"
+        bare.mkdir()
+        rc, _, err = run(repo, bare, home=root)
+        ok &= check("tanpa BMad v7 -> exit 2, tak menulis, sebut cara pasang & psm-v1",
+                    rc == 2 and not any(bare.iterdir()) and "npx skills add" in err and "psm-v1" in err)
+        (root / ".claude" / "skills" / "bmad").mkdir(parents=True)
+        (root / ".claude" / "skills" / "bmad" / "SKILL.md").write_text("# bmad\n")
+        rc, _, _ = run(repo, bare, "--dry-run", home=root)
+        ok &= check("BMad v7 terpasang global -> diterima", rc == 0)
+
+        skills = repo / ".claude" / "skills"
+        old = skills / "psm-setup"
+        (old / "scripts").mkdir(parents=True)
+        (old / "SKILL.md").write_text("# setup\n")
+        (old / "scripts" / "a.py").write_text("a\n")
+        git(repo, "init", "-q")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "v1")
+        project = new_project(root)
+        shutil.copytree(old, project / ".claude/skills/psm-setup")
+        shutil.rmtree(old)
+        shutil.copytree(RECORD, skills / "bmod-psm", ignore=shutil.ignore_patterns("__pycache__"))
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "v2")
+        gone = project / ".claude/skills/psm-setup"
+        (gone / "SKILL.md").write_text("# setup, diedit di project\n")
+        (gone / ".memlog.md").write_text("- (note) catatan project\n")
+        (gone / "scripts" / "__pycache__").mkdir()
+        (gone / "scripts" / "__pycache__" / "a.pyc").write_bytes(b"\0")
+        bmad = project / "_bmad"
+        scripts = next(p / "_bmad" / "scripts" for p in REPO.joinpath("x").parents
+                       if (p / "_bmad" / "scripts" / "resolve_config.py").is_file())
+        shutil.copytree(scripts, bmad / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        (bmad / "config.toml").write_text('[core]\nproject_name = "x"\n')
+        (bmad / "config.yaml").write_text("document_output_language: Spanish\npsm:\n  psm_e2e_slots: 2\n")
+        (bmad / "config.user.yaml").write_text("communication_language: French\n")
+        (project / "AGENTS.md").write_text(
+            "# P\n\n<!-- psm:agent-rules:start (managed by psm-setup) -->\nlama\n<!-- psm:agent-rules:end -->\n")
+
+        rc, out, _ = run(repo, project, "--dry-run")
+        ok &= check("dry-run upgrade: config & psm-setup dilaporkan, tak ada yang berubah",
+                    rc == 0 and "psm_e2e_slots = 2" in out and "akan dicadangkan" in out
+                    and (gone / "SKILL.md").exists() and "psm" not in (bmad / "config.toml").read_text())
+        rc, out, _ = run(repo, project)
+        b = backups(project)
+        ok &= check("psm-setup dibuang seutuhnya; editan & memlog-nya dicadangkan",
+                    rc == 0 and not gone.exists() and len(b) == 1
+                    and "diedit di project" in (b[0] / "psm-setup/SKILL.md").read_text()
+                    and (b[0] / "psm-setup/.memlog.md").is_file())
+        ok &= check("record bmod-psm terpasang", (project / ".claude/skills/bmod-psm/bmod.toml").is_file())
+        ok &= check("config lama pindah", 'psm_e2e_slots = "2"' in (bmad / "config.toml").read_text()
+                    and "French" in (bmad / "custom/config.user.toml").read_text())
+        agents = (project / "AGENTS.md").read_text()
+        ok &= check("aturan agen disegarkan dengan bahasa yang pindah, isi lain utuh",
+                    agents.startswith("# P\n") and "lama" not in agents
+                    and "Talk to the user in: French" in agents and "artifacts in: Spanish" in agents)
+        ok &= check("langkah terakhir disebut", "/bmad setup psm" in out)
+        rc, out, _ = run(repo, project)
+        ok &= check("jalan ulang: tak ada yang dicadangkan atau dipindahkan lagi",
+                    rc == 0 and backups(project) == b and "dipindahkan" not in out)
+
+        (bmad / "config.yaml").write_text("psm: [\n")
+        rc, out, _ = run(repo, project)
+        ok &= check("config lama rusak -> exit 1 dan disebut, tanpa ajakan setup",
+                    rc == 1 and "CONFIG GAGAL DIPINDAHKAN" in out and "Langkah terakhir" not in out)
+    retired = re.findall(r'"(psm-[a-z-]+)"', (RECORD / "retired.toml").read_text())
+    ok &= check("RETIRED_SKILLS selaras retired.toml",
+                f"RETIRED_SKILLS = {set(retired)!r}".replace("'", '"') in SCRIPT.read_text())
+    return ok
+
+
+def test_all():
+    return main() == 0
+
+
 def main():
     ok = True
     print("\n[install-psm]")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        repo, project = fake_repo(root), root / "proj"
-        project.mkdir()
+        repo, project = fake_repo(root), new_project(root)
         skill = project / ".claude" / "skills" / "psm-x"
         rc, out, _ = run(repo, project, "--dry-run")
         ok &= check("--dry-run: lapor, tak menulis", rc == 0 and "baru 3" in out and not skill.exists())
@@ -167,6 +261,7 @@ def main():
         ok &= check("patch tersimpan diingatkan", "psm-skill-patches" in out)
 
     ok &= history_cases()
+    ok &= upgrade_cases()
 
     rc, _, err = run(Path(SCRIPT).parent, Path("/tmp/tak-ada-project-psm"))
     ok &= check("project tak ada -> exit 2", rc == 2 and "tak ada" in err)

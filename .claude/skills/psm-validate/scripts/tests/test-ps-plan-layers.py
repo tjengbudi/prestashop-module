@@ -1757,7 +1757,7 @@ def test_canonical_adversarial():
 
 
 def test_stale_config():
-    """_bmad/config.yaml (atau config.user.yaml) lebih baru dari --config -> PERINGATAN resolve
+    """_bmad/config.toml (atau custom/config.user.toml) lebih baru dari --config -> PERINGATAN resolve
     ulang (unit + plan warnings/stderr); segar / tanpa project / tanpa --config -> diam."""
     print("\n== config project lebih baru dari psm-config.json ==")
     import os
@@ -1765,8 +1765,8 @@ def test_stale_config():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / "_bmad").mkdir()
-        yml = root / "_bmad" / "config.yaml"
-        yml.write_text("psm: {}\n", encoding="utf-8")
+        yml = root / "_bmad" / "config.toml"
+        yml.write_text("[modules.psm]\n", encoding="utf-8")
         m = _module(root)
         reports = root / "_bmad-output" / "reports"
         reports.mkdir(parents=True)
@@ -1777,15 +1777,16 @@ def test_stale_config():
         ok &= check("config.json lebih baru -> None", mod.stale_config_note(str(cfg), str(m)) is None)
         os.utime(yml, (3000, 3000))
         n = mod.stale_config_note(str(cfg), str(m)) or ""
-        ok &= check("config.yaml lebih baru -> PERINGATAN + perintah resolve ulang",
-                    n.startswith("PERINGATAN: config project") and "_bmad/config.yaml" in n
+        ok &= check("config.toml lebih baru -> PERINGATAN + perintah resolve ulang",
+                    n.startswith("PERINGATAN: config project") and "_bmad/config.toml" in n
                     and "resolve-psm-config.py" in n and f"--project-root {root.resolve()}" in n)
-        user = root / "_bmad" / "config.user.yaml"
-        user.write_text("x: 1\n", encoding="utf-8")
+        user = root / "_bmad" / "custom" / "config.user.toml"
+        user.parent.mkdir()
+        user.write_text("x = 1\n", encoding="utf-8")
         os.utime(yml, (1000, 1000))
         n = mod.stale_config_note(str(cfg), str(m)) or ""
-        ok &= check("config.user.yaml lebih baru -> disebut",
-                    "_bmad/config.user.yaml" in n and "_bmad/config.yaml (" not in n)
+        ok &= check("custom/config.user.toml lebih baru -> disebut",
+                    "_bmad/custom/config.user.toml" in n and "_bmad/config.toml (" not in n)
         with tempfile.TemporaryDirectory() as td2:
             far = Path(td2) / "psm-config.json"
             far.write_text("{}", encoding="utf-8")

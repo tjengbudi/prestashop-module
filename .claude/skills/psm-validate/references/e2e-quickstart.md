@@ -380,11 +380,11 @@ agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
   dicadangkan (`psm-universal-smoke`), `requires` tak sah, siklus `requires`, prasyarat dilewati —
   `ps-plan-layers.py` menandainya sebelum container boot); (3) pisahkan `findings`
   konklusif vs `inconclusive` (login BO gagal → langkah BO inconclusive, bukan lolos).
-- **Config keys.** `psm_e2e_enabled` (false → lewati Lapis 4) & `psm_e2e_browsers` di section
-  `psm` `{project-root}/_bmad/config.yaml`; default kanonik dari resolver. Base URL memakai
+- **Config keys.** `psm_e2e_enabled` (false → lewati Lapis 4) & `psm_e2e_browsers` di
+  `[modules.psm]` pada `{project-root}/_bmad/custom/config.toml`; default kanonik dari resolver. Base URL memakai
   **host** `psm_flashlight_ps_domain`; portnya cuma preferensi — port final dipilih dinamis
   per sesi (bebas-bind), dan `PS_DOMAIN` & publish memakai `host:port` yang sama.
-- **Dependensi psm-setup.** Resolver config dijalankan saat aktivasi dari
-  `.claude/skills/psm-setup/scripts/resolve-psm-config.py` — saat menyalin ke mesin lain, sertakan
-  skill `psm-setup`, bukan hanya folder `psm-validate`. Resolver absen → skill lanjut dengan
+- **Dependensi bmod-psm.** Resolver config dijalankan saat aktivasi dari
+  `_bmad/psm/scripts/resolve-psm-config.py`, yang dipasang `/bmad setup psm` dari
+  `bmod-psm`. Resolver absen → skill lanjut dengan
   default kanonik skrip dan mencatatnya di ringkasan.

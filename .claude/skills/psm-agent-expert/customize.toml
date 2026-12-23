@@ -7,7 +7,7 @@
 [agent]
 
 # --- Metadata (install-time roster contract) ---
-# Consumed by module.yaml:agents[] and `[agents.<code>]` in central config.
+# Dibaca roster BMad bersama `bmod-psm/roster.toml`.
 # name/title/icon read-only at runtime (dipakai roster install); override via
 # _bmad/custom/ tak berefek pada persona — persona ada di SKILL.md.
 
@@ -18,6 +18,6 @@ icon = "🛒"
 description = "Konsultan ahli PrestaShop cross-version & e-commerce; pintu masuk module psm."
 agent_type = "stateless"
 
-# Override surface declined: agent membaca konfigurasi dari section `psm` di
-# {project-root}/_bmad/config.yaml dan merawat knowledge base bersama di
+# Override surface declined: agent membaca konfigurasi dari `[modules.psm]` di
+# config BMad dan merawat knowledge base bersama di
 # {project-root}/_bmad/psm/memory/. Tak ada surface override build-time tambahan.

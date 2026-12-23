@@ -737,12 +737,11 @@ def main():
     # keduanya WAJIB identik, tapi tak ada test yang membandingkannya: drift ini pernah
     # ter-ship (tag 9.0=nightly & 8.1=8.1 usang) dan ditemukan user, bukan CI.
     resolver_path = (Path(__file__).resolve().parents[3]
-                     / "psm-setup" / "scripts" / "resolve-psm-config.py")
+                     / "bmod-psm" / "scripts" / "resolve-psm-config.py")
     if not resolver_path.is_file():
         ok &= check(f"resolver ditemukan utk cek drift ({resolver_path})", False)
     else:
-        # Konstanta dibaca lewat ast, bukan impor: resolver memikul dep pyyaml dan
-        # sys.exit(2) bila absen (mematikan proses test), sedangkan ps-e2e-run memikul
+        # Konstanta dibaca lewat ast, bukan impor: ps-e2e-run memikul
         # playwright. Yang diperiksa cuma literal, jadi jangan seret runtime-nya.
         D = _literal_const(resolver_path, "PSM_DEFAULTS")
         e2e_browsers = _literal_const(

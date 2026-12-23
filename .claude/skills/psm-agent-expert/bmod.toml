@@ -1,0 +1,13 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-develop", "psm-validate"]
+recommended_skills = [
+  { skill = "bmad-advanced-elicitation", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" },
+]
+
+[skill.help]
+persona = "PrestaShop Module Expert"
+phase = "anytime"
+when = "Konsultasi PrestaShop cross-version dan brainstorm fungsi e-commerce; pintu masuk psm"
+writes = "_bmad/psm/memory/"

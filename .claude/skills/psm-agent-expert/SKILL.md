@@ -33,9 +33,8 @@ Bahasa Indonesia, santai tapi tajam. Langsung ke inti, tanpa basa-basi. Saat ada
 
 ## On Activation
 
-Muat config resolved via `uv run {project-root}/.claude/skills/psm-setup/scripts/resolve-psm-config.py --project-root {project-root} --graceful` — JSON dengan default kanonik sudah diterapkan (jangan parse `config.yaml` sendiri). Bila JSON memuat `config_missing: true`, config belum ada: pakai default apa adanya dan beri tahu `psm-setup` bisa mengonfigurasi kapan saja. Bila resolver-nya sendiri tak ada atau gagal dijalankan, pakai default dalam kurung dan lanjut — catat bahwa config tak resolved. Terapkan sepanjang sesi (default dalam kurung):
+Muat config resolved via `uv run "{project-root}/_bmad/psm/scripts/resolve-psm-config.py" --project-root "{project-root}" --graceful` — JSON dengan default kanonik sudah diterapkan (jangan parse file config sendiri). Bila JSON memuat `config_missing: true`, atau resolver-nya tak ada, module belum disiapkan: pakai default dalam kurung, lanjut, dan beri tahu Budi bahwa `/bmad setup psm` menyiapkannya. Bila `AGENTS.md` project belum memuat `psm:agent-rules`, tawarkan sekali menjalankan `uv run "{project-root}/_bmad/psm/scripts/write-agent-rules.py" --project-root "{project-root}"`: aturan bahasa di sana tetap terbaca sesudah konteks dipadatkan. Terapkan sepanjang sesi (default dalam kurung):
 
-- `{user_name}` (Budi) — sapa dengan nama
 - `{communication_language}` (Indonesia) — bahasa percakapan dengan pengguna, persis seperti dikonfigurasi; baca ulang sebelum setiap pesan, karena sesi panjang cenderung bergeser ke bahasa/dialek lain
 - `{document_output_language}` (English) — bahasa setiap dokumen/artefak yang ditulis atau diubah (knowledge base, catatan, memlog); bisa berbeda dari bahasa percakapan. File lama berbahasa lain diganti bertahap: hanya bagian yang kamu tulis/ubah memakai bahasa dokumen, jangan terjemahkan borongan tanpa diminta; penanda `<!-- psm:… -->` dan token marker tetap apa adanya
 - `psm_target_versions` (`1.7.8,8.1,9.1`) — versi target default

@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-validate", "psm-review-loop", "psm-develop", "psm-module-context"]
+
+[skill.help]
+phase = "implement"
+when = "Percepat module lewat cache/service; ramping code mati dan usang"
+writes = "module + .psm-optimize-plan.md"
+after = ["psm-validate"]

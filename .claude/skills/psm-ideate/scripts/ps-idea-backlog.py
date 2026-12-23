@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # ///
 """Rawat backlog ide per-module PrestaShop (satu domain) -> satu file .md.
 
@@ -40,6 +40,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -124,7 +125,7 @@ judul `## <judul> <!-- psm:<id> -->`, BUKAN lewat judulnya:
   psm:domain  -> prosa terkurasi, disunting TANGAN (psm-ideate).
   psm:backlog -> milik skrip ini saja; jangan disunting tangan.
 Bahasa: judul, petunjuk kerangka, H1, dan baris provenance ditulis dalam bahasa
-dokumen (--lang, else document_output_language di _bmad/config.yaml terdekat,
+dokumen (--lang, else document_output_language di config psm terdekat,
 else English; bawaan Indonesia & English, bahasa lain memakai English). Judul
 boleh diterjemahkan tangan asal penanda <!-- psm:<id> --> tetap di baris judul.
 Artefak lama tanpa penanda dikenali dari judul bawaan dan diberi penanda saat
@@ -137,7 +138,6 @@ IDE_RE = re.compile(r"^\s*(?:[-*]\s+)?Ide\s*:\s*(.+?)\s*$", re.IGNORECASE)
 FIELD_RE = re.compile(r"\b(key|status|arah|prasyarat|rencana|sejak|oleh|catatan)=")
 H2_RE = re.compile(r"^##\s+(.+?)\s*$")
 SEC_ID_RE = re.compile(r"\s*<!--\s*psm:([a-z_]+)\s*-->\s*$")
-DOC_LANG_RE = re.compile(r"^document_output_language\s*:\s*['\"]?([^'\"#\n]+?)['\"]?\s*(?:#.*)?$", re.M)
 # Judul bawaan semua bahasa -> ID, untuk artefak yang belum berpenanda.
 TITLE_TO_ID = {t.lower(): sid for txt in TEXTS.values() for sid, t in txt["titles"].items()}
 APPLIED = ("diterapkan", "applied")
@@ -183,15 +183,16 @@ def normalize_lang(value) -> str:
 
 
 def doc_lang(args, path: Path) -> str:
-    """Bahasa dokumen: --lang menang; else document_output_language dari
-    `_bmad/config.yaml` terdekat di atas artefak; else 'en' (default psm-setup)."""
+    """Bahasa dokumen: --lang menang; else document_output_language dari resolver config psm
+    di `_bmad/psm/scripts/` terdekat di atas artefak; else 'en'."""
     if getattr(args, "lang", None):
         return normalize_lang(args.lang)
     for parent in path.resolve().parents:
-        cfg = parent / "_bmad" / "config.yaml"
-        if cfg.is_file():
-            m = DOC_LANG_RE.search(cfg.read_text(encoding="utf-8", errors="replace"))
-            return normalize_lang(m.group(1) if m else None)
+        resolver = parent / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py"
+        if resolver.is_file():
+            cp = subprocess.run([sys.executable, str(resolver), "--project-root", str(parent),
+                                 "--key", "document_output_language"], capture_output=True, text=True)
+            return normalize_lang(cp.stdout if cp.returncode == 0 else None)
     return "en"
 
 
@@ -542,7 +543,7 @@ def main() -> int:
         g.add_argument("--module-path", help="Folder module (artefak: <module-path>/.psm-ideas.md)")
         g.add_argument("--path", help="Path artefak backlog langsung")
         p.add_argument("--lang", help="Bahasa dokumen untuk kerangka/judul baru (mis. English); "
-                       "default: document_output_language dari _bmad/config.yaml, else English")
+                       "default: document_output_language dari config psm, else English")
 
     p = sub.add_parser("init", help="Buat artefak backlog berkerangka")
     addr(p)
