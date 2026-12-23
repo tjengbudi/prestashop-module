@@ -43,6 +43,7 @@ Kontrak marker kanonik ada di MARKER_SCHEMA / epilog --help; SKILL.md pemanggil
 hanya menunjuk ke sini.
 """
 import argparse
+import difflib
 import json
 import os
 import re
@@ -742,33 +743,75 @@ def cmd_multistore_set(args) -> int:
 
 MERGE_RULE = """\
 Gabung tiga arah artefak konteks module sesudah dua branch menulisnya (kerja paralel:
-psm-develop/references/parallel.md). Dipanggil ps-parallel-merge.py; bisa juga langsung:
+psm-develop/references/parallel.md). Dipanggil `ps-parallel.py merge`; bisa juga langsung:
   merge --base <file|-> --ours <file> --theirs <file> -o <hasil>     ('-' = tak ada dasar)
-- Jurnal dan seksi prosa: baris kedua sisi dipertahankan (sisi kita dulu, lalu baris baru sisi
-  mereka); baris yang dihapus satu sisi dan tak diubah sisi lain ikut terhapus.
+- Jurnal dan seksi prosa: sisi kita, lalu tiap blok baris yang ditambahkan sisi mereka (entri
+  berulang dan blok kode utuh; blok yang ditambahkan kedua sisi persis sama masuk sekali); baris
+  yang dihapus satu sisi dan tak diubah sisi lain ikut terhapus. Seksi prosa yang diubah kedua
+  sisi disebut di 'prose_merged': baca ulang.
 - Fakta: per (kind,key). Berubah di satu sisi -> sisi itu. Berubah di dua sisi dengan isi
-  berbeda -> 'sejak' terbaru menang (sama: sisi mereka), dilaporkan di 'fact_conflicts'.
-- Keputusan: baris kedua sisi dipertahankan. Kedua sisi menambah baris multistore dengan nilai
-  berbeda -> 'multistore_conflict': true dan rc=1 — nilai mana yang berlaku keputusan pengguna
-  (tulis lewat multistore-set), bukan urutan merge.
+  berbeda -> 'sejak' terbaru menang (sama: sisi mereka). Dihapus satu sisi dan diubah sisi lain
+  -> yang diubah dipertahankan. Keduanya dilaporkan di 'fact_conflicts'.
+- Keputusan: baris kedua sisi dipertahankan. Nilai multistore terakhir yang ditambahkan tiap
+  sisi berbeda -> 'multistore_conflict': true dan rc=1 — nilai mana yang berlaku keputusan
+  pengguna (tulis lewat multistore-set), bukan urutan merge. Hanya satu sisi yang memutuskan dan
+  nilai berlaku bergeser -> 'multistore_one_sided': true (fungsi sisi lain dirancang di bawah
+  nilai sebelumnya).
 Keluaran: {"ok", "output", "fact_conflicts": [...], "multistore_conflict": bool,
-"prose_merged": [seksi]}. rc=0 bersih; rc=1 ada multistore_conflict; rc=2 input salah.
+"multistore_one_sided": bool, "prose_merged": [seksi], "multistore": nilai hasil gabung}.
+rc=0 bersih; rc=1 ada multistore_conflict; rc=2 input salah.
 """
 
 
+def added_blocks(base, side):
+    """Blok baris yang ditambahkan `side` terhadap `base`, dan indeks baris `base` yang dibuangnya."""
+    blocks, gone = [], set()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, side, autojunk=False).get_opcodes():
+        if tag in ("insert", "replace"):
+            blocks.append(side[j1:j2])
+        if tag in ("delete", "replace"):
+            gone.update(range(i1, i2))
+    return blocks, gone
+
+
+def trim_blank(block):
+    block = list(block)
+    while block and not block[0].strip():
+        block.pop(0)
+    while block and not block[-1].strip():
+        block.pop()
+    return block
+
+
 def merge_lines(base, ours, theirs):
-    """Gabung tiga arah daftar baris yang urutannya kronologis/longgar (jurnal, prosa)."""
-    base_set, ours_set, theirs_set = set(base), set(ours), set(theirs)
-    out = [ln for ln in ours if not (ln in base_set and ln not in theirs_set and ln.strip())]
-    seen = set(out)
-    for ln in theirs:
-        if not ln.strip():
+    """Gabung tiga arah daftar baris yang urutannya kronologis/longgar (jurnal, prosa): sisi kita,
+    lalu tiap blok yang ditambahkan sisi mereka.
+
+    Berbasis urutan, bukan himpunan: entri jurnal yang berulang dan pagar blok kode tidak hilang.
+    Blok yang ditambahkan kedua sisi persis sama masuk sekali. Baris dasar yang dibuang sisi
+    mereka dan tak kita ubah ikut hilang."""
+    ours_blocks = [trim_blank(b) for b in added_blocks(base, ours)[0]]
+    their_blocks, their_gone = added_blocks(base, theirs)
+    drop = set()
+    for tag, i1, i2, j1, _j2 in difflib.SequenceMatcher(None, base, ours, autojunk=False).get_opcodes():
+        if tag == "equal":
+            drop.update(j1 + (i - i1) for i in range(i1, i2) if i in their_gone and base[i].strip())
+    out = [ln for idx, ln in enumerate(ours) if idx not in drop]
+    tail = []
+    while out and not out[-1].strip():  # baris kosong penutup tetap di ujung
+        tail.append(out.pop())
+    for block in their_blocks:
+        core = trim_blank(block)
+        if not core or core in ours_blocks:
             continue
-        if ln in seen or (ln in base_set and ln not in ours_set):  # sudah ada / dihapus sisi kita
-            continue
-        out.append(ln)
-        seen.add(ln)
-    return out
+        # Awal blok yang sudah kita tambahkan sendiri (dua sisi mulai dari baris yang sama) tak
+        # diulang — kecuali potongannya membelah blok kode berpagar.
+        shared = max((next((i for i, (a, b) in enumerate(zip(core, mine)) if a != b),
+                           min(len(core), len(mine))) for mine in ours_blocks), default=0)
+        if shared and sum(ln.lstrip().startswith("```") for ln in core[:shared]) % 2 == 0:
+            core = trim_blank(core[shared:])
+        out += core
+    return out + tail[::-1]
 
 
 def merge_fakta(base, ours, theirs):
@@ -797,12 +840,16 @@ def merge_fakta(base, ours, theirs):
                 merged[key] = pick
                 conflicts.append({"kind": key[0], "key": key[1], "ours": o[1].strip(),
                                   "theirs": t[1].strip(), "kept": pick[1].strip()})
-        elif o:
-            if not (b and b[1] == o[1]):  # dihapus sisi mereka dan tak kita ubah -> hilang
-                merged[key] = o
-        elif t:
-            if not (b and b[1] == t[1]):
-                merged[key] = t
+        else:
+            side = o or t
+            if b and b[1] == side[1]:  # dihapus satu sisi dan tak diubah sisi lain -> hilang
+                continue
+            merged[key] = side
+            if b:  # dihapus satu sisi, diubah sisi lain: yang diubah dipertahankan, dilaporkan
+                conflicts.append({"kind": key[0], "key": key[1], "kept": side[1].strip(),
+                                  "ours": o[1].strip() if o else None,
+                                  "theirs": t[1].strip() if t else None,
+                                  "why": "dihapus satu sisi, diubah sisi lain"})
     lines = [ln for ln in merge_lines(bo, oo, to) if ln.strip()]
     return lines + [ln for _f, ln in merged.values()], conflicts
 
@@ -831,17 +878,22 @@ def merge_context(base_text, ours_text, theirs_text, today_iso):
                 prose.append(key)
     text = render_doc(head, sections, order)
 
-    def new_values(side_text):
-        """Nilai multistore dari baris sah yang ditambahkan sisi ini (tak ada di dasar)."""
-        base_lines = set(bs.get(SEC_KEPUTUSAN, []))
-        _h, sec, _o = split_sections(side_text)
-        return {m.group(2) for ln in sec.get(SEC_KEPUTUSAN, []) if ln not in base_lines
-                for m in [MULTISTORE_RE.match(ln)] if m}
+    def last_new(side_sections):
+        """Nilai multistore TERAKHIR yang ditambahkan sisi ini (baris sah, tak ada di dasar): itu
+        yang berlaku di sisi tersebut. None bila sisi ini tak menambah keputusan."""
+        blocks, _gone = added_blocks(bs.get(SEC_KEPUTUSAN, []), side_sections.get(SEC_KEPUTUSAN, []))
+        values = [m.group(2) for block in blocks for ln in block for m in [MULTISTORE_RE.match(ln)] if m]
+        return values[-1] if values else None
 
-    ours_new, theirs_new = new_values(ours_text), new_values(theirs_text)
+    ours_new, theirs_new = last_new(osec), last_new(tsec)
     clash = bool(ours_new and theirs_new and ours_new != theirs_new)
-    return text, {"fact_conflicts": conflicts, "multistore_conflict": clash, "prose_merged": prose,
-                  "multistore": read_multistore(text, today_iso)["value"]}
+    value = read_multistore(text, today_iso)["value"]
+    before = read_multistore(base_text, today_iso)["value"] if base_text else None
+    # Satu sisi saja memutuskan, dan nilainya menggeser yang berlaku: fungsi sisi lain dirancang di
+    # bawah nilai lama (keputusan dasar atau default project) — pemanggil perlu meninjaunya.
+    one_sided = bool(ours_new) != bool(theirs_new) and value != before
+    return text, {"fact_conflicts": conflicts, "multistore_conflict": clash,
+                  "multistore_one_sided": one_sided, "prose_merged": prose, "multistore": value}
 
 
 def cmd_merge(args) -> int:
@@ -860,7 +912,11 @@ def cmd_merge(args) -> int:
             return 2
     text, report = merge_context(base, ours, theirs, today())
     out = Path(args.output)
-    write_atomic(out, text)
+    try:
+        write_atomic(out, text)
+    except OSError as e:
+        print(f"error: tak bisa menulis {out}: {e}", file=sys.stderr)
+        return 2
     print(json.dumps({"ok": not report["multistore_conflict"], "output": str(out), **report},
                      ensure_ascii=False))
     return 1 if report["multistore_conflict"] else 0

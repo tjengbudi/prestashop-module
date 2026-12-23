@@ -7,73 +7,119 @@ git sendiri, lalu digabung tanpa menyunting file rencana, konteks, atau nomor ve
 
 Kenapa: semua yang ditulis psm untuk satu module tunggal dan tanpa kunci (source,
 .psm-develop-plan.md/.json, konteks module, bukti validate). Dua sesi di satu checkout saling
-menimpa. Dengan worktree tiap sesi terisolasi, dan tabrakannya pindah ke saat merge, di empat
-tempat yang jawabannya pasti. Skrip ini memegang keempatnya; konflik kode sungguhan tetap milik
+menimpa. Dengan worktree tiap sesi terisolasi, dan tabrakannya pindah ke saat merge, di tempat
+yang jawabannya pasti. Skrip ini memegang tempat-tempat itu; konflik kode sungguhan tetap milik
 model dan pengguna. Aturan pakainya: references/parallel.md.
+
+Tiap worktree paralel memegang SATU fungsi. Pemiliknya dicatat di config git branch-nya
+(`branch.<branch>.psm-module`, `psm-function`, `psm-base`): terbaca dari worktree mana pun dan
+hilang sendiri saat branch dihapus.
 
 Tiga subperintah:
 
-  start <module-path> --name <slug> [--base <ref>] [--dir <path>] [--allow-dirty] [--dry-run]
+  start <module-path> --name <slug> [--function "<nama fungsi>"] [--base <ref>] [--dir <path>]
+        [--allow-dirty] [--over-limit] [--dry-run]
       Buat worktree + branch `psm/<module>/<slug>` dari <ref> (default HEAD) di folder saudara
-      repo, dan salin setelan pribadi yang tak ikut git (`_bmad/custom/*.user.toml`). Menolak
-      bila module punya perubahan belum di-commit (worktree baru lahir dari isi ter-commit),
-      kecuali --allow-dirty.
-      Keluaran: {"status": "created", "worktree", "branch", "module_path", "copied", "next"}
+      checkout utama, catat fungsi miliknya (default: --name), dan salin setelan pribadi yang
+      tak ikut git (`_bmad/custom/*.user.toml`, `.claude/settings.local.json`).
+      Berhenti (exit 1) dengan `status`:
+        dirty              module atau konteks module punya perubahan belum di-commit (worktree
+                           baru lahir dari isi ter-commit). --allow-dirty melewatinya.
+        limit              sudah ada tiga worktree paralel untuk module ini. --over-limit
+                           melewatinya.
+        on_parallel_branch dijalankan dari branch paralel tanpa --base: worktree baru akan
+                           mewarisi kerja setengah jadi. Jalankan dari checkout garis utama atau
+                           beri --base.
+      Keluaran: {"status": "created"|"dry-run"|..., "worktree", "branch", "base", "module_path",
+      "function", "function_in_plan", "open_items_at_base", "sessions", "dirty", "copied",
+      "ignored_not_copied", "next"}
+      `open_items_at_base`: item rencana lain yang masih terbuka saat cabang — bukan milik sesi
+      baru. `ignored_not_copied`: isi ter-gitignore (mis. vendor/) yang tak ada di worktree baru.
 
   check <module-path>
-      Bandingkan rencana module ini dengan rencana module yang sama di worktree lain. Item
-      "sedang dikerjakan" di satu worktree = item .psm-develop-plan.json yang baru atau berubah
-      terhadap leluhur bersama kedua branch. Tumpang-tindih = dua item sedang dikerjakan (satu
-      di sini, satu di sana) yang menyentuh file, tabel, class, atau hook yang sama, atau
-      bernama fungsi sama.
-      Keluaran: {"module", "worktree", "branch", "in_flight", "others": [{"worktree", "branch",
-      "plan_found", "in_flight", "overlaps": [{"kind", "key", "ours", "theirs"}]}], "overlap"}
+      Keadaan paralel module ini. Di luar repo git: {"git": false, ...}, exit 0.
+      Item "sedang dikerjakan" di satu worktree = item milik worktree itu (`psm-function`)
+      ditambah item .psm-develop-plan.json yang baru atau berubah terhadap leluhur bersama.
+      Tumpang-tindih = dua item sedang dikerjakan (satu di sini, satu di sana) yang menyentuh
+      file, tabel, class, atau hook yang sama, atau bernama fungsi sama. File utama module dan
+      config.xml hampir selalu disentuh semua fungsi: dilaporkan `routine: true` dan tak
+      menaikkan `overlap`.
+      Keluaran: {"git", "module", "worktree", "branch", "own": {"function", "base"}|null,
+      "sessions", "merging", "merged_unvalidated": [branch], "plan_found", "plan_unreadable",
+      "in_flight", "others": [{"worktree", "branch", "function", "plan_found", "plan_unreadable",
+      "in_flight", "overlaps": [{"kind", "key", "ours", "theirs", "routine"}]}], "overlap",
+      "routine_overlap"}
+      `merging`: ada path module ini yang belum ter-merge (git berhenti di tengah merge/rebase).
+      `merged_unvalidated`: branch paralel module ini yang sudah masuk ke HEAD tetapi memlog
+      module belum memuat baris `pasca-merge <branch>: ...`.
 
   merge <module-path> [--renumber auto|ours|theirs] [--mainline <ref>] [--dry-run]
-      Dijalankan saat `git merge` / `git rebase` berhenti karena konflik. Menyelesaikan:
+      Dijalankan di checkout tempat `git merge` (atau rebase satu commit / cherry-pick) berhenti
+      karena konflik. Menyelesaikan dan men-`git add`:
       - .psm-develop-plan.md   : per seksi `## <judul>`; seksi kedua sisi dipertahankan;
         `verify_attempts: N` di pembuka = yang terbesar.
       - .psm-develop-plan.json : per item `function`; `verify_attempts` = yang terbesar.
+      - .psm-develop-plan.archive.md / .archive.json : blok arsip kedua sisi dipertahankan.
+      - .psm-plan-facts.json   : per `id`.
       - .memlog.md             : entri kedua sisi dipertahankan.
       - konteks module (_bmad/psm/memory/projects/<module>.md): lewat
         `ps-module-context.py merge` (jurnal & keputusan digabung, fakta per kunci).
-      - upgrade/upgrade-<v>.php yang dibuat kedua branch dengan nomor sama: sisi yang masuk
-        belakangan dinomori ke versi patch berikutnya (nama file, nama fungsi
-        `upgrade_module_<v>`, `$this->version`, `config.xml`).
-      - file utama yang bentrok HANYA di baris `$this->version`: versi tertinggi dipakai.
-      Yang tak punya satu jawaban benar ditinggalkan dan dilaporkan: seksi/item yang diubah
-      kedua sisi (.md diberi penanda konflik hanya di seksi itu), dua nilai multistore yang
-      berlawanan, dan tiap konflik kode lain (`remaining`).
-      "Sisi yang masuk belakangan" (--renumber auto): sisi yang BUKAN bagian garis utama
-      (--mainline, default origin/HEAD, lalu main, lalu master). Menggabung branch ke garis
-      utama atau me-rebase branch ke atasnya -> sisi mereka; menarik garis utama ke branch ->
-      sisi kita.
-      Keluaran: {"status": "resolved"|"partial"|"nothing_to_resolve", "resolved": [path],
-      "unresolved": [{"path", "why"}], "remaining": [path], "renumbered": {...}|null,
-      "version": str|null, "notes": [str]}
+      - upgrade/upgrade-<v>.php yang dibuat kedua branch dengan nomor sama: skrip sisi yang
+        masuk belakangan — yang bentrok dan skrip miliknya sesudah itu — dinomori ulang berurutan
+        di atas versi sisi lain (nama file, nama fungsi `upgrade_module_<v>`, `$this->version`,
+        `config.xml`).
+      - file utama / config.xml yang bentrok HANYA di versi: versi akhir dipakai.
+      Ditinggalkan dan dilaporkan:
+        unresolved   {"path", "why"} — tak punya satu jawaban pasti: seksi/item yang diubah kedua
+                     sisi (.md diberi penanda konflik hanya di seksi itu; .json memuat versi
+                     "ours"), dua nilai multistore yang berlawanan, versi yang tak bisa ditulis
+                     skrip.
+        awaiting_add file psm yang sudah disunting tangan sejak git/skrip ini menulisnya: tak
+                     ditimpa; `git add` bila sudah benar.
+        remaining    tiap konflik lain (kode).
+      "Sisi yang masuk belakangan" (--renumber auto): pada rebase/cherry-pick commit yang sedang
+      dipasang; pada merge sisi yang BUKAN bagian garis utama (--mainline, atau salah satu dari
+      origin/HEAD, main, master). `sides` di keluaran menyebut siapa "ours" dan "theirs".
+      Rebase atas branch ber-commit lebih dari satu ditolak (`status: rebase_multi_commit`):
+      commit berikutnya akan menempel ke skrip upgrade yang salah. Pakai `git merge`.
+      Keluaran: {"status": "resolved"|"partial"|"nothing_to_resolve"|"rebase_multi_commit",
+      "operation": "merge"|"rebase"|"cherry-pick"|null, "sides", "resolved": [path],
+      "unresolved": [{"path", "why"}], "awaiting_add": [path], "remaining": [path],
+      "renumbered": [{"from", "to", "file", "side"}], "version": str|null, "notes": [str]}
 
 Exit: 0 beres (start dibuat / check tanpa tumpang-tindih / merge tanpa sisa); 1 ada yang perlu
-keputusan (module kotor, tumpang-tindih, konflik tersisa); 2 input salah atau bukan repo git.
+keputusan; 2 input salah atau (start, merge) bukan repo git.
 """
 import argparse
+import difflib
+import hashlib
 import json
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 PLAN_MD = ".psm-develop-plan.md"
 PLAN_JSON = ".psm-develop-plan.json"
+ARCHIVE_MD = ".psm-develop-plan.archive.md"
+ARCHIVE_JSON = ".psm-develop-plan.archive.json"
+FACTS_JSON = ".psm-plan-facts.json"
 MEMLOG = ".memlog.md"
+MAX_SESSIONS = 3
 RESOURCE_KINDS = (("insert_files", "file"), ("add_tables", "table"),
                   ("add_classes", "class"), ("add_hooks", "hook"))
-VERSION_RE = re.compile(r"(\$this->version\s*=\s*['\"])([0-9]+(?:\.[0-9]+)*)(['\"])")
-CONFIG_VERSION_RE = re.compile(r"(<version>\s*<!\[CDATA\[)([0-9]+(?:\.[0-9]+)*)(\]\]>\s*</version>)")
-UPGRADE_RE = re.compile(r"^upgrade-([0-9]+(?:\.[0-9]+)*)\.php$")
+VERSION = r"[0-9]+(?:\.[0-9]+)*"
+VERSION_RE = re.compile(r"(?m)^([ \t]*\$this->version\s*=\s*['\"])(" + VERSION + r")(['\"])")
+CONFIG_VERSION_RE = re.compile(r"(<version>\s*(?:<!\[CDATA\[)?\s*)(" + VERSION
+                               + r")(\s*(?:\]\]>)?\s*</version>)")
+UPGRADE_RE = re.compile(r"^upgrade-(" + VERSION + r")\.php$")
 H2_RE = re.compile(r"^## (.+?)\s*$")
 ATTEMPTS_RE = re.compile(r"^(\s*verify_attempts:\s*)(\d+)(\s*)$")
+GIT_MARKER_RE = re.compile(r"(?m)^<<<<<<< ")
 CONTEXT_SCRIPT = (Path(__file__).resolve().parents[2] / "psm-module-context" / "scripts"
                   / "ps-module-context.py")
 
@@ -82,23 +128,76 @@ class Fail(Exception):
     """Input salah / bukan repo git — exit 2."""
 
 
+class NotGit(Fail):
+    pass
+
+
+def dec(raw):
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def enc(text):
+    return text.encode("utf-8", "surrogateescape")
+
+
+def read_file(path):
+    """Teks apa adanya: byte yang bukan UTF-8 dan akhir baris CRLF selamat pulang-pergi."""
+    return dec(Path(path).read_bytes())
+
+
+def write_file(path, text):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(enc(text))
+
+
+def like_eol(text, sample):
+    """Samakan akhir baris `text` (ber-LF) dengan `sample`."""
+    return text.replace("\n", "\r\n") if "\r\n" in (sample or "") else text
+
+
+class Out(NamedTuple):
+    returncode: int
+    stdout: str
+    stderr: str
+
+
 def git(cwd, *args, ok=(0,)):
-    cp = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    """Jalankan git; keluaran didekode tanpa mengubah byte maupun akhir baris."""
+    raw = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True)
+    cp = Out(raw.returncode, dec(raw.stdout), dec(raw.stderr))
     if ok is not None and cp.returncode not in ok:
         raise Fail(f"git {' '.join(args)}: {cp.stderr.strip() or cp.stdout.strip()}")
     return cp
 
 
+def worktrees(root):
+    out, cur = [], {}
+    for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines() + [""]:
+        if not line:
+            if cur.get("worktree"):
+                out.append(cur)
+            cur = {}
+        else:
+            key, _, val = line.partition(" ")
+            cur[key] = val
+    return out
+
+
 def locate(module_path):
-    """(root repo, path module relatif POSIX, nama module)."""
+    """(root checkout, path module relatif POSIX, nama module, awalan path git module)."""
     module = Path(module_path).resolve()
     if not module.is_dir():
         raise Fail(f"bukan folder: {module}")
     cp = git(module, "rev-parse", "--show-toplevel", ok=None)
     if cp.returncode != 0:
-        raise Fail(f"{module} bukan di dalam repo git — kerja paralel butuh git")
+        raise NotGit(f"{module} bukan di dalam repo git — kerja paralel butuh git")
     root = Path(cp.stdout.strip()).resolve()
-    return root, module.relative_to(root).as_posix(), module.name
+    rel = module.relative_to(root).as_posix()
+    if rel != ".":
+        return root, rel, module.name, rel + "/"
+    # Module = repo itu sendiri: nama folder worktree bukan nama module; pakai checkout utama.
+    trees = worktrees(root)
+    return root, rel, Path(trees[0]["worktree"]).name if trees else root.name, ""
 
 
 def vkey(version):
@@ -112,131 +211,250 @@ def bump_patch(version):
 
 
 def emit(obj):
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    sys.stdout.buffer.write(enc(json.dumps(obj, indent=2, ensure_ascii=False) + "\n"))
+
+
+def norm_fn(name):
+    return " ".join(str(name).split()).casefold()
+
+
+def branch_cfg(root, branch, key):
+    cp = git(root, "config", "--get", f"branch.{branch}.psm-{key}", ok=None)
+    return cp.stdout.strip() if cp.returncode == 0 and cp.stdout.strip() else None
+
+
+def current_branch(root):
+    cp = git(root, "symbolic-ref", "--quiet", "--short", "HEAD", ok=None)
+    return cp.stdout.strip() if cp.returncode == 0 else None
+
+
+def wt_branch(wt):
+    return wt["branch"].removeprefix("refs/heads/") if wt.get("branch") else None
+
+
+def sessions_of(root, name):
+    """Worktree yang masih ada dan branch-nya tercatat memegang fungsi module ini."""
+    return [wt for wt in worktrees(root)
+            if wt_branch(wt) and Path(wt["worktree"]).is_dir()
+            and branch_cfg(root, wt_branch(wt), "module") == name]
+
+
+def status_z(root, *args):
+    """[(XY, path)] dari `git status --porcelain -z` — path apa adanya, tanpa kutip."""
+    tokens = git(root, "status", "--porcelain", "-z", *args).stdout.split("\0")
+    out, skip = [], False
+    for tok in tokens:
+        if skip or len(tok) < 4:
+            skip = False
+            continue
+        out.append((tok[:2], tok[3:]))
+        skip = tok[0] in "RC"  # entri berikutnya = path asal rename/copy
+    return out
 
 
 # --- start -------------------------------------------------------------------
 
 def cmd_start(args):
-    root, rel, name = locate(args.module_path)
+    root, rel, name, prefix = locate(args.module_path)
     slug = args.name.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
         raise Fail(f"--name '{args.name}' tak sah (huruf kecil, angka, tanda hubung)")
+    function = " ".join((args.function or args.name).split())
     branch = f"psm/{name}/{slug}"
-    target = Path(args.dir).resolve() if args.dir else root.parent / f"{root.name}-{name}-{slug}"
+    trees = worktrees(root)
+    home = Path(trees[0]["worktree"]).resolve() if trees else root
+    folder = f"{home.name}-{slug}" if rel == "." else f"{home.name}-{name}-{slug}"
+    target = Path(args.dir).resolve() if args.dir else home.parent / folder
     if target.exists():
         raise Fail(f"{target} sudah ada")
     if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", ok=None).returncode == 0:
         raise Fail(f"branch {branch} sudah ada")
     base = args.base or "HEAD"
-    if git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}", ok=None).returncode != 0:
+    cp = git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}", ok=None)
+    if cp.returncode != 0:
         raise Fail(f"--base {base} bukan commit")
-    dirty = [ln[3:] for ln in git(root, "status", "--porcelain", "--", rel).stdout.splitlines()]
-    user_files = sorted((root / "_bmad" / "custom").glob("*.user.toml"))
+    base_sha = cp.stdout.strip()
+
+    context_rel = f"_bmad/psm/memory/projects/{name}.md"
+    dirty = [p for _xy, p in status_z(root, "--", rel, context_rel)]
+    ignored = [p for xy, p in status_z(root, "--ignored", "--", rel, "_bmad", ".claude")
+               if xy == "!!" and "__pycache__" not in p and not p.endswith(".pyc")]
+    personal = sorted((root / "_bmad" / "custom").glob("*.user.toml"))
+    personal += [p for p in [root / ".claude" / "settings.local.json"] if p.is_file()]
+    copied = [p.relative_to(root).as_posix() for p in personal]
+    base_plan = plan_items(git(root, "show", f"{base_sha}:{prefix}{PLAN_JSON}", ok=None).stdout)[0]
+    sessions = [wt_branch(wt) for wt in sessions_of(root, name)]
+    here = current_branch(root)
     out = {"worktree": str(target), "branch": branch, "base": base,
-           "module_path": str(target / rel), "dirty": dirty,
-           "copied": [p.relative_to(root).as_posix() for p in user_files],
-           "next": f"buka sesi baru di {target}, lalu jalankan psm-develop atas {rel}"}
-    if dirty and not args.allow_dirty:
-        emit({"status": "dirty", **out, "copied": [],
-              "why": "module punya perubahan belum di-commit; worktree baru lahir dari isi "
-                     "ter-commit, jadi perubahan itu tak ikut. Commit dulu, atau --allow-dirty"})
+           "module_path": str(target / rel) if rel != "." else str(target),
+           "function": function,
+           "function_in_plan": any(norm_fn(fn) == norm_fn(function) for fn in base_plan),
+           "open_items_at_base": sorted(fn for fn, it in base_plan.items()
+                                        if norm_fn(fn) != norm_fn(function)
+                                        and it.get("status") not in ("diterapkan", "batal")),
+           "sessions": sessions, "dirty": dirty, "copied": copied,
+           "ignored_not_copied": [p for p in ignored if p not in copied][:20],
+           "next": f"buka sesi baru di {target}, lalu jalankan psm-develop atas "
+                   f"{rel if rel != '.' else 'module di sana'} untuk fungsi '{function}'"}
+
+    def stop(status, why):
+        emit({"status": status, **out, "copied": [], "why": why})
         return 1
+
+    if here and not args.base and branch_cfg(root, here, "module"):
+        return stop("on_parallel_branch",
+                    f"checkout ini ada di branch paralel {here}; worktree baru akan mewarisi kerja "
+                    "setengah jadi. Jalankan dari checkout garis utama atau beri --base <garis utama>")
+    if len(sessions) >= MAX_SESSIONS and not args.over_limit:
+        return stop("limit", f"sudah ada {len(sessions)} worktree paralel untuk module ini (batas "
+                             f"{MAX_SESSIONS}): gabungkan satu dulu, atau --over-limit atas "
+                             "keputusan pengguna")
+    if dirty and not args.allow_dirty:
+        return stop("dirty", "module atau konteks module punya perubahan belum di-commit; worktree "
+                             "baru lahir dari isi ter-commit, jadi perubahan itu (termasuk rencana "
+                             "yang baru disetujui) tak ikut. Commit dulu, atau --allow-dirty")
     if args.dry_run:
         emit({"status": "dry-run", **out})
         return 0
-    git(root, "worktree", "add", "-b", branch, str(target), base)
-    for src in user_files:  # setelan pribadi (bahasa percakapan) di-gitignore: tak ikut worktree
+    git(root, "worktree", "add", "-b", branch, str(target), base_sha)
+    for key, val in (("module", name), ("function", function), ("base", base_sha)):
+        git(root, "config", f"branch.{branch}.psm-{key}", val)
+    for src in personal:  # setelan pribadi di-gitignore: tak ikut worktree
         dst = target / src.relative_to(root)
         if not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-    emit({"status": "created", **out})
+    emit({"status": "created", **out, "sessions": sessions + [branch]})
     return 0
 
 
 # --- check -------------------------------------------------------------------
 
-def worktrees(root):
-    out, cur = [], {}
-    for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines() + [""]:
-        if not line:
-            if cur.get("worktree"):
-                out.append(cur)
-            cur = {}
-        elif " " in line:
-            key, val = line.split(" ", 1)
-            cur[key] = val
-    return out
-
-
 def plan_items(text):
-    """{function: item} dari teks .psm-develop-plan.json; teks rusak/kosong -> {}."""
+    """({function: item}, terbaca?) dari teks .psm-develop-plan.json. Teks kosong = rencana
+    kosong yang terbaca; JSON rusak atau bukan bentuk rencana = tak terbaca."""
+    if not (text or "").strip():
+        return {}, True
     try:
-        data = json.loads(text) if text else {}
+        data = json.loads(text)
     except ValueError:
-        return {}
+        return {}, False
     items = data.get("items") if isinstance(data, dict) else None
-    return {str(it.get("function")): it for it in items or []
-            if isinstance(it, dict) and it.get("function")}
+    if not isinstance(items, list):
+        return {}, False
+    return {str(it.get("function")): it for it in items
+            if isinstance(it, dict) and it.get("function")}, True
 
 
-def in_flight(current, base):
-    return {fn: it for fn, it in current.items() if base.get(fn) != it}
+def in_flight(current, base, owned=None):
+    """Item milik worktree ini (`owned`) ditambah item yang baru/berubah terhadap `base`."""
+    return {fn: it for fn, it in current.items()
+            if base.get(fn) != it or (owned and norm_fn(fn) == norm_fn(owned))}
 
 
 def resources(item):
-    return {(kind, str(v)) for field, kind in RESOURCE_KINDS for v in item.get(field) or []}
+    out = set()
+    for field, kind in RESOURCE_KINDS:
+        values = item.get(field)
+        for v in ([values] if isinstance(values, str) else values if isinstance(values, list) else []):
+            if not isinstance(v, str) or not v.strip():
+                continue
+            key = posixpath.normpath(v.strip()) if kind == "file" else v.strip().lower()
+            out.add((kind, key))
+    return out
+
+
+def unmerged_paths(root):
+    return [p for p in git(root, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
 
 
 def cmd_check(args):
-    root, rel, name = locate(args.module_path)
-    head = git(root, "rev-parse", "HEAD").stdout.strip()
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    try:
+        root, rel, name, prefix = locate(args.module_path)
+    except NotGit:
+        emit({"git": False, "module": Path(args.module_path).resolve().name, "own": None,
+              "sessions": [], "merging": False, "merged_unvalidated": [], "others": [],
+              "overlap": False, "routine_overlap": False})
+        return 0
+    head_cp = git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=None)
+    head = head_cp.stdout.strip() if head_cp.returncode == 0 else None
+    branch = current_branch(root)
+    own = None
+    if branch and branch_cfg(root, branch, "module") == name:
+        own = {"function": branch_cfg(root, branch, "function"), "base": branch_cfg(root, branch, "base")}
+    context_rel = f"_bmad/psm/memory/projects/{name}.md"
+    merging = any(p.startswith(prefix) or p == context_rel for p in unmerged_paths(root))
     plan_path = root / rel / PLAN_JSON
-    ours_now = plan_items(plan_path.read_text(encoding="utf-8", errors="replace")
-                          if plan_path.is_file() else "")
-    others, any_overlap = [], False
-    ours_flight_all = {}
+    ours_now, ours_ok = plan_items(read_file(plan_path) if plan_path.is_file() else "")
+    routine = {f"{name}.php", "config.xml"}
+    others, ours_flight_all = [], {}
     for wt in worktrees(root):
         wt_root = Path(wt["worktree"]).resolve()
-        if wt_root == root or "HEAD" not in wt:
+        if wt_root == root or "HEAD" not in wt or not wt_root.is_dir():
             continue
+        their_branch = wt_branch(wt)
+        owned = (branch_cfg(root, their_branch, "function")
+                 if their_branch and branch_cfg(root, their_branch, "module") == name else None)
         their_plan = wt_root / rel / PLAN_JSON
-        entry = {"worktree": str(wt_root),
-                 "branch": (wt.get("branch") or "detached").replace("refs/heads/", ""),
-                 "plan_found": their_plan.is_file(), "in_flight": [], "overlaps": []}
-        if their_plan.is_file():
+        theirs_now, theirs_ok = plan_items(read_file(their_plan) if their_plan.is_file() else "")
+        entry = {"worktree": str(wt_root), "branch": their_branch or "detached", "function": owned,
+                 "plan_found": their_plan.is_file(), "plan_unreadable": not theirs_ok,
+                 "in_flight": [], "overlaps": []}
+        base = {}
+        if head:
             mb = git(root, "merge-base", head, wt["HEAD"], ok=None)
-            base_text = ""
             if mb.returncode == 0:
-                base_text = git(root, "show", f"{mb.stdout.strip()}:{rel}/{PLAN_JSON}", ok=None).stdout
-            base = plan_items(base_text)
-            ours = in_flight(ours_now, base)
-            theirs = in_flight(plan_items(their_plan.read_text(encoding="utf-8", errors="replace")), base)
-            ours_flight_all.update(ours)
-            entry["in_flight"] = sorted(theirs)
-            for ofn, oit in ours.items():
-                for tfn, tit in theirs.items():
-                    if ofn == tfn:
-                        entry["overlaps"].append({"kind": "function", "key": ofn,
-                                                  "ours": ofn, "theirs": tfn})
-                    for kind, key in sorted(resources(oit) & resources(tit)):
-                        entry["overlaps"].append({"kind": kind, "key": key,
-                                                  "ours": ofn, "theirs": tfn})
-            any_overlap = any_overlap or bool(entry["overlaps"])
+                base = plan_items(git(root, "show", f"{mb.stdout.strip()}:{prefix}{PLAN_JSON}",
+                                      ok=None).stdout)[0]
+        ours = in_flight(ours_now, base, own and own["function"])
+        theirs = in_flight(theirs_now, base, owned)
+        ours_flight_all.update(ours)
+        entry["in_flight"] = sorted(theirs)
+        # Fungsi milik worktree itu yang belum punya item rencana tetap dihitung lewat namanya.
+        their_names = {norm_fn(fn) for fn in theirs} | ({norm_fn(owned)} if owned else set())
+        for ofn, oit in ours.items():
+            if norm_fn(ofn) in their_names:
+                entry["overlaps"].append({"kind": "function", "key": ofn, "ours": ofn,
+                                          "theirs": owned or ofn, "routine": False})
+            for tfn, tit in theirs.items():
+                for kind, key in sorted(resources(oit) & resources(tit)):
+                    entry["overlaps"].append({"kind": kind, "key": key, "ours": ofn, "theirs": tfn,
+                                              "routine": kind == "file" and key in routine})
         others.append(entry)
-    emit({"module": name, "worktree": str(root), "branch": branch,
-          "plan_found": plan_path.is_file(), "in_flight": sorted(ours_flight_all),
-          "others": others, "overlap": any_overlap})
-    return 1 if any_overlap else 0
+    if own and own["function"]:
+        ours_flight_all.update(in_flight(ours_now, ours_now, own["function"]))
+
+    merged = []
+    if head:
+        memlog_path = root / rel / MEMLOG
+        memlog_text = read_file(memlog_path) if memlog_path.is_file() else ""
+        refs = git(root, "for-each-ref", "--format=%(refname:short) %(objectname)",
+                   f"refs/heads/psm/{name}/", ok=None).stdout.splitlines()
+        for line in refs:
+            ref, _, tip = line.rpartition(" ")
+            if (not ref or ref == branch or branch_cfg(root, ref, "module") != name
+                    or tip == branch_cfg(root, ref, "base")):
+                continue  # branch ini sendiri, bukan buatan `start`, atau belum punya commit
+            if (git(root, "merge-base", "--is-ancestor", tip, head, ok=None).returncode == 0
+                    and f"pasca-merge {ref}:" not in memlog_text):
+                merged.append(ref)
+    overlap = any(not o["routine"] for e in others for o in e["overlaps"])
+    unreadable = (not ours_ok and not merging) or any(e["plan_unreadable"] for e in others)
+    emit({"git": True, "module": name, "worktree": str(root), "branch": branch or "detached",
+          "own": own, "sessions": [wt_branch(wt) for wt in sessions_of(root, name)],
+          "merging": merging, "merged_unvalidated": merged,
+          "plan_found": plan_path.is_file(), "plan_unreadable": not ours_ok,
+          "in_flight": sorted(ours_flight_all), "others": others, "overlap": overlap,
+          "routine_overlap": any(o["routine"] for e in others for o in e["overlaps"])})
+    return 1 if overlap or unreadable else 0
 
 
 # --- merge: potongan murni ---------------------------------------------------
 
-def merge_keyed(base, ours, theirs):
+def merge_keyed(base, ours, theirs, kept_over_delete=None):
     """Gabung tiga arah dict berurutan -> (hasil, kunci yang diubah kedua sisi secara berbeda).
-    Untuk kunci itu hasil memuat pasangan ('conflict', ours, theirs)."""
+    Untuk kunci itu hasil memuat pasangan ('conflict', ours, theirs). Kunci yang dihapus satu
+    sisi dan diubah sisi lain dipertahankan dan dicatat di `kept_over_delete`."""
     result, clashes = {}, []
     for key in list(ours) + [k for k in theirs if k not in ours]:
         b, o, t = base.get(key), ours.get(key), theirs.get(key)
@@ -248,24 +466,64 @@ def merge_keyed(base, ours, theirs):
             else:
                 result[key] = ("conflict", o, t)
                 clashes.append(key)
-        elif o is not None:
-            if not (b is not None and o == b):  # dihapus sisi mereka, tak kita ubah -> hilang
-                result[key] = o
-        elif not (b is not None and t == b):
-            result[key] = t
+            continue
+        side = o if o is not None else t
+        if b is not None and side == b:  # dihapus satu sisi, tak diubah sisi lain -> hilang
+            continue
+        result[key] = side
+        if b is not None and kept_over_delete is not None:
+            kept_over_delete.append(key)
     return result, clashes
 
 
+def added_blocks(base, side):
+    """Blok baris yang ditambahkan `side` terhadap `base`, dan indeks baris `base` yang dibuangnya."""
+    blocks, gone = [], set()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, side, autojunk=False).get_opcodes():
+        if tag in ("insert", "replace"):
+            blocks.append(side[j1:j2])
+        if tag in ("delete", "replace"):
+            gone.update(range(i1, i2))
+    return blocks, gone
+
+
+def trim_blank(block):
+    block = list(block)
+    while block and not block[0].strip():
+        block.pop(0)
+    while block and not block[-1].strip():
+        block.pop()
+    return block
+
+
 def merge_lines(base, ours, theirs):
-    """Gabung tiga arah baris log: sisi kita, lalu baris baru sisi mereka."""
-    base_set, ours_set, theirs_set = set(base), set(ours), set(theirs)
-    out = [ln for ln in ours if not (ln in base_set and ln not in theirs_set and ln.strip())]
-    seen = set(out)
-    for ln in theirs:
-        if ln.strip() and ln not in seen and not (ln in base_set and ln not in ours_set):
-            out.append(ln)
-            seen.add(ln)
-    return out
+    """Gabung tiga arah baris log/prosa: sisi kita, lalu tiap blok yang ditambahkan sisi mereka.
+
+    Berbasis urutan, bukan himpunan: entri yang berulang ("validate: ready") dan pagar blok kode
+    tidak hilang. Blok yang ditambahkan kedua sisi persis sama masuk sekali. Baris dasar yang
+    dibuang sisi mereka dan tak kita ubah ikut hilang."""
+    ours_blocks = [trim_blank(b) for b in added_blocks(base, ours)[0]]
+    their_blocks, their_gone = added_blocks(base, theirs)
+    drop = set()
+    for tag, i1, i2, j1, _j2 in difflib.SequenceMatcher(None, base, ours, autojunk=False).get_opcodes():
+        if tag == "equal":
+            drop.update(j1 + (i - i1) for i in range(i1, i2) if i in their_gone and base[i].strip())
+    out = [ln for idx, ln in enumerate(ours) if idx not in drop]
+    tail = []
+    while out and not out[-1].strip():  # baris kosong penutup tetap di ujung
+        tail.append(out.pop())
+    for block in their_blocks:
+        core = trim_blank(block)
+        if not core or core in ours_blocks:
+            continue
+        # Awal blok yang sudah kita tambahkan sendiri (dua sisi mulai dari baris yang sama) tak
+        # diulang — kecuali potongannya membelah blok kode berpagar.
+        shared = max((next((i for i, (a, b) in enumerate(zip(core, mine)) if a != b),
+                           min(len(core), len(mine))) for mine in ours_blocks), default=0)
+        if shared and sum(ln.lstrip().startswith("```") for ln in core[:shared]) % 2 == 0:
+            core = trim_blank(core[shared:])
+        out += core
+    return out + tail[::-1]
 
 
 def split_plan_md(text):
@@ -292,11 +550,11 @@ def split_plan_md(text):
     return pre, sections
 
 
-def conflict_block(ours, theirs):
-    return ["<<<<<<< ours", *ours, "=======", *theirs, ">>>>>>> theirs"]
+def conflict_block(ours, theirs, labels=("", "")):
+    return [f"<<<<<<< ours{labels[0]}", *ours, "=======", *theirs, f">>>>>>> theirs{labels[1]}"]
 
 
-def merge_plan_md(base, ours, theirs):
+def merge_plan_md(base, ours, theirs, labels=("", ""), notes=None):
     """-> (teks, [bagian tak terselesaikan])."""
     (bp, bs), (op, osec), (tp, ts) = split_plan_md(base), split_plan_md(ours), split_plan_md(theirs)
     unresolved = []
@@ -314,44 +572,64 @@ def merge_plan_md(base, ours, theirs):
         if counts and norm[0] == norm[1]:
             pre = norm[0]
         else:
-            pre = conflict_block(op, tp)
+            pre = conflict_block(op, tp, labels)
             unresolved.append("pembuka (sebelum '##' pertama)")
-    merged, clashes = merge_keyed(bs, osec, ts)
+    kept = []
+    merged, clashes = merge_keyed(bs, osec, ts, kept)
     lines = list(pre)
     for key, val in merged.items():
         if lines and lines[-1].strip():
             lines.append("")
         if isinstance(val, tuple):
             # Judul sama di kedua sisi: penanda konflik hanya membungkus isi seksi itu.
-            lines += [val[1][0], *conflict_block(val[1][1:], val[2][1:])]
+            lines += [val[1][0], *conflict_block(val[1][1:], val[2][1:], labels)]
         else:
             lines += val
     unresolved += [f"seksi '## {k}'" for k in clashes]
-    return "\n".join(lines).rstrip("\n") + "\n", unresolved
+    if notes is not None:
+        notes += [f"{PLAN_MD}: seksi '## {k}' dihapus satu sisi dan diubah sisi lain — versi yang "
+                  "diubah dipertahankan" for k in kept]
+    return like_eol("\n".join(lines).rstrip("\n") + "\n", ours), unresolved
 
 
-def merge_plan_json(base, ours, theirs):
-    """-> (teks, [bagian tak terselesaikan]). Item yang diubah kedua sisi: versi kita dipakai."""
-    def load(text):
-        try:
-            data = json.loads(text) if text else {}
-        except ValueError:
+def load_json(text):
+    try:
+        return json.loads(text) if (text or "").strip() else None
+    except ValueError:
+        return None
+
+
+def named_items(data, key="function"):
+    """{nama: item} dari daftar; None bila ada item tanpa nama atau bernama ganda."""
+    out = {}
+    for it in data or []:
+        name = it.get(key) if isinstance(it, dict) else None
+        if not name or str(name) in out:
             return None
-        return data if isinstance(data, dict) else None
+        out[str(name)] = it
+    return out
 
-    b, o, t = load(base), load(ours), load(theirs)
-    if o is None or t is None:
+
+def merge_plan_json(base, ours, theirs, notes=None):
+    """-> (teks, [bagian tak terselesaikan]). Item yang diubah kedua sisi: versi kita dipakai."""
+    b, o, t = load_json(base), load_json(ours), load_json(theirs)
+    if not isinstance(o, dict) or not isinstance(t, dict):
         return None, ["JSON salah satu sisi tak terbaca"]
-    b = b or {}
-    unresolved = []
-    items, _ = merge_keyed(plan_items(json.dumps(b)), plan_items(json.dumps(o)),
-                           plan_items(json.dumps(t)))
+    b = b if isinstance(b, dict) else {}
+    sides = [named_items(x.get("items")) for x in (b, o, t)]
+    if sides[1] is None or sides[2] is None:
+        return None, ["ada item tanpa 'function' atau bernama ganda — gabungkan dengan tangan"]
+    unresolved, kept = [], []
+    items, _ = merge_keyed(sides[0] or {}, sides[1], sides[2], kept)
     out_items = []
     for fn, val in items.items():
         if isinstance(val, tuple):
-            unresolved.append(f"item '{fn}' diubah kedua sisi (versi kita dipakai)")
+            unresolved.append(f"item '{fn}' diubah kedua sisi (versi ours dipakai)")
             val = val[1]
         out_items.append(val)
+    if notes is not None:
+        notes += [f"{PLAN_JSON}: item '{k}' dihapus satu sisi dan diubah sisi lain — versi yang "
+                  "diubah dipertahankan" for k in kept]
     result = {}
     for key in list(o) + [k for k in t if k not in o]:
         if key == "items":
@@ -367,12 +645,42 @@ def merge_plan_json(base, ours, theirs):
                 result[key] = max(ov, tv)  # cap rancang-ulang: yang terbesar, tak pernah mundur
             else:
                 result[key] = ov
-                unresolved.append(f"kunci '{key}' diubah kedua sisi (versi kita dipakai)")
+                unresolved.append(f"kunci '{key}' diubah kedua sisi (versi ours dipakai)")
         else:
-            result[key] = ov if key in o else tv
-    if "items" not in result:
-        result["items"] = out_items
-    return json.dumps(result, indent=2, ensure_ascii=False) + "\n", unresolved
+            side = ov if key in o else tv
+            if not (key in b and side == bv):  # dihapus satu sisi, tak diubah sisi lain -> hilang
+                result[key] = side
+    result.setdefault("items", out_items)
+    return like_eol(json.dumps(result, indent=2, ensure_ascii=False) + "\n", ours), unresolved
+
+
+def merge_facts_json(base, ours, theirs):
+    """.psm-plan-facts.json: daftar fakta ber-`id`. -> (teks, [tak terselesaikan])."""
+    b, o, t = load_json(base), load_json(ours), load_json(theirs)
+    sides = [named_items(x, "id") if isinstance(x, list) else None for x in (b, o, t)]
+    if sides[1] is None or sides[2] is None:
+        return None, ["daftar fakta salah satu sisi tak terbaca atau ber-id ganda"]
+    merged, clashes = merge_keyed(sides[0] or {}, sides[1], sides[2])
+    out = [v[1] if isinstance(v, tuple) else v for v in merged.values()]
+    return (like_eol(json.dumps(out, indent=1, ensure_ascii=False) + "\n", ours),
+            [f"fakta '{k}' diubah kedua sisi (versi ours dipakai)" for k in clashes])
+
+
+def merge_archive_json(base, ours, theirs):
+    """.archive.json: {"archives": [...]} — blok kedua sisi dipertahankan."""
+    b, o, t = load_json(base), load_json(ours), load_json(theirs)
+    if not all(isinstance(x, dict) and isinstance(x.get("archives", []), list) for x in (o, t)):
+        return None, ["arsip JSON salah satu sisi tak terbaca"]
+    known = (b.get("archives", []) if isinstance(b, dict) else []) + o.get("archives", [])
+    result = dict(o)
+    result["archives"] = o.get("archives", []) + [e for e in t.get("archives", []) if e not in known]
+    return like_eol(json.dumps(result, indent=1, ensure_ascii=False) + "\n", ours), []
+
+
+def merge_log_text(base, ours, theirs):
+    """File log tanpa kepala (arsip .md): baris kita, lalu blok baru sisi mereka."""
+    out = merge_lines((base or "").splitlines(), ours.splitlines(), theirs.splitlines())
+    return like_eol("\n".join(out).rstrip("\n") + "\n", ours)
 
 
 def merge_memlog(base, ours, theirs):
@@ -388,16 +696,41 @@ def merge_memlog(base, ours, theirs):
     stamp = max((ln for ln in oh + th if ln.startswith("updated:")), default=None)
     if stamp:
         head = [stamp if ln.startswith("updated:") else ln for ln in head]
-    return "\n".join(head + merge_lines(bb, ob, tb)).rstrip("\n") + "\n"
+    return like_eol("\n".join(head + merge_lines(bb, ob, tb)).rstrip("\n") + "\n", ours)
 
 
-def version_of(text):
-    m = VERSION_RE.search(text or "")
+def version_of(text, pattern=VERSION_RE):
+    m = pattern.search(text or "")
     return m.group(2) if m else None
 
 
 def set_version(text, version, pattern=VERSION_RE):
     return pattern.sub(lambda m: m.group(1) + version + m.group(3), text, count=1)
+
+
+def rename_upgrade(text, old, new):
+    """Ganti `upgrade_module_<old>` (dan pembantu berawalan sama) ke nomor baru."""
+    return re.sub(rf"upgrade_module_{re.escape(old.replace('.', '_'))}(?![0-9])",
+                  f"upgrade_module_{new.replace('.', '_')}", text)
+
+
+def plan_renumber(clash_versions, move_versions, keep_versions, floor):
+    """{versi lama: versi baru} untuk skrip sisi yang dipindah.
+
+    Yang bentrok dan skrip milik sisi itu sesudahnya dinomori berurutan di atas `floor` (versi
+    tertinggi sisi yang dipertahankan); skrip yang nomornya sudah di atas urutan itu tak digeser.
+    Urutan relatif skrip sisi yang dipindah tak pernah berubah."""
+    low = min(clash_versions, key=vkey)
+    own = sorted({v for v in move_versions
+                  if (v in clash_versions or v not in keep_versions) and vkey(v) >= vkey(low)}
+                 | set(clash_versions), key=vkey)
+    mapping, last = {}, floor
+    for v in own:
+        new = max(bump_patch(last), v, key=vkey)
+        if new != v:
+            mapping[v] = new
+        last = new
+    return mapping
 
 
 # --- merge: git ----------------------------------------------------------------
@@ -407,48 +740,147 @@ def stage(root, n, path):
     return cp.stdout if cp.returncode == 0 else None
 
 
-def side_to_renumber(root, choice, mainline):
+def git_path(root, name):
+    return (root / git(root, "rev-parse", "--git-path", name).stdout.strip()).resolve()
+
+
+def rev(root, ref):
+    cp = git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", ok=None)
+    return cp.stdout.strip() if cp.returncode == 0 else None
+
+
+def operation(root):
+    """(jenis, commit sisi mereka, jumlah commit branch yang di-rebase | None)."""
+    for folder in ("rebase-merge", "rebase-apply"):
+        state = git_path(root, folder)
+        if state.is_dir():
+            count = None
+            try:
+                onto = (state / "onto").read_text().strip()
+                orig = (state / "orig-head").read_text().strip()
+                cp = git(root, "rev-list", "--count", f"{onto}..{orig}", ok=None)
+                count = int(cp.stdout.strip()) if cp.returncode == 0 else None
+            except (OSError, ValueError):
+                pass
+            return "rebase", rev(root, "REBASE_HEAD"), count
+    for kind, ref in (("merge", "MERGE_HEAD"), ("cherry-pick", "CHERRY_PICK_HEAD")):
+        sha = rev(root, ref)
+        if sha:
+            return kind, sha, None
+    return None, None, None
+
+
+def side_to_renumber(root, choice, mainline, kind, theirs):
     """'ours' | 'theirs' + catatan. Sisi yang BUKAN bagian garis utama dinomori ulang."""
     if choice in ("ours", "theirs"):
         return choice, f"sisi yang dinomori ulang ditetapkan --renumber {choice}"
-    theirs = None
-    for ref in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD"):
-        cp = git(root, "rev-parse", "--verify", "--quiet", ref, ok=None)
-        if cp.returncode == 0:
-            theirs = cp.stdout.strip()
-            break
-    candidates = [mainline] if mainline else []
-    if not candidates:
+    if kind == "rebase":
+        return "theirs", "rebase: commit branch yang sedang dipasang (theirs) yang dinomori ulang"
+    if mainline:
+        candidates = [mainline]
+    else:
         cp = git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", ok=None)
         candidates = ([cp.stdout.strip()] if cp.returncode == 0 else []) + ["main", "master"]
-    main = next((c for c in candidates
-                 if git(root, "rev-parse", "--verify", "--quiet", f"{c}^{{commit}}", ok=None).returncode == 0),
-                None)
-    if not theirs or not main:
-        return "theirs", ("garis utama tak dikenali — sisi mereka dinomori ulang; "
-                          "bila keliru ulangi dengan --renumber ours atau --mainline <ref>")
+    mains = [c for c in dict.fromkeys(candidates) if rev(root, c)]
+    if not theirs or not mains:
+        return "theirs", ("garis utama tak dikenali — sisi theirs dinomori ulang; bila keliru "
+                          "ulangi dengan --renumber ours atau --mainline <ref>")
 
     def on_main(commit):
-        return git(root, "merge-base", "--is-ancestor", commit, main, ok=None).returncode == 0
+        # `main` lokal yang belum di-push ada di depan origin/main: cukup leluhur salah satunya.
+        return any(git(root, "merge-base", "--is-ancestor", commit, m, ok=None).returncode == 0
+                   for m in mains)
 
     if on_main(theirs) and not on_main("HEAD"):
-        return "ours", f"sisi mereka bagian dari {main}: sisi kita yang dinomori ulang"
-    return "theirs", f"garis utama = {main}: sisi mereka yang dinomori ulang"
+        return "ours", f"sisi theirs bagian dari garis utama ({', '.join(mains)}): sisi ours dinomori ulang"
+    return "theirs", f"garis utama = {', '.join(mains)}: sisi theirs dinomori ulang"
+
+
+def describe(root, sha):
+    if not sha:
+        return "?"
+    names = git(root, "for-each-ref", "--points-at", sha, "--format=%(refname:short)", "refs/heads",
+                ok=None).stdout.split()
+    return names[0] if names else sha[:10]
+
+
+def merge_file(ours, base, theirs):
+    """`git merge-file` atas tiga teks -> hasil bila bersih, else None."""
+    with tempfile.TemporaryDirectory(prefix="psm-merge-") as td:
+        paths = []
+        for tag, text in (("ours", ours), ("base", base), ("theirs", theirs)):
+            p = Path(td) / tag
+            p.write_bytes(enc(text))
+            paths.append(str(p))
+        cp = subprocess.run(["git", "merge-file", "-p", *paths], capture_output=True)
+    return dec(cp.stdout) if cp.returncode == 0 else None
+
+
+def version_only(root, path, target, pattern):
+    """Konflik yang hilang begitu ketiga sisi memakai versi `target` -> teks, else None."""
+    b, o, t = stage(root, 1, path), stage(root, 2, path), stage(root, 3, path)
+    if o is None or t is None:
+        return None
+    o, t = set_version(o, target, pattern), set_version(t, target, pattern)
+    if o == t:
+        return o
+    return merge_file(o, set_version(b, target, pattern), t) if b is not None else None
+
+
+def digest(text):
+    return hashlib.sha256(enc(text)).hexdigest()
 
 
 def cmd_merge(args):
-    root, rel, name = locate(args.module_path)
-    unmerged = [p for p in git(root, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if p]
-    report = {"status": "nothing_to_resolve", "resolved": [], "unresolved": [], "remaining": [],
-              "renumbered": None, "version": None, "notes": []}
+    root, rel, name, prefix = locate(args.module_path)
+    kind, theirs_sha, rebase_count = operation(root)
+    report = {"status": "nothing_to_resolve", "operation": kind, "sides": None, "resolved": [],
+              "unresolved": [], "awaiting_add": [], "remaining": [], "renumbered": [],
+              "version": None, "notes": []}
+    if kind == "rebase" and rebase_count != 1:
+        report["status"] = "rebase_multi_commit"
+        report["notes"].append(
+            f"branch yang di-rebase punya {rebase_count if rebase_count is not None else 'beberapa'} "
+            "commit: sesudah penomoran ulang, commit berikutnya menempel ke skrip upgrade yang "
+            "salah. Batalkan (`git rebase --abort`) lalu gabungkan dengan `git merge`, atau "
+            "jadikan satu commit dulu")
+        emit(report)
+        return 1
+    unmerged = unmerged_paths(root)
     if not unmerged:
+        if kind is None:
+            report["notes"].append("tak ada merge/rebase yang sedang berhenti di checkout ini — "
+                                   "jalankan di folder tempat git berhenti")
         emit(report)
         return 0
-    writes, adds = {}, []          # path -> teks ; path yang di-`git add`
-    main_file = f"{rel}/{name}.php"
-    context_suffix = f"_bmad/psm/memory/projects/{name}.md"
-    upgrade_prefix = f"{rel}/upgrade/"
-    final_version = None
+    if kind == "rebase":
+        report["sides"] = {"ours": "tujuan rebase (garis yang sudah ada)",
+                           "theirs": f"commit branch yang di-rebase ({describe(root, theirs_sha)})"}
+    else:
+        report["sides"] = {"ours": f"checkout ini ({current_branch(root) or 'HEAD'})",
+                           "theirs": f"yang digabungkan ({describe(root, theirs_sha)})"}
+    labels = tuple(f" — {report['sides'][k]}" for k in ("ours", "theirs"))
+
+    main_file, config_xml = f"{prefix}{name}.php", f"{prefix}config.xml"
+    context_rel = f"_bmad/psm/memory/projects/{name}.md"
+    upgrade_prefix = f"{prefix}upgrade/"
+    writes, adds, removes = {}, [], []   # path -> teks ; path yang di-`git add` ; path dihapus
+    handled = set()
+
+    # Penjaga suntingan tangan: file psm yang sudah berubah sejak git/skrip ini menulisnya.
+    state_path = git_path(root, "psm-parallel-merge.json")
+    state = load_json(state_path.read_text(encoding="utf-8")) if state_path.is_file() else None
+    written = state.get("written", {}) if isinstance(state, dict) and state.get("head") == theirs_sha else {}
+    new_written = {}
+
+    def hand_edited(path):
+        target = root / path
+        if not target.is_file():
+            return False
+        work = read_file(target)
+        if path in written:
+            return digest(work) != written[path]
+        return not GIT_MARKER_RE.search(work)
 
     def done(path, text):
         writes[path] = text
@@ -458,117 +890,183 @@ def cmd_merge(args):
     def left(path, text, why):
         if text is not None:
             writes[path] = text
+            new_written[path] = digest(text)
         report["unresolved"].append({"path": path, "why": why})
 
+    def settle(path, text, bad):
+        left(path, text, "; ".join(bad)) if bad else done(path, text)
+
+    def merge_context_file(path, b, o, t):
+        with tempfile.TemporaryDirectory(prefix="psm-merge-") as td:
+            files = {}
+            for tag, text in (("base", b), ("ours", o), ("theirs", t)):
+                if text is not None:
+                    files[tag] = Path(td) / f"{tag}.md"
+                    files[tag].write_bytes(enc(text))
+            out = Path(td) / "out.md"
+            cp = subprocess.run([sys.executable, str(CONTEXT_SCRIPT), "merge", "--base",
+                                 str(files["base"]) if "base" in files else "-", "--ours",
+                                 str(files["ours"]), "--theirs", str(files["theirs"]),
+                                 "-o", str(out)], capture_output=True, text=True)
+            merged = read_file(out) if out.is_file() else None
+        info = load_json(cp.stdout) or {}
+        if cp.returncode not in (0, 1) or merged is None:
+            return left(path, None, f"ps-module-context.py merge gagal: {cp.stderr.strip()}")
+        merged = like_eol(merged, o)
+        if info.get("fact_conflicts"):
+            report["notes"].append(f"{path}: {len(info['fact_conflicts'])} fakta diubah kedua sisi "
+                                   "atau dihapus satu sisi — periksa lewat reconcile")
+        if info.get("prose_merged"):
+            report["notes"].append(f"{path}: seksi {', '.join(info['prose_merged'])} diubah kedua "
+                                   "sisi; kedua isinya dipertahankan — baca ulang seksi itu")
+        if info.get("multistore_one_sided"):
+            report["notes"].append(
+                f"{path}: hanya satu sisi mencatat keputusan multistore; nilai gabungan = "
+                f"{info.get('multistore')}. Fungsi sisi lain dirancang di bawah nilai sebelumnya — "
+                "tinjau lewat references/multistore.md")
+        if cp.returncode == 1:
+            return left(path, merged, "kedua sisi mencatat nilai multistore berbeda — tanyakan ke "
+                                      "pengguna, tulis lewat ps-module-context.py multistore-set, "
+                                      "lalu git add")
+        done(path, merged)
+
+    simple = {f"{prefix}{PLAN_MD}": lambda b, o, t: merge_plan_md(b, o, t, labels, report["notes"]),
+              f"{prefix}{PLAN_JSON}": lambda b, o, t: merge_plan_json(b, o, t, report["notes"]),
+              f"{prefix}{FACTS_JSON}": merge_facts_json,
+              f"{prefix}{ARCHIVE_JSON}": merge_archive_json,
+              f"{prefix}{ARCHIVE_MD}": lambda b, o, t: (merge_log_text(b, o, t), []),
+              f"{prefix}{MEMLOG}": lambda b, o, t: (merge_memlog(b, o, t), [])}
+    clashes = {}  # versi -> path skrip upgrade yang dibuat kedua sisi
     for path in unmerged:
-        b, o, t = stage(root, 1, path), stage(root, 2, path), stage(root, 3, path)
+        is_context = path == context_rel or path.endswith("/" + context_rel)
         upgrade = UPGRADE_RE.match(path[len(upgrade_prefix):]) if path.startswith(upgrade_prefix) else None
+        if not (path in simple or is_context or upgrade):
+            continue  # file utama & config.xml ditangani di bawah; sisanya konflik kode
+        b, o, t = stage(root, 1, path), stage(root, 2, path), stage(root, 3, path)
         if o is None or t is None:  # dihapus di satu sisi: bukan urusan skrip ini
-            report["remaining"].append(path)
-        elif path == f"{rel}/{PLAN_MD}":
-            text, bad = merge_plan_md(b, o, t)
-            (left(path, text, "; ".join(bad)) if bad else done(path, text))
-        elif path == f"{rel}/{PLAN_JSON}":
-            text, bad = merge_plan_json(b, o, t)
-            (left(path, text, "; ".join(bad)) if bad else done(path, text))
-        elif path == f"{rel}/{MEMLOG}":
-            done(path, merge_memlog(b, o, t))
-        elif path == context_suffix or path.endswith("/" + context_suffix):
-            with tempfile.TemporaryDirectory(prefix="psm-merge-") as td:
-                files = {}
-                for tag, text in (("base", b), ("ours", o), ("theirs", t)):
-                    if text is not None:
-                        files[tag] = Path(td) / f"{tag}.md"
-                        files[tag].write_text(text, encoding="utf-8")
-                out = Path(td) / "out.md"
-                cp = subprocess.run([sys.executable, str(CONTEXT_SCRIPT), "merge", "--base",
-                                     str(files["base"]) if "base" in files else "-", "--ours",
-                                     str(files["ours"]), "--theirs", str(files["theirs"]),
-                                     "-o", str(out)], capture_output=True, text=True)
-                merged = out.read_text(encoding="utf-8") if out.is_file() else None
-            try:
-                info = json.loads(cp.stdout) if cp.stdout.strip() else {}
-            except ValueError:
-                info = {}
-            if cp.returncode == 0 and merged is not None:
-                done(path, merged)
-                if info.get("fact_conflicts"):
-                    report["notes"].append(f"{path}: {len(info['fact_conflicts'])} fakta diubah kedua "
-                                           "sisi ('sejak' terbaru dipakai) — reconcile akan memeriksanya")
-            elif cp.returncode == 1 and merged is not None:
-                left(path, merged, "kedua branch mencatat nilai multistore berbeda — tanyakan ke "
-                                   "pengguna, tulis lewat ps-module-context.py multistore-set, lalu git add")
-            else:
-                left(path, None, f"ps-module-context.py merge gagal: {cp.stderr.strip()}")
-        elif upgrade and b is None:
-            old = upgrade.group(1)
-            side, note = side_to_renumber(root, args.renumber, args.mainline)
-            keep, move = (t, o) if side == "ours" else (o, t)
-            known = [old] + [m.group(1) for p in (root / rel / "upgrade").glob("upgrade-*.php")
-                             for m in [UPGRADE_RE.match(p.name)] if m]
-            for text in (stage(root, 2, main_file), stage(root, 3, main_file),
-                         (root / main_file).read_text(encoding="utf-8", errors="replace")
-                         if (root / main_file).is_file() else None):
-                if version_of(text):
-                    known.append(version_of(text))
-            new = bump_patch(max(known + ([final_version] if final_version else []), key=vkey))
+            continue
+        if upgrade:
+            if b is None:
+                handled.add(path)
+                if hand_edited(path):
+                    report["awaiting_add"].append(path)
+                else:
+                    clashes[upgrade.group(1)] = (path, o, t)
+            continue
+        handled.add(path)
+        if hand_edited(path):
+            report["awaiting_add"].append(path)
+            if path in written:
+                new_written[path] = written[path]
+        elif is_context:
+            merge_context_file(path, b, o, t)
+        else:
+            settle(path, *simple[path](b, o, t))
+
+    # Skrip upgrade bernomor sama di kedua sisi: sisi yang masuk belakangan dinomori ulang.
+    final_version = None
+    keep_main = move_main = None
+    if clashes:
+        side, note = side_to_renumber(root, args.renumber, args.mainline, kind, theirs_sha)
+        report["notes"].append(note)
+        move_ref, keep_ref = ("HEAD", theirs_sha) if side == "ours" else (theirs_sha, "HEAD")
+
+        def versions_in(ref):
+            if not ref:
+                return set()
+            names = git(root, "ls-tree", "--name-only", ref, upgrade_prefix, ok=None).stdout.splitlines()
+            return {m.group(1) for n in names for m in [UPGRADE_RE.match(posixpath.basename(n))] if m}
+
+        def main_version(ref):
+            return version_of(git(root, "show", f"{ref}:{main_file}", ok=None).stdout) if ref else None
+
+        keep_versions, move_versions = versions_in(keep_ref), versions_in(move_ref)
+        keep_main, move_main = main_version(keep_ref), main_version(move_ref)
+        floor = max([*keep_versions, *clashes, *([keep_main] if keep_main else [])], key=vkey)
+        mapping = plan_renumber(set(clashes), move_versions, keep_versions, floor)
+        for old in sorted(mapping, key=vkey):
+            new, old_path = mapping[old], f"{upgrade_prefix}upgrade-{old}.php"
             new_path = f"{upgrade_prefix}upgrade-{new}.php"
-            moved = move.replace(f"upgrade_module_{old.replace('.', '_')}",
-                                 f"upgrade_module_{new.replace('.', '_')}")
-            done(path, keep)
+            if old in clashes:
+                _path, o, t = clashes[old]
+                keep, move = (t, o) if side == "ours" else (o, t)
+                done(old_path, keep)
+            elif (root / old_path).is_file():
+                move = read_file(root / old_path)
+                removes.append(old_path)
+            else:
+                continue  # skrip sisi itu yang tak ikut ke pohon kerja (mis. cherry-pick)
+            moved = rename_upgrade(move, old, new)
             writes[new_path] = moved
             adds.append(new_path)
-            final_version = new
-            report["renumbered"] = {"from": old, "to": new, "side": side, "kept": path, "file": new_path}
-            report["notes"].append(note)
+            report["renumbered"].append({"from": old, "to": new, "file": new_path, "side": side})
             if f"upgrade_module_{new.replace('.', '_')}" not in moved:
                 report["notes"].append(f"{new_path}: fungsi upgrade_module_{old.replace('.', '_')} tak "
                                        "ditemukan — namai fungsinya sendiri")
-        else:
-            report["remaining"].append(path)
+        removes = [p for p in removes if p not in writes]
+        tops = [*mapping.values(), *([keep_main] if keep_main else []),
+                *([mapping.get(move_main, move_main)] if move_main else [])]
+        final_version = max(tops, key=vkey) if tops else None
 
-    # Versi module: file utama yang bentrok hanya di baris versi, lalu versi hasil penomoran ulang.
-    if main_file in report["remaining"]:
-        o, t = stage(root, 2, main_file), stage(root, 3, main_file)
-        vo, vt = version_of(o), version_of(t)
-        if vo and vt and set_version(o, "0") == set_version(t, "0"):
-            top = max([vo, vt] + ([final_version] if final_version else []), key=vkey)
-            report["remaining"].remove(main_file)
-            done(main_file, set_version(o, top))
-            final_version = top
-        elif final_version:
-            report["notes"].append(f"{main_file} masih konflik: saat menyelesaikannya set "
-                                   f"$this->version ke '{final_version}'")
-    elif final_version and (root / main_file).is_file():
-        text = (root / main_file).read_text(encoding="utf-8", errors="replace")
-        cur = version_of(text)
-        if cur and vkey(cur) < vkey(final_version):
-            writes[main_file] = set_version(text, final_version)
-            adds.append(main_file)
-    config_xml = f"{rel}/config.xml"
-    if final_version and config_xml not in unmerged and (root / config_xml).is_file():
-        text = (root / config_xml).read_text(encoding="utf-8", errors="replace")
-        m = CONFIG_VERSION_RE.search(text)
-        if m and vkey(m.group(2)) < vkey(final_version):
-            writes[config_xml] = set_version(text, final_version, CONFIG_VERSION_RE)
-            adds.append(config_xml)
+    # Versi module di file utama dan config.xml.
+    for path, pattern, what in ((main_file, VERSION_RE, "$this->version"),
+                                (config_xml, CONFIG_VERSION_RE, "<version>")):
+        if path in unmerged:
+            if hand_edited(path):
+                handled.add(path)
+                report["awaiting_add"].append(path)
+                continue
+            sides = [version_of(stage(root, n, path), pattern) for n in (2, 3)]
+            target = max([v for v in [*sides, final_version] if v], key=vkey, default=None)
+            text = version_only(root, path, target, pattern) if target else None
+            if text is None or version_of(text, pattern) != target:
+                if target:  # konflik lain di file itu, atau versinya bukan nilai literal
+                    report["notes"].append(f"{path} masih konflik: saat menyelesaikannya set {what} "
+                                           f"ke '{target}'")
+                continue
+            handled.add(path)
+            done(path, text)
+            if path == main_file:
+                final_version = target
+        elif final_version and (root / path).is_file():
+            text = read_file(root / path)
+            cur = version_of(text, pattern)
+            if cur is None:
+                report["unresolved"].append({"path": path, "why": f"{what} tak terbaca sebagai nilai "
+                                             f"literal — set versi module ke '{final_version}' sendiri"})
+            elif vkey(cur) < vkey(final_version):
+                writes[path] = set_version(text, final_version, pattern)
+                adds.append(path)
+
     report["version"] = final_version
+    report["remaining"] = [p for p in unmerged if p not in handled]
     if report["renumbered"]:
-        report["notes"].append("rencana, konteks module dan spec yang menyebut "
-                               f"upgrade-{report['renumbered']['from']}.php milik sisi yang dinomori "
-                               "ulang perlu disesuaikan (reconcile konteks akan menandainya)")
-    report["status"] = "resolved" if not report["unresolved"] and not report["remaining"] else "partial"
+        olds = ", ".join(f"upgrade-{r['from']}.php" for r in report["renumbered"])
+        report["notes"].append(f"rencana, konteks module dan spec sisi yang dinomori ulang masih "
+                               f"menyebut {olds}: sesuaikan ke nomor baru (reconcile konteks tak "
+                               "menandainya — nama lama kini milik fungsi sisi lain)")
+    if report["awaiting_add"]:
+        report["notes"].append("awaiting_add: sudah disunting sejak ditulis git/skrip ini, tak "
+                               "ditimpa — `git add` bila isinya sudah benar")
+    clean = not (report["unresolved"] or report["remaining"] or report["awaiting_add"])
+    report["status"] = "resolved" if clean else "partial"
     if not args.dry_run:
         for path, text in writes.items():
-            target = root / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        if adds:
-            git(root, "add", "--", *dict.fromkeys(adds))
+            write_file(root / path, text)
+        for path in removes:
+            (root / path).unlink(missing_ok=True)
+        staged = [p for p in dict.fromkeys(adds + removes)
+                  if not any(u["path"] == p for u in report["unresolved"])]
+        if staged:
+            git(root, "add", "-A", "--", *staged)
+        if new_written:
+            write_file(state_path, json.dumps({"head": theirs_sha, "written": new_written}))
+        else:
+            state_path.unlink(missing_ok=True)
     else:
         report["dry_run"] = True
     emit(report)
-    return 0 if report["status"] == "resolved" else 1
+    return 0 if clean else 1
 
 
 def main(argv=None):
@@ -579,13 +1077,18 @@ def main(argv=None):
     ps = sub.add_parser("start", help="buat worktree + branch untuk satu fungsi")
     ps.add_argument("module_path")
     ps.add_argument("--name", required=True, help="nama pendek fungsi (slug), jadi nama branch & folder")
+    ps.add_argument("--function", help="nama fungsi milik worktree ini, persis seperti di rencana "
+                    "bila sudah direncanakan (default: --name)")
     ps.add_argument("--base", help="commit awal (default HEAD)")
-    ps.add_argument("--dir", help="folder worktree (default: <repo>-<module>-<slug> di sebelah repo)")
+    ps.add_argument("--dir", help="folder worktree (default: <repo>-<module>-<slug> di sebelah "
+                    "checkout utama)")
     ps.add_argument("--allow-dirty", action="store_true",
                     help="lanjut walau module punya perubahan belum di-commit")
+    ps.add_argument("--over-limit", action="store_true",
+                    help=f"lanjut walau sudah ada {MAX_SESSIONS} worktree paralel untuk module ini")
     ps.add_argument("--dry-run", action="store_true")
     ps.set_defaults(func=cmd_start)
-    pc = sub.add_parser("check", help="cek tumpang-tindih rencana dengan worktree lain")
+    pc = sub.add_parser("check", help="keadaan paralel module: pemilik, tumpang-tindih, merge")
     pc.add_argument("module_path")
     pc.set_defaults(func=cmd_check)
     pm = sub.add_parser("merge", help="selesaikan konflik file psm saat merge/rebase")

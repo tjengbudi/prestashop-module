@@ -545,6 +545,43 @@ def merge_cases():
         ok &= check("merge: prosa diubah dua sisi -> kedua baris ada, seksinya dilaporkan",
                     code == 0 and "Prefix tabel: bw_" in text and "Namespace: Bw" in text
                     and rep["prose_merged"] == ["konvensi"])
+        code, rep, text, _ = merge(td, doc(keputusan=[ya]), doc(keputusan=[ya]), doc(keputusan=[ya, tidak]))
+        ok &= check("merge: satu sisi saja memutuskan dan nilai bergeser -> multistore_one_sided",
+                    code == 0 and rep["multistore_one_sided"] is True)
+        code, rep, text, _ = merge(td, doc(), doc(keputusan=[ya, tidak]), doc(keputusan=[tidak, ya]))
+        ok &= check("merge: nilai TERAKHIR tiap sisi yang dibandingkan (ya,tidak vs tidak,ya) -> konflik",
+                    code == 1 and rep["multistore_conflict"] is True)
+        code, rep, text, _ = merge(td, doc(), doc(keputusan=[ya, tidak]), doc(keputusan=[tidak]))
+        ok &= check("merge: nilai terakhir kedua sisi sama -> bersih",
+                    code == 0 and rep["multistore_conflict"] is False and rep["multistore_one_sided"] is False)
+
+        ready = "- (event by psm-validate) validate: ready"
+        code, rep, text, _ = merge(td, doc(jurnal=["- (note) awal", ready]),
+                                   doc(jurnal=["- (note) awal", ready, "- (event) QR", ready]),
+                                   doc(jurnal=["- (note) awal", ready, "- (event) PDF", ready, "- (event) PDF revisi", ready]))
+        ok &= check("merge: entri jurnal yang berulang tak hilang",
+                    code == 0 and text.count(ready) == 4 and text.count("- (note) awal") == 1
+                    and text.index("- (event) QR") < text.index("- (event) PDF") < text.index("PDF revisi"))
+        fence_o = ["_petunjuk_", "Service kita:", "```php", "$a = new QrService();", "```"]
+        fence_t = ["_petunjuk_", "Service mereka:", "```php", "$b = new PdfService();", "```"]
+        code, rep, text, _ = merge(td, doc(), doc(konvensi=fence_o), doc(konvensi=fence_t))
+        ok &= check("merge: blok kode kedua sisi utuh (pagar tak hilang)",
+                    code == 0 and text.count("```php") == 2 and text.count("```") == 4
+                    and "Service mereka:\n```php\n$b = new PdfService();\n```" in text)
+        same = ["_petunjuk_", "Prefix tabel: bw_"]
+        code, rep, text, _ = merge(td, doc(), doc(konvensi=same), doc(konvensi=same + ["Namespace: Bw"]))
+        ok &= check("merge: blok yang ditambahkan kedua sisi persis sama masuk sekali",
+                    code == 0 and text.count("Prefix tabel: bw_") == 1 and "Namespace: Bw" in text)
+        code, rep, text, _ = merge(td, doc(fakta=[fact("a.php")]), doc(),
+                                   doc(fakta=[fact("a.php", status="retired", sejak="2026-03-01")]))
+        ok &= check("merge: fakta dihapus satu sisi dan diubah sisi lain -> dipertahankan dan dilaporkan",
+                    code == 0 and "status=retired" in text and len(rep["fact_conflicts"]) == 1
+                    and "dihapus" in rep["fact_conflicts"][0]["why"])
+        r = run("merge", "--base", "-", "--ours", str(Path(td) / "ours.md"), "--theirs",
+                str(Path(td) / "theirs.md"), "-o", str(Path(td) / "tak-ada" / "out.md"))
+        ok &= check("merge: folder keluaran tak ada -> rc=2, bukan traceback",
+                    r.returncode == 2 and "Traceback" not in r.stderr)
+
         code, rep, text, _ = merge(td, None, doc(jurnal=["- (note) kita"]), doc(jurnal=["- (note) mereka"]))
         ok &= check("merge: tanpa dasar (file dibuat di dua branch) -> gabungan keduanya",
                     code == 0 and "- (note) kita" in text and "- (note) mereka" in text)

@@ -78,7 +78,7 @@ def write(root, files):
     for rel, text in files.items():
         p = Path(root) / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8")
+        p.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
 
 
 BASE_ITEM = ("Banner", "diterapkan", {"insert_files": ["mymod.php"], "add_hooks": ["displayHome"]})
@@ -89,7 +89,9 @@ def make_repo(td):
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
     write(root, {
-        ".gitignore": "_bmad/custom/*.user.toml\n",
+        ".gitignore": "_bmad/custom/*.user.toml\n.claude/settings.local.json\nmodules/mymod/vendor/\n",
+        ".claude/settings.local.json": "{}\n",
+        f"{REL}/vendor/autoload.php": "<?php\n",
         "_bmad/config.toml": "[modules.psm]\n",
         "_bmad/custom/config.user.toml": "[modules.psm]\ncommunication_language = \"Indonesia\"\n",
         f"{REL}/mymod.php": main_php("1.1.0"),
@@ -137,6 +139,30 @@ def read(root, rel):
     return (Path(root) / rel).read_text(encoding="utf-8")
 
 
+def commit_on(root, branch, files, msg="ubah", new_from=None):
+    """Satu commit berisi `files` di `branch` (dibuat dari `new_from` bila diberi), lalu kembali ke main."""
+    git(root, "checkout", "-q", *(["-b", branch, new_from] if new_from else [branch]))
+    write(root, files)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", msg)
+    git(root, "checkout", "-q", "main")
+
+
+def upgrade_php(version, owner, body="return true;"):
+    return f"<?php\n// milik {owner}\nfunction upgrade_module_{version.replace('.', '_')}($m) {{ {body} }}\n"
+
+
+def unmerged(root):
+    return git(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("ps_parallel", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_start():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -153,7 +179,19 @@ def test_start():
                     and git(target, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "psm/mymod/qr")
         ok &= check("start: setelan pribadi yang di-gitignore ikut disalin",
                     (target / "_bmad/custom/config.user.toml").is_file()
-                    and out["copied"] == ["_bmad/custom/config.user.toml"])
+                    and (target / ".claude/settings.local.json").is_file()
+                    and out["copied"] == ["_bmad/custom/config.user.toml", ".claude/settings.local.json"])
+        ok &= check("start: isi ter-gitignore yang tak ikut (vendor/) dilaporkan",
+                    f"{REL}/vendor/" in out["ignored_not_copied"] and not (target / REL / "vendor").exists())
+        rc, st, _ = run("check", target / REL)
+        ok &= check("start: fungsi milik worktree tercatat (default = --name) dan terbaca dari worktree itu",
+                    out["function"] == "qr" and st["own"]["function"] == "qr" and st["sessions"] == ["psm/mymod/qr"])
+        rc, out, _ = run("start", target / REL, "--name", "anak")
+        ok &= check("start dari dalam branch paralel tanpa --base -> exit 1, tak dibuat",
+                    rc == 1 and out["status"] == "on_parallel_branch" and not (Path(td) / "shop-mymod-anak").exists())
+        rc, out, _ = run("start", target / REL, "--name", "anak", "--base", "main", "--dry-run")
+        ok &= check("start dari worktree dengan --base: folder tetap di sebelah checkout utama",
+                    rc == 0 and out["worktree"] == str(Path(td).resolve() / "shop-mymod-anak"))
         rc, _, err = run("start", root / REL, "--name", "qr")
         ok &= check("start: folder/branch sudah ada -> exit 2", rc == 2 and "sudah ada" in err)
         rc, _, _ = run("start", root / REL, "--name", "QR Dinamis")
@@ -164,6 +202,30 @@ def test_start():
                     rc == 1 and out["status"] == "dirty" and not (Path(td) / "shop-mymod-cron").exists())
         rc, out, _ = run("start", root / REL, "--name", "cron", "--allow-dirty")
         ok &= check("start --allow-dirty: tetap dibuat", rc == 0 and out["status"] == "created")
+        rc, out, _ = run("start", root / REL, "--name", "pdf", "--function", "Ekspor PDF", "--allow-dirty")
+        ok &= check("start --function: nama fungsi dicatat apa adanya",
+                    rc == 0 and git(root, "config", "branch.psm/mymod/pdf.psm-function").stdout.strip() == "Ekspor PDF")
+        rc, out, _ = run("start", root / REL, "--name", "keempat", "--allow-dirty")
+        ok &= check("start: worktree keempat untuk module yang sama -> exit 1 (limit), tak dibuat",
+                    rc == 1 and out["status"] == "limit" and len(out["sessions"]) == 3
+                    and not (Path(td) / "shop-mymod-keempat").exists())
+        rc, out, _ = run("start", root / REL, "--name", "keempat", "--allow-dirty", "--over-limit")
+        ok &= check("start --over-limit: tetap dibuat", rc == 0 and out["status"] == "created")
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        with open(root / CTX, "a", encoding="utf-8") as fh:
+            fh.write("- (note) belum di-commit\n")
+        rc, out, _ = run("start", root / REL, "--name", "qr")
+        ok &= check("start: hanya konteks module yang belum di-commit -> tetap dirty",
+                    rc == 1 and out["status"] == "dirty" and out["dirty"] == [CTX])
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        write(root, {f"{REL}/.psm-develop-plan.json": plan_json([
+            BASE_ITEM, ("QR", "direncanakan", {}), ("Pengingat", "direncanakan", {})])})
+        git(root, "commit", "-qam", "rencana dua fungsi")
+        rc, out, _ = run("start", root / REL, "--name", "qr", "--function", "qr")
+        ok &= check("start: fungsi dikenali di rencana; item terbuka lain disebut bukan miliknya",
+                    rc == 0 and out["function_in_plan"] is True and out["open_items_at_base"] == ["Pengingat"])
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "mymod").mkdir()
         rc, _, err = run("start", Path(td) / "mymod", "--name", "x")
@@ -189,8 +251,8 @@ def test_check():
         other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
         ok &= check("check: hook sama di dua rencana yang sedang dikerjakan -> tumpang-tindih, exit 1",
                     rc == 1 and out["overlap"] and out["in_flight"] == ["QR"] and other["in_flight"] == ["Pengingat"]
-                    and other["overlaps"] == [{"kind": "hook", "key": "displayPayment",
-                                               "ours": "QR", "theirs": "Pengingat"}])
+                    and {"kind": "hook", "key": "displaypayment", "ours": "QR", "theirs": "Pengingat",
+                         "routine": False} in other["overlaps"])
         ok &= check("check: item lama yang sama di kedua sisi (mymod.php milik Banner) tak dihitung",
                     all(o["key"] != "displayHome" for o in other["overlaps"]))
         cron[2]["add_hooks"] = ["actionCronJob"]
@@ -208,6 +270,84 @@ def test_check():
         other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
         ok &= check("check: worktree lain tanpa rencana -> plan_found false, bersih",
                     rc == 0 and other["plan_found"] is False)
+        write(b, {f"{REL}/.psm-develop-plan.json": "{ bukan json"})
+        rc, out, _ = run("check", a / REL)
+        other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
+        ok &= check("check: rencana worktree lain tak terbaca -> dilaporkan, exit 1 (bukan 'kosong')",
+                    rc == 1 and other["plan_unreadable"] is True and not out["overlap"])
+        write(b, {f"{REL}/.psm-develop-plan.json": json.dumps({"items": [
+            {"function": "Pengingat", "add_hooks": 5, "insert_files": "./qr.php", "add_tables": [None, 7]}]})})
+        rc, out, _ = run("check", a / REL)
+        kinds = {(o["kind"], o["key"]) for x in out["others"] for o in x["overlaps"]}
+        ok &= check("check: field bertipe salah tak membuat crash; string tunggal dan './' dinormalkan",
+                    rc == 1 and kinds == {("file", "qr.php")})
+    with tempfile.TemporaryDirectory() as td:
+        # Alur paling umum: psm-plan merencanakan dua fungsi, rencananya di-commit, baru dicabang.
+        root = make_repo(td)
+        qr = ("QR", "direncanakan", {"insert_files": ["mymod.php", "qr.php"], "add_hooks": ["displayPayment"]})
+        cron = ("Pengingat", "direncanakan", {"insert_files": ["mymod.php", "cron.php"], "add_hooks": ["DisplayPayment"]})
+        write(root, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr, cron])})
+        git(root, "commit", "-qam", "rencana dua fungsi")
+        run("start", root / REL, "--name", "qr", "--function", "QR")
+        run("start", root / REL, "--name", "cron", "--function", "pengingat")
+        a, b = Path(td) / "shop-mymod-qr", Path(td) / "shop-mymod-cron"
+        rc, out, _ = run("check", a / REL)
+        other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
+        ok &= check("check: item yang sudah direncanakan sebelum cabang dihitung lewat pemilik worktree",
+                    rc == 1 and out["own"]["function"] == "QR" and out["in_flight"] == ["QR"]
+                    and other["function"] == "pengingat" and other["in_flight"] == ["Pengingat"]
+                    and {"kind": "hook", "key": "displaypayment", "ours": "QR", "theirs": "Pengingat",
+                         "routine": False} in other["overlaps"])
+        ok &= check("check: file utama yang disentuh keduanya ditandai rutin",
+                    {"kind": "file", "key": "mymod.php", "ours": "QR", "theirs": "Pengingat",
+                     "routine": True} in other["overlaps"] and out["routine_overlap"] is True)
+        cron[2]["add_hooks"] = ["actionCronJob"]
+        write(b, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr, cron])})
+        rc, out, _ = run("check", a / REL)
+        ok &= check("check: hanya file utama yang sama -> bukan tumpang-tindih, exit 0",
+                    rc == 0 and out["overlap"] is False and out["routine_overlap"] is True)
+        rc, out, _ = run("check", root / REL)
+        ok &= check("check dari checkout utama: tak punya fungsi sendiri, melihat kedua sesi",
+                    rc == 0 and out["own"] is None and out["in_flight"] == []
+                    and sorted(out["sessions"]) == ["psm/mymod/cron", "psm/mymod/qr"])
+        write(root, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr, cron, ("pengingat stok", "direncanakan", {})])})
+        git(root, "config", "branch.psm/mymod/cron.psm-function", "Pengingat  Stok")
+        rc, out, _ = run("check", root / REL)
+        kinds = {(o["kind"], o["theirs"]) for x in out["others"] for o in x["overlaps"]}
+        ok &= check("check: fungsi baru bernama sama dengan milik worktree lain (belum ada itemnya) -> tumpang-tindih",
+                    rc == 1 and ("function", "Pengingat  Stok") in kinds)
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "mymod").mkdir()
+        rc, out, _ = run("check", Path(td) / "mymod")
+        ok &= check("check: bukan repo git -> git false, exit 0 (bukan galat)",
+                    rc == 0 and out["git"] is False and out["others"] == [])
+        rc, _, err = run("check", Path(td) / "tak-ada")
+        ok &= check("check: folder module tak ada -> exit 2", rc == 2 and "bukan folder" in err)
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        base = git(root, "rev-parse", "HEAD").stdout.strip()
+        feature(root, "psm/mymod/qr", "QR", "qr")
+        feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",))
+        for slug in ("qr", "cron"):  # seperti dibuat `start`
+            git(root, "config", f"branch.psm/mymod/{slug}.psm-module", "mymod")
+            git(root, "config", f"branch.psm/mymod/{slug}.psm-base", base)
+        rc, out, _ = run("check", root / REL)
+        ok &= check("check: branch yang belum masuk tak disebut merged", out["merged_unvalidated"] == [])
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
+        rc, out, _ = run("check", root / REL)
+        ok &= check("check: git berhenti di tengah merge -> merging true",
+                    out["merging"] is True and out["merged_unvalidated"] == ["psm/mymod/qr"])
+        run("merge", root / REL)
+        git(root, "commit", "-q", "--no-edit")
+        rc, out, _ = run("check", root / REL)
+        ok &= check("check: branch yang sudah masuk tapi belum divonis sesudah merge disebut",
+                    out["merging"] is False and out["merged_unvalidated"] == ["psm/mymod/cron", "psm/mymod/qr"])
+        with open(root / REL / ".memlog.md", "a", encoding="utf-8") as fh:
+            fh.write("- (event) pasca-merge psm/mymod/qr: ready\n")
+        rc, out, _ = run("check", root / REL)
+        ok &= check("check: baris 'pasca-merge <branch>' di memlog menutupnya",
+                    out["merged_unvalidated"] == ["psm/mymod/cron"])
     return ok
 
 
@@ -219,7 +359,9 @@ def test_merge_clean():
         feature(root, "psm/mymod/qr", "QR", "qr")
         feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",), tables=("mymod_reminder",))
         rc, out, _ = run("merge", root / REL)
-        ok &= check("merge tanpa konflik -> nothing_to_resolve", rc == 0 and out["status"] == "nothing_to_resolve")
+        ok &= check("merge tanpa merge yang berjalan -> nothing_to_resolve + petunjuk salah folder",
+                    rc == 0 and out["status"] == "nothing_to_resolve" and out["operation"] is None
+                    and any("folder tempat git berhenti" in n for n in out["notes"]))
         git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
         cp = git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
         unmerged = git(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
@@ -257,9 +399,9 @@ def test_merge_clean():
         ok &= check("skrip upgrade: yang masuk dulu tetap 1.2.0, yang belakangan jadi 1.2.1 + nama fungsinya",
                     "milik qr" in kept and "upgrade_module_1_2_0" in kept and "milik cron" in moved
                     and "upgrade_module_1_2_1(" in moved and "upgrade_module_1_2_0" not in moved
-                    and out["renumbered"] == {"from": "1.2.0", "to": "1.2.1", "side": "theirs",
-                                              "kept": f"{REL}/upgrade/upgrade-1.2.0.php",
-                                              "file": f"{REL}/upgrade/upgrade-1.2.1.php"})
+                    and out["renumbered"] == [{"from": "1.2.0", "to": "1.2.1",
+                                               "file": f"{REL}/upgrade/upgrade-1.2.1.php", "side": "theirs"}]
+                    and out["operation"] == "merge" and "psm/mymod/cron" in out["sides"]["theirs"])
         ok &= check("versi module dan config.xml ikut naik ke 1.2.1",
                     "$this->version = '1.2.1';" in read(root, f"{REL}/mymod.php")
                     and "<![CDATA[1.2.1]]>" in read(root, f"{REL}/config.xml") and out["version"] == "1.2.1")
@@ -281,7 +423,8 @@ def test_merge_directions():
         git(root, "rebase", "main", ok=False)
         rc, out, _ = run("merge", root / REL)
         ok &= check("rebase branch ke garis utama: sisi mereka (branch) yang dinomori ulang",
-                    rc == 0 and out["renumbered"]["side"] == "theirs"
+                    rc == 0 and out["renumbered"][0]["side"] == "theirs" and out["operation"] == "rebase"
+                    and "tujuan rebase" in out["sides"]["ours"]
                     and "milik qr" in read(root, f"{REL}/upgrade/upgrade-1.2.0.php")
                     and "milik cron" in read(root, f"{REL}/upgrade/upgrade-1.2.1.php"))
         cp = git(root, "rebase", "--continue", ok=False)
@@ -296,7 +439,7 @@ def test_merge_directions():
         git(root, "merge", "--no-edit", "main", ok=False)
         rc, out, _ = run("merge", root / REL)
         ok &= check("menarik garis utama ke branch: sisi kita (branch) yang dinomori ulang, bukan garis utama",
-                    rc == 0 and out["renumbered"]["side"] == "ours"
+                    rc == 0 and out["renumbered"][0]["side"] == "ours"
                     and "milik qr" in read(root, f"{REL}/upgrade/upgrade-1.2.0.php")
                     and "milik cron" in read(root, f"{REL}/upgrade/upgrade-1.2.1.php")
                     and "upgrade_module_1_2_1(" in read(root, f"{REL}/upgrade/upgrade-1.2.1.php"))
@@ -304,7 +447,7 @@ def test_merge_directions():
         git(root, "merge", "--no-edit", "main", ok=False)
         rc, out, _ = run("merge", root / REL, "--renumber", "theirs")
         ok &= check("--renumber theirs menimpa pilihan otomatis",
-                    out["renumbered"]["side"] == "theirs" and "milik cron" in read(root, f"{REL}/upgrade/upgrade-1.2.0.php"))
+                    out["renumbered"][0]["side"] == "theirs" and "milik cron" in read(root, f"{REL}/upgrade/upgrade-1.2.0.php"))
     with tempfile.TemporaryDirectory() as td:
         root = make_repo(td)
         feature(root, "psm/mymod/qr", "QR", "qr", version="1.2.0")
@@ -313,7 +456,7 @@ def test_merge_directions():
         git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
         rc, out, _ = run("merge", root / REL)
         ok &= check("nomor berbeda (1.2.0 vs 1.3.0): tak ada penomoran ulang, versi tertinggi dipakai",
-                    rc == 0 and out["renumbered"] is None and out["version"] == "1.3.0"
+                    rc == 0 and out["renumbered"] == [] and out["version"] == "1.3.0"
                     and "$this->version = '1.3.0';" in read(root, f"{REL}/mymod.php")
                     and (root / REL / "upgrade/upgrade-1.2.0.php").is_file()
                     and (root / REL / "upgrade/upgrade-1.3.0.php").is_file())
@@ -362,9 +505,7 @@ def test_merge_partial():
 def test_pure_rules():
     """Aturan tiga arah yang jarang memicu konflik git, diuji langsung."""
     ok = True
-    spec = importlib.util.spec_from_file_location("ps_parallel", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = load_script()
     base = plan_md([("Banner", "diterapkan", "banner"), ("Lama", "diterapkan", "lama")])
     archived = plan_md([("QR", "direncanakan", "qr")])          # sisi kita mengarsip dua seksi lama
     theirs = plan_md([("Banner", "diterapkan", "banner"), ("Lama", "diterapkan", "lama"),
@@ -404,12 +545,326 @@ def test_pure_rules():
     ok &= check("nomor versi: patch berikutnya, juga untuk versi dua dan empat segmen",
                 mod.bump_patch("1.2.9") == "1.2.10" and mod.bump_patch("2.0") == "2.1"
                 and mod.bump_patch("1.0.0.3") == "1.0.0.4" and max(["1.2.10", "1.2.9"], key=mod.vkey) == "1.2.10")
+    notes = []
+    text, bad = mod.merge_plan_md(base, archived, changed, notes=notes)
+    ok &= check("seksi dihapus satu sisi & diubah sisi lain: dipertahankan DAN disebut di catatan",
+                not bad and len(notes) == 1 and "Banner" in notes[0])
+    text, bad = mod.merge_plan_json(plan_json([BASE_ITEM], catatan="x"), plan_json([BASE_ITEM]),
+                                    plan_json([BASE_ITEM], catatan="x"))
+    ok &= check("json: kunci atas yang dihapus satu sisi dan tak diubah sisi lain tetap terhapus",
+                not bad and "catatan" not in json.loads(text))
+    dobel = json.dumps({"items": [{"function": "A"}, {"function": "A"}]})
+    tanpa = json.dumps({"items": [{"status": "direncanakan"}]})
+    ok &= check("json: item bernama ganda atau tanpa nama -> tak digabung diam-diam",
+                mod.merge_plan_json("{}", dobel, plan_json([BASE_ITEM]))[0] is None
+                and mod.merge_plan_json("{}", plan_json([BASE_ITEM]), tanpa)[0] is None)
+    ready = "- (event) validate: ready"
+    log = mod.merge_memlog(memlog(["- (event) awal", ready]), memlog(["- (event) awal", ready, "- (event) QR", ready]),
+                           memlog(["- (event) awal", ready, "- (event) PDF", ready, "- (event) PDF revisi", ready]))
+    ok &= check("memlog: entri yang berulang tak hilang, urutan tiap sisi utuh",
+                log.count(ready) == 4 and log.count("- (event) awal") == 1
+                and log.index("QR") < log.index("- (event) PDF") < log.index("PDF revisi"))
+    ren = mod.plan_renumber
+    ok &= check("penomoran ulang: skrip sisi itu sesudah yang bentrok ikut bergeser, urutannya tetap",
+                ren({"1.2.0"}, {"1.1.0", "1.2.0", "1.2.1"}, {"1.1.0", "1.2.0"}, "1.2.0") == {"1.2.0": "1.2.1", "1.2.1": "1.2.2"}
+                and ren({"1.2.9", "1.2.10"}, {"1.2.9", "1.2.10"}, {"1.2.9", "1.2.10"}, "1.2.10")
+                == {"1.2.9": "1.2.11", "1.2.10": "1.2.12"})
+    ok &= check("penomoran ulang: nomor yang sudah di atas urutan tak digeser; di atas versi sisi lain",
+                ren({"1.2.0"}, {"1.2.0", "1.3.0"}, {"1.2.0"}, "1.2.0") == {"1.2.0": "1.2.1"}
+                and ren({"1.2.0"}, {"1.2.0"}, {"1.2.0", "1.2.1"}, "1.2.1") == {"1.2.0": "1.2.2"})
+    ok &= check("nama fungsi upgrade: nomor lama diganti, nomor berawalan sama tak tersentuh",
+                mod.rename_upgrade("upgrade_module_1_2_0() upgrade_module_1_2_0_helper() upgrade_module_1_2_01()",
+                                   "1.2.0", "1.2.1")
+                == "upgrade_module_1_2_1() upgrade_module_1_2_1_helper() upgrade_module_1_2_01()")
+    ok &= check("versi: baris komentar tak dianggap penetapan versi; config.xml tanpa CDATA terbaca",
+                mod.set_version("    // lama: $this->version = '0.0.1';\n    $this->version = '1.2.0';\n", "1.2.1")
+                == "    // lama: $this->version = '0.0.1';\n    $this->version = '1.2.1';\n"
+                and mod.set_version("<version>1.2.0</version>", "1.2.1", mod.CONFIG_VERSION_RE) == "<version>1.2.1</version>"
+                and mod.version_of("$this->version = self::VERSION;") is None)
+    return ok
+
+
+def main3(version, a="", b="", c="", version_line=None):
+    """File utama dengan tiga wilayah berjauhan, supaya tiga branch bisa menambah method tanpa bentrok."""
+    pad = "".join(f"    // baris {i}\n" for i in range(6))
+    line = version_line or f"        $this->version = '{version}';\n"
+    return ("<?php\nclass Mymod extends Module\n{\n    public function __construct()\n    {\n"
+            f"        $this->name = 'mymod';\n{line}    }}\n{pad}    // wilayah a\n{a}{pad}"
+            f"    // wilayah b\n{b}{pad}    // wilayah c\n{c}{pad}}}\n")
+
+
+def config_xml(version, cdata=True):
+    inner = f"<![CDATA[{version}]]>" if cdata else version
+    return f"<module>\n  <name>mymod</name>\n  <version>{inner}</version>\n</module>\n"
+
+
+def bare_repo(td, files, name="shop"):
+    """Repo kecil tanpa file psm; `files` ditulis apa adanya."""
+    root = Path(td) / name
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    write(root, files)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "awal")
+    return root
+
+
+def test_merge_renumber():
+    """Penomoran ulang: urutan skrip satu branch tetap, sisi yang benar, branch ketiga, rebase."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        feature(root, "psm/mymod/qr", "QR", "qr")
+        feature(root, "psm/mymod/pdf", "PDF", "pdf", hooks=("actionPdf",))
+        commit_on(root, "psm/mymod/pdf", {
+            f"{REL}/upgrade/upgrade-1.2.1.php": upgrade_php("1.2.1", "pdf", "return 'ALTER';"),
+            f"{REL}/mymod.php": main_php("1.2.1")}, "pdf: skrip kedua")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/pdf", ok=False)
+        rc, out, _ = run("merge", root / REL)
+        first, second = read(root, f"{REL}/upgrade/upgrade-1.2.1.php"), read(root, f"{REL}/upgrade/upgrade-1.2.2.php")
+        ok &= check("branch dengan dua skrip upgrade: keduanya bergeser, urutannya tetap (1.2.0,1.2.1 -> 1.2.1,1.2.2)",
+                    rc == 0 and [(r["from"], r["to"]) for r in out["renumbered"]] == [("1.2.0", "1.2.1"), ("1.2.1", "1.2.2")]
+                    and "return 'pdf'" in first and "upgrade_module_1_2_1(" in first
+                    and "ALTER" in second and "upgrade_module_1_2_2(" in second
+                    and "milik qr" in read(root, f"{REL}/upgrade/upgrade-1.2.0.php"))
+        ok &= check("versi module mengikuti skrip terakhir (1.2.2), dan merge bisa di-commit",
+                    out["version"] == "1.2.2" and "$this->version = '1.2.2';" in read(root, f"{REL}/mymod.php")
+                    and "<![CDATA[1.2.2]]>" in read(root, f"{REL}/config.xml")
+                    and git(root, "commit", "-q", "--no-edit", ok=False).returncode == 0
+                    and not git(root, "status", "--porcelain").stdout.strip())
+    with tempfile.TemporaryDirectory() as td:
+        # Nomor sisi yang dipindah berlubang: skrip yang bergeser meninggalkan nama lamanya.
+        root = bare_repo(td, {f"{REL}/mymod.php": main_php("1.1.0"), f"{REL}/config.xml": config_xml("1.1.0")})
+        for slug, later in (("qr", "1.3.0"), ("pdf", "1.2.5")):
+            commit_on(root, f"psm/mymod/{slug}", {
+                f"{REL}/mymod.php": main_php(later), f"{REL}/config.xml": config_xml(later),
+                f"{REL}/upgrade/upgrade-1.2.0.php": upgrade_php("1.2.0", slug),
+                f"{REL}/upgrade/upgrade-{later}.php": upgrade_php(later, slug, "return 'kedua';")}, slug, new_from="main")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/pdf", ok=False)
+        rc, out, _ = run("merge", root / REL)
+        names = sorted(p.name for p in (root / REL / "upgrade").glob("*.php"))
+        ok &= check("skrip yang bergeser tak meninggalkan file bernomor lama (1.2.5 -> 1.3.2), dan terhapus di index",
+                    rc == 0 and names == ["upgrade-1.2.0.php", "upgrade-1.3.0.php", "upgrade-1.3.1.php", "upgrade-1.3.2.php"]
+                    and "kedua" in read(root, f"{REL}/upgrade/upgrade-1.3.2.php") and out["version"] == "1.3.2"
+                    and "$this->version = '1.3.2';" in read(root, f"{REL}/mymod.php")
+                    and git(root, "commit", "-q", "--no-edit", ok=False).returncode == 0
+                    and not git(root, "status", "--porcelain").stdout.strip())
+    with tempfile.TemporaryDirectory() as td:
+        origin = make_repo(td)
+        clone = Path(td) / "clone"
+        git(td, "clone", "-q", str(origin), str(clone))
+        feature(clone, "psm/mymod/qr", "QR", "qr")
+        feature(clone, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",))
+        git(clone, "merge", "-q", "--no-edit", "psm/mymod/qr")      # main lokal kini di depan origin/main
+        git(clone, "checkout", "-q", "psm/mymod/cron")
+        git(clone, "merge", "--no-edit", "main", ok=False)
+        rc, out, _ = run("merge", clone / REL)
+        ok &= check("clone dengan main lokal belum di-push: garis utama tetap dikenali (bukan origin/main saja)",
+                    rc == 0 and out["renumbered"][0]["side"] == "ours"
+                    and "milik qr" in read(clone, f"{REL}/upgrade/upgrade-1.2.0.php")
+                    and "milik cron" in read(clone, f"{REL}/upgrade/upgrade-1.2.1.php"))
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        feature(root, "psm/mymod/qr", "QR", "qr")
+        feature(root, "psm/mymod/pdf", "PDF", "pdf", hooks=("actionPdf",))
+        commit_on(root, "psm/mymod/pdf", {f"{REL}/upgrade/upgrade-1.2.0.php":
+                                          upgrade_php("1.2.0", "pdf", "pdf_seed(); return 'pdf';")}, "pdf: commit kedua")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "checkout", "-q", "psm/mymod/pdf")
+        git(root, "rebase", "main", ok=False)
+        before = unmerged(root)
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("rebase atas branch ber-commit lebih dari satu: ditolak, tak ada yang disentuh",
+                    rc == 1 and out["status"] == "rebase_multi_commit" and out["resolved"] == []
+                    and unmerged(root) == before and before
+                    and any("git merge" in n for n in out["notes"]))
+        git(root, "rebase", "--abort")
+    with tempfile.TemporaryDirectory() as td:
+        # Tiga sesi: branch ketiga bentrok dengan versi hasil penomoran ulang branch kedua.
+        root = bare_repo(td, {f"{REL}/mymod.php": main3("1.1.0"), f"{REL}/config.xml": config_xml("1.1.0")})
+        for slug, region in (("qr", "a"), ("pdf", "b"), ("csv", "c")):
+            commit_on(root, f"psm/mymod/{slug}", {
+                f"{REL}/mymod.php": main3("1.2.0", **{region: f"    public function {slug}() {{}}\n"}),
+                f"{REL}/config.xml": config_xml("1.2.0"),
+                f"{REL}/upgrade/upgrade-1.2.0.php": upgrade_php("1.2.0", slug)}, slug, new_from="main")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/pdf", ok=False)
+        rc, out, _ = run("merge", root / REL)
+        git(root, "commit", "-q", "--no-edit")
+        ok &= check("branch kedua: 1.2.0 -> 1.2.1", rc == 0 and out["version"] == "1.2.1")
+        git(root, "merge", "--no-edit", "psm/mymod/csv", ok=False)
+        stuck = unmerged(root)
+        rc, out, _ = run("merge", root / REL)
+        php = read(root, f"{REL}/mymod.php")
+        ok &= check("kontrol: branch ketiga bentrok di file utama dan config.xml hanya pada baris versi",
+                    f"{REL}/mymod.php" in stuck and f"{REL}/config.xml" in stuck)
+        ok &= check("branch ketiga: file utama & config.xml yang bentrok hanya di versi ikut selesai (1.2.2)",
+                    rc == 0 and out["status"] == "resolved" and out["version"] == "1.2.2"
+                    and "$this->version = '1.2.2';" in php and all(f"function {x}()" in php for x in ("qr", "pdf", "csv"))
+                    and "<![CDATA[1.2.2]]>" in read(root, f"{REL}/config.xml") and "<<<<<<<" not in php
+                    and "milik csv" in read(root, f"{REL}/upgrade/upgrade-1.2.2.php")
+                    and git(root, "commit", "-q", "--no-edit", ok=False).returncode == 0)
+    with tempfile.TemporaryDirectory() as td:
+        # Versi bukan nilai literal: skrip tak boleh mengaku sudah menaikkannya.
+        const = "        $this->version = self::VERSION;\n"
+        root = bare_repo(td, {f"{REL}/mymod.php": main3("", version_line=const).replace(
+                                  "{\n    public function __construct", "{\n    const VERSION = '1.1.0';\n    public function __construct"),
+                              f"{REL}/config.xml": config_xml("1.1.0", cdata=False)})
+        for slug in ("qr", "pdf"):
+            commit_on(root, f"psm/mymod/{slug}", {
+                f"{REL}/mymod.php": read(root, f"{REL}/mymod.php").replace("'1.1.0'", "'1.2.0'"),
+                f"{REL}/config.xml": config_xml("1.2.0", cdata=False),
+                f"{REL}/upgrade/upgrade-1.2.0.php": upgrade_php("1.2.0", slug)}, slug, new_from="main")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/pdf", ok=False)
+        rc, out, _ = run("merge", root / REL)
+        left = {u["path"]: u["why"] for u in out["unresolved"]}
+        ok &= check("versi lewat const: dilaporkan belum tertulis (partial), bukan 'resolved'",
+                    rc == 1 and out["status"] == "partial" and "1.2.1" in left.get(f"{REL}/mymod.php", "")
+                    and "VERSION = '1.2.0'" in read(root, f"{REL}/mymod.php"))
+        ok &= check("config.xml tanpa CDATA tetap dinaikkan",
+                    "<version>1.2.1</version>" in read(root, f"{REL}/config.xml"))
+    return ok
+
+
+def test_merge_bytes():
+    """Encoding, akhir baris, dan file biner: tak ada yang rusak, tak ada crash."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        latin = main_php("1.1.0").replace("'mymod';", "'mymod'; // M\u00f3dulo").replace("\n", "\r\n").encode("latin-1")
+        crlf = lambda text: text.replace("\n", "\r\n")
+        root = bare_repo(td, {f"{REL}/mymod.php": latin, f"{REL}/config.xml": crlf(config_xml("1.1.0")),
+                              f"{REL}/.memlog.md": crlf(memlog(["- (event) awal"])),
+                              f"{REL}/logo.png": b"\x89PNG\r\n\x1a\n" + bytes(range(256))})
+        for slug in ("qr", "pdf"):
+            commit_on(root, f"psm/mymod/{slug}", {
+                f"{REL}/mymod.php": latin.replace(b"1.1.0", b"1.2.0"),
+                f"{REL}/config.xml": crlf(config_xml("1.2.0")),
+                f"{REL}/.memlog.md": crlf(memlog(["- (event) awal", f"- (event) {slug} diterapkan"])),
+                f"{REL}/logo.png": b"\x89PNG\r\n\x1a\n" + slug.encode() + bytes(range(255, 0, -1)),
+                f"{REL}/upgrade/upgrade-1.2.0.php": crlf(upgrade_php("1.2.0", slug))}, slug, new_from="main")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/pdf", ok=False)
+        rc, out, err = run("merge", root / REL)
+        ok &= check("file biner yang bentrok tak membuat crash: masuk remaining, sisanya tetap diselesaikan",
+                    rc == 1 and "Traceback" not in err and out.get("remaining") == [f"{REL}/logo.png"]
+                    and f"{REL}/.memlog.md" in out["resolved"] and out["version"] == "1.2.1")
+        php = (root / REL / "mymod.php").read_bytes()
+        ok &= check("file utama non-UTF-8: byte aslinya utuh, hanya versi yang berubah",
+                    b"M\xf3dulo" in php and b"'1.2.1'" in php and b"\xef\xbf\xbd" not in php)
+        def only_crlf(rel):
+            raw = (root / rel).read_bytes()
+            return raw.count(b"\n") > 0 and raw.count(b"\r\n") == raw.count(b"\n")
+        ok &= check("file ber-CRLF tetap CRLF (file utama, config.xml, memlog, skrip upgrade baru)",
+                    all(only_crlf(f"{REL}/{f}") for f in ("mymod.php", "config.xml", ".memlog.md",
+                                                           "upgrade/upgrade-1.2.1.php")))
+        log = (root / REL / ".memlog.md").read_text(encoding="utf-8")
+        ok &= check("memlog ber-CRLF: entri kedua sisi ada", "qr diterapkan" in log and "pdf diterapkan" in log)
+    return ok
+
+
+def test_merge_bookkeeping():
+    """Arsip rencana, fakta rencana, jalan ulang sesudah suntingan tangan, module di akar repo."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        def extra(slug):
+            return {f"{REL}/.psm-develop-plan.archive.md":
+                        f"<!-- psm:plan-archive date=2026-02-0{1 if slug == 'qr' else 2}T10:00 label=\"{slug}\" from=.psm-develop-plan.md -->\n"
+                        f"## Lama {slug}\nStatus: diterapkan\nisi\n",
+                    f"{REL}/.psm-develop-plan.archive.json": json.dumps({"archives": [
+                        {"date": "2026-02-01T10:00", "label": slug, "plan": ".psm-develop-plan.md",
+                         "items": [{"function": f"Lama {slug}"}]}]}, indent=1) + "\n",
+                    f"{REL}/.psm-plan-facts.json": json.dumps([
+                        {"id": f"fakta-{slug}", "claim": slug, "probe": {"sh": "true"}, "expect": ""}]) + "\n"}
+        feature(root, "psm/mymod/qr", "QR", "qr")
+        commit_on(root, "psm/mymod/qr", extra("qr"))
+        feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",))
+        commit_on(root, "psm/mymod/cron", extra("cron"))
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
+        rc, out, _ = run("merge", root / REL)
+        archive = read(root, f"{REL}/.psm-develop-plan.archive.md")
+        ok &= check("arsip rencana dan fakta rencana ikut digabung, tak tersisa konflik",
+                    rc == 0 and out["status"] == "resolved" and out["remaining"] == []
+                    and "## Lama qr" in archive and "## Lama cron" in archive and "<<<<<<<" not in archive
+                    and archive.index("Lama qr") < archive.index("Lama cron")
+                    and [a["label"] for a in json.loads(read(root, f"{REL}/.psm-develop-plan.archive.json"))["archives"]] == ["qr", "cron"]
+                    and [f["id"] for f in json.loads(read(root, f"{REL}/.psm-plan-facts.json"))] == ["fakta-qr", "fakta-cron"])
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        feature(root, "psm/mymod/qr", "QR", "qr", base_section="banner diubah oleh qr", multistore="ya")
+        feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",),
+                base_section="banner diubah oleh cron", multistore="tidak")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
+        rc, out, _ = run("merge", root / REL)
+        md_path, ctx_path = root / REL / ".psm-develop-plan.md", root / CTX
+        fixed_md = "\n".join(ln for ln in md_path.read_text().splitlines()
+                             if not ln.startswith(("<<<<<<<", "=======", ">>>>>>>"))) + "\n"
+        md_path.write_text(fixed_md)
+        fixed_ctx = ctx_path.read_text() + "- 2026-03-01 \u2014 multistore=ya: keputusan pengguna sesudah merge\n"
+        ctx_path.write_text(fixed_ctx)
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("jalan ulang: file yang sudah disunting tangan tak ditimpa, dilaporkan awaiting_add",
+                    rc == 1 and md_path.read_text() == fixed_md and ctx_path.read_text() == fixed_ctx
+                    and set(out["awaiting_add"]) == {f"{REL}/.psm-develop-plan.md", CTX})
+        git(root, "add", "--", f"{REL}/.psm-develop-plan.md", CTX)
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("sesudah git add: tak ada lagi yang menunggu", rc == 0 and out["awaiting_add"] == []
+                    and out["unresolved"] == [])
+    with tempfile.TemporaryDirectory() as td:
+        root = make_repo(td)
+        feature(root, "psm/mymod/qr", "QR", "qr")
+        feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",))
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
+        by_hand = "<?php\n// digabung tangan\nfunction upgrade_module_1_2_0($m) { return 'qr+cron'; }\n"
+        write(root, {f"{REL}/upgrade/upgrade-1.2.0.php": by_hand})   # diselesaikan tangan sebelum skrip jalan
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("skrip upgrade yang sudah diselesaikan tangan (tanpa penanda git) tak ditimpa atau dinomori ulang",
+                    rc == 1 and read(root, f"{REL}/upgrade/upgrade-1.2.0.php") == by_hand
+                    and out["awaiting_add"] == [f"{REL}/upgrade/upgrade-1.2.0.php"] and out["renumbered"] == []
+                    and not (root / REL / "upgrade/upgrade-1.2.1.php").exists())
+    with tempfile.TemporaryDirectory() as td:
+        ctx = "_bmad/psm/memory/projects/mymod.md"
+        root = bare_repo(td, {"mymod.php": main_php("1.1.0"), "config.xml": config_xml("1.1.0"),
+                              ".psm-develop-plan.md": plan_md([("Banner", "diterapkan", "banner")]),
+                              ".psm-develop-plan.json": plan_json([BASE_ITEM]),
+                              ".memlog.md": memlog(["- (event) awal"]), ctx: context(jurnal=["- (note) awal"])},
+                         name="mymod")
+        for slug, fn in (("qr", "QR"), ("pdf", "PDF")):
+            commit_on(root, f"psm/mymod/{slug}", {
+                "mymod.php": main_php("1.2.0"), "config.xml": config_xml("1.2.0"),
+                "upgrade/upgrade-1.2.0.php": upgrade_php("1.2.0", slug),
+                ".psm-develop-plan.md": plan_md([("Banner", "diterapkan", "banner"), (fn, "diterapkan", slug)]),
+                ".psm-develop-plan.json": plan_json([BASE_ITEM, (fn, "diterapkan", {})]),
+                ".memlog.md": memlog(["- (event) awal", f"- (event) {fn} diterapkan"]),
+                ctx: context(jurnal=["- (note) awal", f"- (event) {fn} selesai"])}, slug, new_from="main")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/pdf", ok=False)
+        rc, out, _ = run("merge", root)
+        ok &= check("module di akar repo: semua file psm dan nomor versi tetap diselesaikan",
+                    rc == 0 and out["status"] == "resolved" and out["version"] == "1.2.1"
+                    and [i["function"] for i in json.loads(read(root, ".psm-develop-plan.json"))["items"]] == ["Banner", "QR", "PDF"]
+                    and "milik pdf" in read(root, "upgrade/upgrade-1.2.1.php")
+                    and "QR selesai" in read(root, ctx) and "PDF selesai" in read(root, ctx))
+        git(root, "commit", "-q", "--no-edit")
+        rc, out, _ = run("start", root, "--name", "csv", "--dry-run")
+        ok &= check("module di akar repo: nama module = nama checkout utama, juga dari dalam worktree",
+                    out["branch"] == "psm/mymod/csv" and out["worktree"] == str(Path(td).resolve() / "mymod-csv"))
+        run("start", root, "--name", "csv")
+        rc, out, _ = run("check", Path(td) / "mymod-csv")
+        ok &= check("module di akar repo: check dari worktree mengenali module dan pemiliknya",
+                    out["module"] == "mymod" and out["own"]["function"] == "csv")
     return ok
 
 
 def main():
     results = [test_start(), test_check(), test_merge_clean(), test_merge_directions(), test_merge_partial(),
-               test_pure_rules()]
+               test_merge_renumber(), test_merge_bytes(), test_merge_bookkeeping(), test_pure_rules()]
     print("\nSEMUA TEST LOLOS" if all(results) else "\nADA TEST GAGAL")
     return 0 if all(results) else 1
 
