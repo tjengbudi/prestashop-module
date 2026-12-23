@@ -325,8 +325,10 @@ PROJECT_CONFIG_FILES = ("config.toml", "custom/config.toml", "custom/config.user
 
 
 def stale_config_note(config_path, module_path=None):
-    """PERINGATAN bila file config BMad project (PROJECT_CONFIG_FILES) lebih baru dari salinan
-    `--config` (psm-config.json) -> None bila segar/tak terlacak. whatsappchat 2026-12-15:
+    """Alasan berhenti bila file config BMad project (PROJECT_CONFIG_FILES) lebih baru dari salinan
+    `--config` (psm-config.json) -> None bila segar/tak terlacak. Dulu hanya peringatan, dan plan
+    tetap memberi perintah untuk setelan lama (versi target yang sudah dipersempit tetap divalidasi
+    penuh). whatsappchat 2026-12-15:
     psm_incremental_classes diaktifkan 14:01, sesi terus memakai psm-config.json 12:19 -> kelas
     baru tak pernah berlaku. Project = leluhur pertama (dari --config, lalu module) yang punya
     `_bmad/config.toml`."""
@@ -337,14 +339,7 @@ def stale_config_note(config_path, module_path=None):
         cfg_mtime = cfg.stat().st_mtime
     except OSError:
         return None
-    root = None
-    for start in (cfg.resolve().parent, Path(module_path).resolve() if module_path else None):
-        for d in ([start, *start.parents] if start else []):
-            if (d / "_bmad" / "config.toml").is_file():
-                root = d
-                break
-        if root:
-            break
+    root = fl.find_project_root(cfg.resolve().parent, module_path)
     if root is None:
         return None
     newer = [(f, (root / "_bmad" / f).stat().st_mtime) for f in PROJECT_CONFIG_FILES
@@ -354,10 +349,11 @@ def stale_config_note(config_path, module_path=None):
         return None
     when = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
     files = ", ".join(f"_bmad/{f} ({when(t)})" for f, t in newer)
-    resolver = root / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py"
-    return (f"PERINGATAN: config project berubah sesudah {cfg} dibuat ({when(cfg_mtime)}): "
-            f"{files} — setelan barunya belum berlaku. Resolve ulang dulu: uv run {resolver} "
-            f"--project-root {root} > {cfg}")
+    maker = Path(__file__).resolve().parent / "ps-run-config.py"
+    return (f"error: config project berubah sesudah {cfg} dibuat ({when(cfg_mtime)}): "
+            f"{files} — setelan barunya belum berlaku di salinan itu. Buat ulang dulu: uv run {maker} "
+            f"--project-root {root} --out {cfg} (tambah --versions/--browsers/--confirmed-by yang "
+            f"sama bila salinan ini dibuat dengan flag itu)")
 
 
 def config_extra_modules(config_path):
@@ -3014,6 +3010,16 @@ def main(argv=None):
         print(f"error: --versions {', '.join(outside)} bukan versi terkonfigurasi — tiap entri "
               f"harus PERSIS salah satu dari: {', '.join(cfg_versions)}", file=sys.stderr)
         return 2
+    # `--config` salinan: basi atau melebar dari config project = berhenti, bukan peringatan.
+    stale = stale_config_note(args.config, args.module_path)
+    if stale:
+        print(stale, file=sys.stderr)
+        return 2
+    try:
+        fl.project_config_gate(args.config, args.module_path)
+    except fl.CellConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     # Canary dinilai di SETIAP panggilan plan (apa pun psm_e2e_enabled): satu normalizer.
     try:
         canary = fl.configured_canary(args.config, cfg_versions, cfg_browsers)
@@ -3227,10 +3233,6 @@ def main(argv=None):
               f"(mis. {legacy[0]}) — jangan dibaca; hasil run E2E = baris `e2e_status.cells`, "
               f"bukti = histori .jsonl per sel. Pindahkan/hapus bila tak diperlukan.",
               file=sys.stderr)
-    stale = stale_config_note(args.config, args.module_path)
-    if stale:
-        result.setdefault("warnings", []).append(stale)
-        print(stale, file=sys.stderr)
     out = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")

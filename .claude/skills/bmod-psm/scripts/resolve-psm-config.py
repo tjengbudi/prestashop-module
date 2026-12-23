@@ -11,7 +11,8 @@ mengekspansi `{project-root}`. Skill cukup membaca JSON-nya, tak mem-parse file 
 
 Di samping setelan, JSON memuat field berikut hanya saat ada yang perlu diketahui pemanggil:
 - `config_missing`         (dengan --graceful) BMad belum disiapkan; nilai = default;
-- `legacy_config_pending`  config psm 1.x masih di `_bmad/config.yaml` dan belum berlaku;
+- `legacy_config_pending`  (dengan --graceful) config psm 1.x masih di `_bmad/config.yaml` dan
+                           belum berlaku; tanpa --graceful keadaan ini exit 1;
 - `warnings`               daftar kalimat: nilai yang dinormalkan paksa, config lama tertinggal;
 - `kb_seed`                knowledge base baru saja diisi dari bibit module (atau gagal diisi).
 
@@ -26,7 +27,7 @@ Pemakaian:
   uv run resolve-psm-config.py --project-root ... --key psm_target_versions
 
 Exit: 0 selesai; 1 config BMad tak ada (tanpa --graceful) atau tak terbaca, config psm lama
-belum dipindah (mode --key), atau key tak dikenal; 2 argumen salah.
+belum dipindah (tanpa --graceful, atau mode --key), atau key tak dikenal; 2 argumen salah.
 """
 
 import argparse
@@ -294,6 +295,13 @@ def main():
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(1)
     kb_seed = None if resolved.get("config_missing") else seed_kb_once(project_root)
+    if resolved.get("legacy_config_pending") and (args.key or not args.graceful):
+        # Nilai yang keluar sekarang adalah default, bukan setelan project (versi target, bahasa,
+        # multistore): skill yang meneruskannya bekerja di luar yang dikonfigurasi. Hanya pemanggil
+        # --graceful yang menerima JSON bertanda. Perintah migrasinya sudah dicetak resolve().
+        print("Error: config psm lama belum dipindahkan; setelan project belum berlaku.",
+              file=sys.stderr)
+        sys.exit(1)
 
     if kb_seed and kb_seed["status"] == "failed":
         # Juga ke stderr: pemanggil yang mengalihkan stdout ke file tak melihat field JSON-nya.
@@ -308,12 +316,6 @@ def main():
                 f"(pilihan: {', '.join(k for k in resolved if k != 'warnings')})",
                 file=sys.stderr,
             )
-            sys.exit(1)
-        if resolved.get("legacy_config_pending"):
-            # Satu nilai tanpa JSON tak bisa membawa tanda "belum berlaku": pemanggil akan memakai
-            # default seolah itu setelan project. Peringatannya sudah dicetak resolve().
-            print(f"Error: --key {args.key} ditolak selama config psm lama belum dipindahkan.",
-                  file=sys.stderr)
             sys.exit(1)
         value = resolved[args.key]
         print("" if value is None else value)

@@ -184,7 +184,7 @@ Contoh:
   uv run scripts/ps-run-layer.py --layer e2e --module modules/mymod --session <token> \\
       --tier 0 --cells 9.1:chromium --warm --reports-dir reports --config reports/psm-config.json
   uv run scripts/ps-run-layer.py --layer flashlight --module modules/mymod \\
-      --versions 1.7.8,8.1,9.1 --reports-dir reports --config reports/psm-config.json
+      --versions 9.1 --reports-dir reports --config reports/psm-config.json
 """
 import argparse
 import contextlib
@@ -3227,6 +3227,22 @@ def main(argv=None):
     if not versions:
         log("error: --versions kosong — tak ada yang bisa dijalankan maupun divonis")
         return 2
+    # Lapis 1/2/5: sama ketatnya dengan e2e. Dulu --versions diteruskan tanpa dicocokkan dengan
+    # --config, jadi perintah ketikan tangan mem-boot versi di luar target project.
+    fl = flashlight()
+    try:
+        fl.require_config(args.config, args.reports_dir)
+        if args.config:
+            cfg_versions, _ = fl.configured_cells(args.config)
+            outside = [v for v in versions if v not in cfg_versions]
+            if outside:
+                raise fl.CellConfigError(
+                    f"--versions {', '.join(outside)} bukan versi terkonfigurasi — tiap entri harus "
+                    f"PERSIS salah satu dari: {', '.join(cfg_versions)}")
+            fl.project_config_gate(args.config, args.module)
+    except fl.CellConfigError as e:
+        log(f"error: {e}")
+        return 2
 
     extra, shot_base = split_screenshot_dir(extra)
 
@@ -3248,7 +3264,7 @@ def main(argv=None):
         shot_dir = e2e_module().run_shot_dir(shot_base)
         extra = [*extra, "--screenshot-dir", shot_dir]
     if args.config:
-        extra = [*extra, "--config", args.config]  # diteruskan apa adanya, tak divalidasi di sini
+        extra = [*extra, "--config", args.config]
 
     return run_layers(args, versions, extra, log)
 

@@ -557,7 +557,11 @@ def scan_structure_rule(rule, module_dir, main_file, target_ver=None, dev_paths=
         hits = []
         rel = str(main_file.relative_to(module_dir))
         try:
-            if mmin and vtup(mmin.group(1)) > vtup(target_ver):
+            # Target "9.1" = garis 9.1.x: min '9.1.0' mencakupnya. Tanpa disamakan panjangnya,
+            # (9, 1, 0) > (9, 1) dan kerangka ber-min persis versi target divonis menolak install.
+            lo, tv = vtup(mmin.group(1)) if mmin else (), vtup(target_ver)
+            width = max(len(lo), len(tv))
+            if mmin and lo + (0,) * (width - len(lo)) > tv + (0,) * (width - len(tv)):
                 hits.append({"file": rel, "line": 0, "snippet": f"min {mmin.group(1)} > versi target {target_ver}"})
             if mmax and mmax.group(1) != "_PS_VERSION_" and vtup(mmax.group(2)) < vtup(target_ver):
                 hits.append({"file": rel, "line": 0, "snippet": f"max {mmax.group(2)} < versi target {target_ver}"})
@@ -769,23 +773,24 @@ def main():
                   "ke root project dulu; ini path filesystem, bukan nilai config.", file=sys.stderr)
         return 2
 
-    # --config diterapkan lewat pemilik tunggalnya di ps-flashlight-run, tapi diimpor MALAS:
-    # lapis 1 adalah lapis murah tanpa Docker, dan menyeret orkestrator ke setiap run yang
-    # tak memakai --config akan membayar biaya impor untuk kemampuan yang tak dipakai.
-    # Menyalin fungsinya ke sini akan jadi implementasi kedua yang mendrift diam-diam.
-    if args.config:
-        fl_path = Path(__file__).resolve().parent / "ps-flashlight-run.py"
-        try:
-            spec = importlib.util.spec_from_file_location("ps_flashlight_run", fl_path)
-            if not (spec and spec.loader):
-                raise ImportError(f"spec tak terbentuk untuk {fl_path}")
-            _fl = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(_fl)
-        except (OSError, ImportError, SyntaxError) as e:
+    # --config dan aturan "versi target hanya dari config project" diterapkan lewat pemilik
+    # tunggalnya di ps-flashlight-run. Menyalin fungsinya ke sini akan jadi implementasi kedua
+    # yang mendrift diam-diam. Tanpa sibling itu dan tanpa --config, pindai jalan seperti dulu.
+    fl_path = Path(__file__).resolve().parent / "ps-flashlight-run.py"
+    try:
+        spec = importlib.util.spec_from_file_location("ps_flashlight_run", fl_path)
+        if not (spec and spec.loader):
+            raise ImportError(f"spec tak terbentuk untuk {fl_path}")
+        _fl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_fl)
+    except (OSError, ImportError, SyntaxError) as e:
+        if args.config:
             print(f"error: --config butuh skrip sibling {fl_path.name} ({e}) — salin folder "
                   "scripts/ utuh, atau beri --versions langsung", file=sys.stderr)
             return 2
-        _fl.apply_config_file(args, ap, args.config)
+        _fl = None
+    if _fl is not None:
+        _fl.apply_target_config(args, ap, args.module_path)
 
     module_dir = Path(args.module_path).resolve()
     if not module_dir.is_dir():

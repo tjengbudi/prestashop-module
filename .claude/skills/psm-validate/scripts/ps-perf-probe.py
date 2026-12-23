@@ -573,8 +573,7 @@ def main(argv=None):
         print(json.dumps({"probes_file": str(module_dir / PROBES_FILE), "flows": len((spec or {}).get("flows", [])),
                           "ops": n_ops, "problems": problems}, ensure_ascii=False))
         return 2 if problems else 0
-    if args.config:
-        fl.apply_config_file(args, ap, args.config)
+    fl.apply_target_config(args, ap, module_dir)
     fl.progress_init(args.progress_file, args.slow_after)
     if not fl.job_start(args, module_dir.name, "perf"):
         return 2

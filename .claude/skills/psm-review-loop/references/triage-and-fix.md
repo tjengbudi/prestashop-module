@@ -29,7 +29,7 @@ Then **verify each remaining finding against `<doc>`**. `<round-dir>/sites.md` h
 - **medium/low**:
   - an ambiguity where every reasonable reading yields the same code, data and test outcome, or where the module's existing code or an explicit statement elsewhere in the document already settles it;
   - a coverage-reach remark (a branch the stated verification scope cannot exercise) when the function's acceptance otherwise exists;
-  - **every suggestion that expands scope** (new features, cases outside the document's intent);
+  - **every suggestion that expands scope** (new features, cases outside the document's intent), including a call for shop scoping (`id_shop`, per-shop tables) in a document whose `Multistore:` line says `tidak` (that line is a settled decision, not a gap), and a call for compatibility with a PrestaShop version the document does not target (the target versions are the project's `psm_target_versions`, not the full 1.7/8/9 set);
   - style, polish, optional improvements. The adversarial reviewer must report at least ten issues, so some of its findings are quota filler. Never promote them to high. The same applies to findings inside a clearly labeled non-normative history section, unless the label is missing or misleading.
 
 The pack's *Citation problems* (a named symbol not in its cited range, a range past the end of the file) were not given to reviewers as findings. Fix each one mechanically from the line the pack names, log it as a fix, and count it in `critical_high` and `fixed`.

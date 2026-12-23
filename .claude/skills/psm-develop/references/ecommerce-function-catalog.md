@@ -14,8 +14,10 @@ existed, upserts/locks on `ps_configuration`, `getRow()` with `LIMIT`) sit next 
 
 Pertimbangan umum lintas versi: prefer **hook display/action** + **ObjectModel**
 + **Configuration** (aman semua versi). Hindari API yang dihapus PS8/9 (lihat
-ruleset psm-validate). Pertimbangkan **multistore** (`Shop::getContextShopID`),
-**multilang** (field lang di ObjectModel), dan **GDPR** sejak awal.
+ruleset psm-validate). Pertimbangkan **multilang** (field lang di ObjectModel) dan
+**GDPR** sejak awal. **Multistore** (`Shop::getContextShopID`, `id_shop`) mengikuti nilai
+multistore efektif module: dirancang hanya bila nilainya `ya`; di bawah `tidak` tiap catatan
+per-toko di katalog ini diabaikan.
 
 ## Konversi (naikkan rasio beli & AOV)
 
@@ -28,7 +30,7 @@ ruleset psm-validate). Pertimbangkan **multistore** (`Shop::getContextShopID`),
 ## Retensi (pembeli kembali)
 
 - **Loyalty / poin** — akumulasi poin per order. Hook: `actionValidateOrder`, `actionOrderStatusUpdate`. Persistensi: ObjectModel poin + tabel transaksi.
-- **Wishlist** — simpan produk favorit. Hook: `displayProductActions`; front controller untuk add/remove; ObjectModel wishlist (per customer, multishop-aware).
+- **Wishlist** — simpan produk favorit. Hook: `displayProductActions`; front controller untuk add/remove; ObjectModel wishlist (per customer; per toko bila multistore efektif `ya`).
 - **Reorder / "beli lagi"** — dari riwayat order. Hook akun pelanggan `displayCustomerAccount`.
 - **Notifikasi restock** — daftar tunggu stok. Hook: `actionUpdateQuantity`; email saat stok kembali.
 
@@ -54,7 +56,7 @@ prasyarat wajar bagi yang di atas. Dipakai saat memperdalam module pembayaran ya
 sudah ada — lihat **Lensa adjacency** di bawah.
 
 - **Transfer manual dasar** — `paymentOptions` menampilkan opsi offline; `PaymentModule::validateOrder()` membuat order pada `OrderState` custom "menunggu pembayaran". Buat `OrderState` di `install()`, simpan id-nya via `Configuration` (JANGAN hardcode id — beda per instalasi), hapus/nonaktifkan rapi di `uninstall()`.
-- **Instruksi bayar & rincian rekening dinamis** — tampilkan nomor rekening/atas nama/catatan di halaman konfirmasi & email. Hook: `displayPaymentReturn` (halaman order-confirmation module pembayaran) + `displayOrderDetail`. Data: `Configuration` bila satu rekening, ObjectModel bila banyak rekening/bank. Multistore: kunci per `id_shop`; multilang: instruksi sebagai field lang.
+- **Instruksi bayar & rincian rekening dinamis** — tampilkan nomor rekening/atas nama/catatan di halaman konfirmasi & email. Hook: `displayPaymentReturn` (halaman order-confirmation module pembayaran) + `displayOrderDetail`. Data: `Configuration` bila satu rekening, ObjectModel bila banyak rekening/bank. Multistore efektif `ya`: kunci per `id_shop`; multilang: instruksi sebagai field lang.
 - **Nominal unik / kode pembayaran per order** — tambahkan sedikit selisih atau kode referensi supaya mutasi bank bisa dicocokkan otomatis. Persistensi: ObjectModel transaksi (1 baris per order) — jangan tempel ke `$definition` Order. Hati-hati: nominal unik mengubah total yang dibayar, bukan total order — jangan tulis balik ke `Order::total_paid` (memecah akuntansi & invoice).
 - **Bukti bayar (upload pelanggan)** — front controller module untuk terima file + form di halaman detail order. Simpan **di luar** web root atau di direktori ber-`.htaccess`/`index.php` penjaga; validasi ekstensi & MIME sisi server (`ImageManager`/`finfo`), tolak berdasar konten bukan nama; nama file di-generate, jangan pakai input pengguna. Persistensi: ObjectModel bukti (id_order, path, waktu, status). GDPR: bukti bayar = data pribadi → ikut `actionExportGDPRData`/`actionDeleteGDPRCustomer`.
 - **Moderasi / konfirmasi admin** — panel di halaman order admin untuk approve/tolak bukti, lalu ubah status order. Hook: `displayAdminOrderMain`/`displayAdminOrderSide` (1.7.7+; `displayAdminOrder` legacy — verifikasi ketersediaannya per versi target sebelum dipakai). Transisi status lewat `OrderHistory::changeIdOrderState()`, jangan `UPDATE` tabel order langsung (melewati email, invoice, dan stok). Aksi approve/tolak wajib ber-token admin.
@@ -73,7 +75,7 @@ sudah ada — lihat **Lensa adjacency** di bawah.
 
 ## Marketing
 
-- **Promo banner terjadwal** — Hook: `displayHome`, `displayHeader`. Configuration untuk jadwal; ObjectModel bila banyak banner. Multistore-aware.
+- **Promo banner terjadwal** — Hook: `displayHome`, `displayHeader`. Configuration untuk jadwal; ObjectModel bila banyak banner. Per toko bila multistore efektif `ya`.
 - **Email campaign / newsletter hook** — `actionCustomerAccountAdd`, integrasi `Mail::send` (aman lintas versi).
 - **Segmentasi pelanggan** — grup pelanggan + CartRule bertarget.
 - **Pop-up diskon first-order** — JS + Configuration flag per customer/cookie.
@@ -86,7 +88,7 @@ sudah ada — lihat **Lensa adjacency** di bawah.
 
 ## Multistore / multilang / multicurrency
 
-- **Konten per toko** — selalu simpan `id_shop` di ObjectModel; baca `Shop::getContextShopID()`.
+- **Konten per toko** (hanya bila multistore efektif `ya`) — simpan `id_shop` di ObjectModel; baca `Shop::getContextShopID()`.
 - **Terjemahan UI module** — `$this->trans(..., 'Modules.<Name>.<Domain>')`; file di `translations/` (PS8+ memindahkan path translation).
 - **Harga/format mata uang** — `Context::getContext()->currency`, `Tools::displayPrice` (cek signature lintas versi).
 

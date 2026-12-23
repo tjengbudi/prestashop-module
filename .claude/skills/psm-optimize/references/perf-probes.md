@@ -38,11 +38,11 @@ Dipakai di tahap Profil (triase porsi dan baseline) serta di gerbang Verifikasi.
 
 ## Menjalankan
 
-Simpan output `resolve-psm-config.py` ke `<psm_reports_dir>/psm-config.json` bila belum ada (sama seperti psm-validate), lalu:
+Buat config run dulu, tiap kali, juga bila filenya sudah ada: `uv run <skills-dir>/psm-validate/scripts/ps-run-config.py --project-root "{project-root}"` → field `config` keluarannya = `<cfg>` (selalu dari config project sekarang). Lalu, dengan `<target terbaru>` = versi terbaru di `psm_target_versions` `<cfg>`:
 
 ```
 uv run <skills-dir>/psm-validate/scripts/ps-perf-probe.py <module-path> --versions <target terbaru> \
-  --config <psm_reports_dir>/psm-config.json -o <psm_reports_dir>/<module>-perf.json
+  --config <cfg> -o <psm_reports_dir>/<module>-perf.json
 ```
 
 `--check` dulu (tanpa Docker, exit 2 bila cacat). Biaya: ±1 menit boot dan install per versi, ditambah beberapa detik per op dan per halaman. Image yang belum ada lokal = error. Tarik image hanya dengan izin (`--allow-image-pull`), aturannya sama dengan Lapis 2. Container dibongkar sendiri. Hentikan terarah dengan `ps-flashlight-run.py --stop-job <job-id>`, tak pernah dengan perintah luas.

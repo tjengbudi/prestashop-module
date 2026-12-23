@@ -2401,6 +2401,72 @@ def require_config(config_path, reports_dir):
             f"menyempit diam-diam; ulangi dengan --config {cand}")
 
 
+CONFIRMED_BY_KEY = "psm_target_versions_confirmed_by"  # ditulis ps-run-config.py --confirmed-by
+
+
+def find_project_root(*starts):
+    """Leluhur pertama (dari tiap titik awal, berurutan) yang punya `_bmad/config.toml`, else None."""
+    for start in starts:
+        if not start:
+            continue
+        here = Path(start).resolve()
+        for d in (here, *here.parents):
+            if (d / "_bmad" / "config.toml").is_file():
+                return d
+    return None
+
+
+def project_target_versions(root):
+    """`psm_target_versions` project menurut resolver config psm -> list, atau None bila project
+    belum memasang resolver. Resolver gagal (config rusak, config lama belum dipindah) ->
+    CellConfigError: versi target yang tak diketahui tak pernah diganti default."""
+    resolver = Path(root) / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py"
+    if not resolver.is_file():
+        return None
+    cp = subprocess.run([sys.executable, str(resolver), "--project-root", str(root),
+                         "--key", "psm_target_versions"], capture_output=True, text=True)
+    if cp.returncode != 0:
+        raise CellConfigError("config project tak terbaca, versi target tak diketahui: "
+                              + (cp.stderr.strip() or f"resolver exit {cp.returncode}"))
+    return normalize_versions(cp.stdout.strip())
+
+
+def project_config_gate(config_path, module_path=None):
+    """Tolak `--config` yang versinya melebar dari `psm_target_versions` project. Error ->
+    CellConfigError.
+
+    `--config` adalah salinan: orkestrator headless dulu menulis versi PEMANGGIL ke salinan itu,
+    dan pemanggil yang menulis "ketiga versi" membuat project ber-target 9.1 tetap divalidasi di
+    1.7.8/8.1/9.1 tanpa satu pun peringatan. Di sini salinan dibandingkan dengan config project
+    saat ini: tiap versi harus ada di project, kecuali salinan membawa CONFIRMED_BY_KEY — tanda
+    bahwa pengguna menyetujui versi di luar config untuk run ini (ps-run-config.py --confirmed-by;
+    hanya psm-cross-version, yang butuh minimal dua versi). Tanpa project terlacak (runner tanpa
+    resolver) tak ada yang dibandingkan.
+    """
+    if not config_path:
+        return
+    root = find_project_root(Path(config_path).resolve().parent, module_path)
+    if root is None:
+        return
+    allowed = project_target_versions(root)
+    if allowed is None:
+        return
+    try:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise CellConfigError(f"gagal baca --config {config_path}: {e}") from None
+    if isinstance(cfg, dict) and cfg.get(CONFIRMED_BY_KEY):
+        return
+    versions, _ = configured_cells(config_path)
+    outside = [v for v in versions if v not in allowed]
+    if outside:
+        raise CellConfigError(
+            f"--config {config_path} menargetkan {', '.join(outside)}, di luar psm_target_versions "
+            f"project ({', '.join(allowed)}). Versi target hanya berasal dari config project: buat "
+            f"ulang salinannya dengan ps-run-config.py, atau ubah psm_target_versions di "
+            f"{root / '_bmad' / 'config.toml'}")
+
+
 def configured_cells(config_path=None):
     """Himpunan sel terkonfigurasi -> (versions, browsers). Error -> CellConfigError (exit 2).
 
@@ -2552,6 +2618,50 @@ def apply_config_file(args, parser, path):
     return args
 
 
+def apply_target_config(args, parser, module_path=None):
+    """`apply_config_file` plus satu aturan: versi target hanya berasal dari config project.
+
+    Dipanggil tiap skrip lapis sesudah parse. Tiga jalur lama membuat project ber-target 9.1 tetap
+    diuji di tiga versi: default argparse `1.7.8,8.1,9.1` saat `--config` tak diberikan,
+    `--versions` yang diketik dari ingatan, dan `--config` yang ditulis tangan. Sekarang:
+
+    - dengan `--config`: isi argumen darinya, lalu `project_config_gate` (salinan tak boleh melebar
+      dari config project); `--versions` eksplisit harus bagian dari versi `--config`;
+    - tanpa `--config`, di dalam project ber-resolver psm (dicari dari module): `--versions` yang
+      tak diberikan diisi `psm_target_versions` project, yang eksplisit harus bagian darinya;
+    - di luar project (runner lepas, tes): tak ada yang diubah.
+
+    `--versions` yang sama dengan default skrip tak terbedakan dari "tak diberikan", jadi ikut
+    diganti versi project (sama seperti perilaku `--config` sejak dulu).
+
+    Pelanggaran atau config project tak terbaca = pesan di stderr + exit 2.
+    """
+    explicit = hasattr(args, "versions") and args.versions != parser.get_default("versions")
+    try:
+        if getattr(args, "config", None):
+            apply_config_file(args, parser, args.config)
+            project_config_gate(args.config, module_path)
+            allowed, _ = configured_cells(args.config)
+            source = f"--config {args.config}"
+        else:
+            root = find_project_root(module_path) if module_path else None
+            allowed = project_target_versions(root) if root else None
+            source = f"psm_target_versions project ({root})"
+            if allowed and hasattr(args, "versions") and not explicit:
+                args.versions = ",".join(allowed)
+        if explicit and allowed:
+            outside = [v.strip() for v in str(args.versions).split(",")
+                       if v.strip() and v.strip() not in allowed]
+            if outside:
+                raise CellConfigError(
+                    f"--versions {', '.join(outside)} di luar versi target {source}: "
+                    f"{', '.join(allowed)}. Versi target hanya berasal dari config project")
+    except CellConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)
+    return args
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Validasi module PrestaShop di Docker flashlight (DB-backed), per versi.",
@@ -2607,8 +2717,7 @@ def main():
     add_progress_args(ap, append=True)
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
-    if args.config:
-        apply_config_file(args, ap, args.config)
+    apply_target_config(args, ap, args.module_path)
 
     exclusive = [f for f, on in ((CLEANUP_FLAG, args.cleanup_orphans), ("--list-jobs", args.list_jobs),
                                  ("--stop-job", args.stop_job)) if on]

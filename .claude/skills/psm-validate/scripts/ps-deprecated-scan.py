@@ -236,8 +236,7 @@ def main(argv=None):
     if not all((RULES_DIR / f).exists() for f in RULES_FILES):
         print(f"error: aturan deprecation vendored tak lengkap di {RULES_DIR}", file=sys.stderr)
         return 2
-    if args.config:
-        fl.apply_config_file(args, ap, args.config)
+    fl.apply_target_config(args, ap, module_dir)
     fl.progress_init(args.progress_file, args.slow_after)
     if not fl.job_start(args, module_dir.name, "deprecated"):
         return 2

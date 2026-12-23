@@ -384,6 +384,68 @@ def multistore_cases():
         ok &= check("multistore: read-only (file tak berubah)", path.read_text(encoding="utf-8") == before)
         ok &= check("multistore: --help subcommand memuat aturan baca",
                     "multistore=<ya|tidak>: <alasan>" in run("multistore", "--help").stdout)
+    ok &= multistore_effective_cases()
+    return ok
+
+
+def multistore_effective_cases():
+    """Nilai efektif dihitung skrip: keputusan module, kalau tak ada default project."""
+    ok = True
+    ya = "- 2026-02-01 \u2014 multistore=ya: toko kedua dibuka"
+
+    def ms(path, *extra):
+        r = run("multistore", "--path", str(path), "--today", "2026-06-15", *extra)
+        return r.returncode, (json.loads(r.stdout) if r.stdout.strip() else {}), r.stderr
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "projects" / "ms.md"
+        path.parent.mkdir(parents=True)
+        code, o, _ = ms(path)
+        ok &= check("efektif: tanpa file, tanpa resolver -> default bawaan tidak",
+                    code == 0 and o["value"] == "none" and o["effective"] == "tidak" and o["source"] == "default"
+                    and o["default_source"] == "shipped" and o["differs_from_default"] is False)
+        code, o, _ = ms(path, "--default", "ya")
+        ok &= check("efektif: tanpa keputusan -> --default dipakai",
+                    code == 0 and o["effective"] == "ya" and o["source"] == "default" and o["default_source"] == "argument")
+        path.write_text(ctx_doc(ya), encoding="utf-8")
+        code, o, _ = ms(path, "--default", "tidak")
+        ok &= check("efektif: keputusan module menang atas default dan perbedaannya ditandai",
+                    code == 0 and o["effective"] == "ya" and o["source"] == "keputusan" and o["default"] == "tidak"
+                    and o["differs_from_default"] is True)
+        code, o, _ = ms(path, "--default", "ya")
+        ok &= check("efektif: keputusan sama dengan default -> tak ditandai berbeda",
+                    o["effective"] == "ya" and o["differs_from_default"] is False)
+        r = run("multistore", "--path", str(path), "--default", "mungkin")
+        ok &= check("efektif: --default selain ya/tidak -> rc=2", r.returncode == 2)
+
+    def project(td, resolver_body):
+        root = Path(td)
+        scripts = root / "_bmad" / "psm" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "resolve-psm-config.py").write_text(resolver_body, encoding="utf-8")
+        path = root / "_bmad" / "psm" / "memory" / "projects" / "ms.md"
+        path.parent.mkdir(parents=True)
+        return path
+
+    with tempfile.TemporaryDirectory() as td:
+        path = project(td, "import sys\nassert sys.argv[-2:] == ['--key', 'psm_multistore_default']\nprint('ya')\n")
+        code, o, _ = ms(path)
+        ok &= check("efektif: default dibaca dari resolver config psm project",
+                    code == 0 and o["default"] == "ya" and o["default_source"] == "config" and o["effective"] == "ya")
+        r = run("multistore", "--memory-dir", str(path.parent.parent), "--module", "ms", "--today", "2026-06-15")
+        ok &= check("efektif: alamat --memory-dir menemukan resolver yang sama",
+                    r.returncode == 0 and json.loads(r.stdout)["default_source"] == "config")
+    for name, body in (("resolver gagal", "import sys\nprint('config lama belum dipindah', file=sys.stderr)\nsys.exit(1)\n"),
+                       ("resolver mengembalikan nilai asing", "print('barangkali')\n")):
+        with tempfile.TemporaryDirectory() as td:
+            path = project(td, body)
+            path.write_text(ctx_doc(ya), encoding="utf-8")
+            code, o, err = ms(path)
+            ok &= check(f"efektif: {name} -> rc=1, tanpa JSON, sebabnya di stderr (tak diam-diam 'tidak')",
+                        code == 1 and o == {} and "nilai efektif tak diketahui" in err)
+            code, o, _ = ms(path, "--default", "tidak")
+            ok &= check(f"efektif: {name}, --default diberikan -> resolver tak dipanggil",
+                        code == 0 and o["effective"] == "ya")
     return ok
 
 

@@ -115,6 +115,16 @@ def main():
         ok &= check("min 9.0 -> range TIDAK kena di 9.1",
                     "struct-compliancy-range" not in [f["id"] for f in res["versions"]["9.1"]["findings"]])
 
+        # 5b. min persis versi target ('9.1.0' untuk target 9.1) mencakup garis itu; min di atasnya tidak.
+        exact = make_module(tmp, "exactmod", GOOD_MAIN.replace("'min' => '1.7.0.0'", "'min' => '9.1.0'"))
+        res, _ = run_scan(exact, "9.1")
+        ok &= check("min 9.1.0 -> range TIDAK kena di target 9.1",
+                    "struct-compliancy-range" not in [f["id"] for f in res["versions"]["9.1"]["findings"]])
+        above = make_module(tmp, "abovemod", GOOD_MAIN.replace("'min' => '1.7.0.0'", "'min' => '9.1.5'"))
+        res, _ = run_scan(above, "9.1")
+        ok &= check("min 9.1.5 -> range kena di target 9.1",
+                    "struct-compliancy-range" in [f["id"] for f in res["versions"]["9.1"]["findings"]])
+
         # 6. max literal terlalu rendah -> gagal di 9.1; max _PS_VERSION_ aman semua versi
         maxed = make_module(tmp, "maxmod", GOOD_MAIN.replace("'max' => _PS_VERSION_", "'max' => '8.99'"))
         res, _ = run_scan(maxed, "9.1")
@@ -681,8 +691,15 @@ def main():
         rp2 = subprocess.run(["uv", "run", str(SCAN), str(m), "--reports-dir", str(rep),
                               "--config", str(cfgp), "--versions", "9.1"],
                              capture_output=True, text=True)
+        ok &= check("--versions di luar --config -> exit 2 (versi target hanya dari config)",
+                    rp2.returncode == 2 and "9.1 di luar versi target" in rp2.stderr
+                    and list(json.loads((rep / "derivmod-static.json").read_text())["versions"]) == ["8.1"])
+        cfgp.write_text(json.dumps({"psm_target_versions": "8.1,9.1"}), encoding="utf-8")
+        rp2 = subprocess.run(["uv", "run", str(SCAN), str(m), "--reports-dir", str(rep),
+                              "--config", str(cfgp), "--versions", "9.1"],
+                             capture_output=True, text=True)
         got2 = json.loads((rep / "derivmod-static.json").read_text())
-        ok &= check("--versions eksplisit MENANG atas --config",
+        ok &= check("--versions eksplisit menyempitkan --config",
                     rp2.returncode in (0, 1) and list(got2["versions"]) == ["9.1"])
         ev = got2["versions"]["9.1"].get("evidence") or {}
         ok &= check("cap evidence: fingerprint isi (64 hex), session null tanpa --session",

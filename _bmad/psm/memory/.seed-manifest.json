@@ -1,21 +1,24 @@
 {
  "files": {
   "ecommerce/adversarial-checks.md": {
-   "copied": "72e40fbac15b2bad9f283ada184933585fed9ef22cf2d36063b70f61dd05a230",
+   "copied": "6aedb78043ff7ded9f109ac5a05a4feb16fc812ea8bfa0201b643d4706571990",
    "seen": [
-    "72e40fbac15b2bad9f283ada184933585fed9ef22cf2d36063b70f61dd05a230"
+    "72e40fbac15b2bad9f283ada184933585fed9ef22cf2d36063b70f61dd05a230",
+    "6aedb78043ff7ded9f109ac5a05a4feb16fc812ea8bfa0201b643d4706571990"
    ]
   },
   "ecommerce/elicitation-lenses.md": {
-   "copied": "7f2a34ab005c76fc552d97906193bdce35951aa61b1c4baab32fc318f7c8a76c",
+   "copied": "7fc35becd7b196f4c02b7cee9820573db93ba646eac1ad9807d59b7e6fd24a22",
    "seen": [
-    "7f2a34ab005c76fc552d97906193bdce35951aa61b1c4baab32fc318f7c8a76c"
+    "7f2a34ab005c76fc552d97906193bdce35951aa61b1c4baab32fc318f7c8a76c",
+    "7fc35becd7b196f4c02b7cee9820573db93ba646eac1ad9807d59b7e6fd24a22"
    ]
   },
   "ecommerce/function-catalog.md": {
-   "copied": "5a027b680e0a442ddf3ef7f0ee702f8ebf67e42d75b98b25f32e5b672de02680",
+   "copied": "f13b9482f76fbaec762ad62cd7d701d0b4a4a18c9968ac7cb7183a00d99f6176",
    "seen": [
-    "5a027b680e0a442ddf3ef7f0ee702f8ebf67e42d75b98b25f32e5b672de02680"
+    "5a027b680e0a442ddf3ef7f0ee702f8ebf67e42d75b98b25f32e5b672de02680",
+    "f13b9482f76fbaec762ad62cd7d701d0b4a4a18c9968ac7cb7183a00d99f6176"
    ]
   },
   "tech/breaking-changes-8.md": {
@@ -37,10 +40,11 @@
    ]
   },
   "tech/cross-version-patterns.md": {
-   "copied": "63fd4db888e812c6880619249ebbf24cb6f3a76413cfc909dee68b234b26d8b1",
+   "copied": "d84cb72b838a8acdf88b9648a6e72e2e0b16ec20f497002a06b866458f701472",
    "seen": [
     "689f61c737267c28f104fceb96dfaa2cf82ffdf8b95679c86b795331ab14a75b",
-    "63fd4db888e812c6880619249ebbf24cb6f3a76413cfc909dee68b234b26d8b1"
+    "63fd4db888e812c6880619249ebbf24cb6f3a76413cfc909dee68b234b26d8b1",
+    "d84cb72b838a8acdf88b9648a6e72e2e0b16ec20f497002a06b866458f701472"
    ]
   },
   "tech/flashlight.md": {
@@ -57,9 +61,10 @@
    ]
   },
   "tech/persistence.md": {
-   "copied": "404f6fe57c0dcc547d0f3e8dfbd77405951efb13888a0f7e8143b9414c2242a0",
+   "copied": "d272f86e41f4a9e1b8a97e47ccebc58a206f48cc370b3173edf5398989cd8113",
    "seen": [
-    "404f6fe57c0dcc547d0f3e8dfbd77405951efb13888a0f7e8143b9414c2242a0"
+    "404f6fe57c0dcc547d0f3e8dfbd77405951efb13888a0f7e8143b9414c2242a0",
+    "d272f86e41f4a9e1b8a97e47ccebc58a206f48cc370b3173edf5398989cd8113"
    ]
   },
   "tech/services-di.md": {

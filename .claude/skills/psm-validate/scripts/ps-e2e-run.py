@@ -4295,8 +4295,7 @@ def main(argv=None):
         print(f"error: --slot-cost tak valid: {args.slot_cost!r} — harus bilangan bulat >= 1",
               file=sys.stderr)
         return 2
-    if args.config:
-        fl.apply_config_file(args, ap, args.config)
+    fl.apply_target_config(args, ap, args.module_path)
     # --engines di luar CONFIG_KEY_TO_DEST: --config tak pernah menyentuhnya, jadi bila diset
     # ia menang atas --browsers maupun psm_e2e_browsers.
     try:

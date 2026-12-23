@@ -5,20 +5,26 @@ psm-scaffold) atau dengan `--headless`. Interaktif tak pernah memuat file ini.
 
 ## Input dan asumsi
 
-Lewati pertanyaan klarifikasi: ambil module-path, versi, dan browser dari argumen/konteks,
-jalankan lapis yang tersedia, tulis JSON. Tak ada operator untuk ditanya, jadi tawaran
-cakupan uji tak berlaku — pakai `psm_target_versions` dan `psm_e2e_browsers` dari resolver
-bila argumen tak menyebutnya.
+Lewati pertanyaan klarifikasi: ambil module-path dari argumen/konteks, jalankan lapis yang
+tersedia, tulis JSON. Tak ada operator untuk ditanya, jadi tawaran cakupan uji tak berlaku.
+Versi dan browser = `psm_target_versions` dan `psm_e2e_browsers` project. Versi atau browser
+yang disebut pemanggil hanya boleh **mempersempit** keduanya; pemanggil yang menyebut versi di
+luar config project (mis. "ketiga versi" di project ber-target `9.1`) tak dituruti.
 
 **Sesi dan config (tiap panggilan).** Cetak token baru `<t>` lewat
-`uv run scripts/ps-plan-layers.py --new-session`. Sebelum plan pertama, salin
-`<psm_reports_dir>/psm-config.json` apa adanya ke
-`<psm_reports_dir>/<module>-psm-config.headless.<t>.json`, hanya menimpa `psm_target_versions`
-dan `psm_e2e_browsers` dengan versi dan browser pemanggil sebagai string dipisah koma (default
-resolver bila pemanggil tak menyebutnya). Salinan itu = `<cfg>`: teruskan sebagai `--config` ke
+`uv run scripts/ps-plan-layers.py --new-session`. Sebelum plan pertama, tulis salinan config
+run ini: `uv run scripts/ps-run-config.py --project-root "{project-root}" --out
+<psm_reports_dir>/<module>-psm-config.headless.<t>.json`, ditambah `--versions <versi pemanggil>`
+dan/atau `--browsers <browser pemanggil>` (dipisah koma) hanya bila pemanggil menyebutnya. Jangan
+menyalin atau menyunting file config dengan tangan. Skrip menolak versi atau browser di luar
+config project (exit 2) dan config project yang tak terbaca (exit 1): kembalikan `blocked` dengan
+`reason` = stderr-nya, tanpa menjalankan lapis apa pun — jangan diulang tanpa `--versions`
+supaya lolos. Satu pengecualian: pemanggil **psm-cross-version** yang menyertakan
+`confirmed_by: psm-cross-version` (Budi menyetujui versi di luar config untuk run itu) →
+tambahkan `--confirmed-by psm-cross-version`; pemanggil lain tak pernah. Salinan itu = `<cfg>`: teruskan sebagai `--config` ke
 tiap plan, `ps-run-layer.py`, dan agregat, dan `--session <t>` ke tiap plan, run E2E dan run
-Lapis 1/2/5 — jadi `ready` dan `versions` mencakup persis sel pemanggil. Cakupan run = semua sel
-di salinan itu. Tiap plan ber-`--headless` (juga `--multistore <keputusan efektif>`), jadi
+Lapis 1/2/5 — jadi `ready` dan `versions` mencakup persis sel salinan itu. Cakupan run = semua sel
+di salinan itu. Tiap plan ber-`--headless` (juga `--multistore <nilai efektif>`), jadi
 `next_commands` sudah tanpa flag interaktif-saja dan wrap-up-nya `--headless` (agregat
 `--session <t>`).
 
@@ -27,15 +33,13 @@ di salinan itu. Tiap plan ber-`--headless` (juga `--multistore <keputusan efekti
 Kesegaran bukti & mode rilis). Tanpa input itu: mode harian — bukti yang isinya sama dipakai
 ulang, dan kembalian tak pernah membawa `release_grade: true`.
 
-**Canary di salinan.** Aturan tangan (tak ada mode skrip): bila `psm_e2e_canary` berbentuk sah —
-di-trim, tepat satu `:`, dua bagian tak kosong — dan, dinormalisasi (versi di-trim; browser
-di-trim dan huruf kecil), selnya di luar versi × browser pemanggil, set `psm_e2e_canary` salinan
-ke `""` (canary default) dan catat `assumption` yang menyebut nilai yang dibuang. Nilai lain
-dibiarkan apa adanya (yang salah bentuk biar exit 2 plan mengembalikan `blocked`). Contoh: pemanggil hanya 9.1,
-canary `8.1:chromium` → salinan ber-`psm_e2e_canary: ""` + assumption "psm_e2e_canary
-`8.1:chromium` di luar sel pemanggil — dikosongkan ke default".
+**Canary di salinan.** `ps-run-config.py` mengosongkan `psm_e2e_canary` yang selnya jatuh di
+luar versi × browser salinan (canary default) dan melaporkan nilai yang dibuang di
+`canary_cleared`. Field itu terisi → catat `assumption` yang menyebut nilainya, mis.
+"psm_e2e_canary `8.1:chromium` di luar sel run — dikosongkan ke default". Canary yang salah
+bentuk dibiarkan (exit 2 plan mengembalikan `blocked`).
 
-Catat asumsi yang diambil (module-path di-infer, default resolver dipakai) ke
+Catat asumsi yang diambil (module-path di-infer, cakupan dipersempit pemanggil) ke
 `<psm_reports_dir>/<module>-validate.memlog.md` via
 `uv run "{project-root}/_bmad/psm/scripts/memlog.py"` — `init --path <file> --field skill=psm-validate`
 dulu bila file itu belum ada (`append` ke file absen gagal), lalu

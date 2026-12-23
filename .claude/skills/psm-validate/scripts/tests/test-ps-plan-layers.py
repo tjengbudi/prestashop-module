@@ -1757,8 +1757,8 @@ def test_canonical_adversarial():
 
 
 def test_stale_config():
-    """_bmad/config.toml (atau custom/config.user.toml) lebih baru dari --config -> PERINGATAN resolve
-    ulang (unit + plan warnings/stderr); segar / tanpa project / tanpa --config -> diam."""
+    """_bmad/config.toml (atau custom/config.user.toml) lebih baru dari --config -> plan BERHENTI
+    (exit 2, tanpa rencana) dengan perintah buat ulang; segar / tanpa project / tanpa --config -> diam."""
     print("\n== config project lebih baru dari psm-config.json ==")
     import os
     ok = True
@@ -1777,9 +1777,10 @@ def test_stale_config():
         ok &= check("config.json lebih baru -> None", mod.stale_config_note(str(cfg), str(m)) is None)
         os.utime(yml, (3000, 3000))
         n = mod.stale_config_note(str(cfg), str(m)) or ""
-        ok &= check("config.toml lebih baru -> PERINGATAN + perintah resolve ulang",
-                    n.startswith("PERINGATAN: config project") and "_bmad/config.toml" in n
-                    and "resolve-psm-config.py" in n and f"--project-root {root.resolve()}" in n)
+        ok &= check("config.toml lebih baru -> error + perintah buat ulang",
+                    n.startswith("error: config project berubah") and "_bmad/config.toml" in n
+                    and "ps-run-config.py" in n and f"--project-root {root.resolve()}" in n
+                    and f"--out {cfg}" in n)
         user = root / "_bmad" / "custom" / "config.user.toml"
         user.parent.mkdir()
         user.write_text("x = 1\n", encoding="utf-8")
@@ -1792,7 +1793,7 @@ def test_stale_config():
             far.write_text("{}", encoding="utf-8")
             os.utime(far, (2000, 2000))
             ok &= check("--config di luar project: project dicari dari module",
-                        (mod.stale_config_note(str(far), str(m)) or "").startswith("PERINGATAN"))
+                        (mod.stale_config_note(str(far), str(m)) or "").startswith("error: config project berubah"))
             ok &= check("tanpa project sama sekali -> None",
                         mod.stale_config_note(str(far), td2) is None)
         ok &= check("tanpa --config -> None", mod.stale_config_note(None, str(m)) is None)
@@ -1802,10 +1803,13 @@ def test_stale_config():
         ok &= check("non_evidence_e2e_files: hanya <module>-e2e-*.json (bukan .jsonl / tampilan)",
                     mod.non_evidence_e2e_files(reports, "mymod") == ["mymod-e2e-9.1.json"])
         r, plan = _plan(m, reports, "--config", str(cfg))
-        ok &= check("plan: warnings + stderr memuat peringatan config",
-                    r.returncode == 0 and any("PERINGATAN: config project" in w
-                                              for w in (plan or {}).get("warnings") or [])
-                    and "PERINGATAN: config project" in r.stderr)
+        ok &= check("plan: config basi -> exit 2, tanpa rencana, tanpa catatan sesi",
+                    r.returncode == 2 and plan is None and "error: config project berubah" in r.stderr
+                    and not (reports / "mymod-session-start.json").exists())
+        fresh = user.stat().st_mtime + 5  # config.user.toml di atas ber-mtime sekarang
+        os.utime(cfg, (fresh, fresh))
+        r, plan = _plan(m, reports, "--config", str(cfg))
+        ok &= check("plan: config dibuat ulang -> jalan lagi", r.returncode == 0 and plan is not None)
         st = reports / "mymod-session-start.json"
         ok &= check("plan pertama sesi mencatat <module>-session-start.json (sesi + git_dirty)",
                     st.is_file() and json.loads(st.read_text())["session"] == SESSION

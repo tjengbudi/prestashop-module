@@ -2,12 +2,17 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Generate kerangka module PrestaShop baru yang cross-version (1.7/8/9).
+"""Generate kerangka module PrestaShop baru untuk versi target project.
 
 Deterministik: nama+namespace+versi sama -> kerangka sama. Menghasilkan struktur
 minimal yang dijamin lolos psm-validate sejak awal: main file dengan
 ps_versions_compliancy + install/uninstall, composer.json (prepend-autoloader:false,
 PSR-4), dan index.php di setiap folder.
+
+Rentang `ps_versions_compliancy` diturunkan dari `--target-versions` (= `psm_target_versions`
+project): min = versi target terendah, max = `<major tertinggi>.99.99`. Project ber-target `9.1`
+mendapat kerangka 9.1.0–9.99.99, bukan klaim 1.7–9 yang tak pernah diuji. `--ps-min`/`--ps-max`
+eksplisit tetap menang; tanpa ketiganya rentangnya 1.7.0.0–9.99.99.
 
 Tidak menulis hook/views contoh (kerangka telanjang) — itu diisi belakangan oleh
 Budi atau psm-develop.
@@ -37,12 +42,32 @@ def to_class_name(module_name):
     return "".join(part.capitalize() for part in re.split(r"[_\-]", module_name) if part)
 
 
+def version_key(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def compliancy_from_targets(raw):
+    """`psm_target_versions` ("1.7.8,8.1,9.1") -> (min, max, [versi]); ValueError bila tak sah.
+
+    min = versi terendah, dipanjangkan ke bentuk yang dipakai PrestaShop (1.7.8 -> 1.7.8.0,
+    9.1 -> 9.1.0); max = `<major tertinggi>.99.99`.
+    """
+    versions = [v.strip() for v in str(raw).split(",") if v.strip()]
+    if not versions or any(not re.fullmatch(r"[0-9]+(\.[0-9]+){1,3}", v) for v in versions):
+        raise ValueError(raw)
+    versions.sort(key=version_key)
+    low = versions[0].split(".")
+    want = 4 if low[0] == "1" else 3
+    low += ["0"] * (want - len(low))
+    return ".".join(low), f"{version_key(versions[-1])[0]}.99.99", versions
+
+
 def main_file_php(module_name, class_name, author, display_name, ps_min, ps_max):
     # Namespace dipakai via composer (PSR-4), bukan di main file.
     return f"""<?php
 /**
  * {display_name}
- * Module PrestaShop cross-version (1.7.x / 8.x / 9.x).
+ * Module PrestaShop, kompatibel {ps_min} - {ps_max}.
  */
 if (!defined('_PS_VERSION_')) {{
     exit;
@@ -104,8 +129,12 @@ def main():
     ap.add_argument("--namespace", help="Namespace PSR-4 (default: PrestaShop\\Module\\<Class>)")
     ap.add_argument("--author", default="PrestaShop Module Builder", help="Nama author")
     ap.add_argument("--display-name", help="Nama tampilan (default: dari nama module)")
-    ap.add_argument("--ps-min", default="1.7.0.0", help="Versi PrestaShop minimum (default 1.7.0.0)")
-    ap.add_argument("--ps-max", default="9.99.99", help="Versi PrestaShop maksimum (default 9.99.99)")
+    ap.add_argument("--target-versions", help="psm_target_versions project (mis. 9.1 atau "
+                    "1.7.8,8.1,9.1): rentang compliancy diturunkan darinya")
+    ap.add_argument("--ps-min", help="Versi PrestaShop minimum (default: versi target terendah, "
+                    "else 1.7.0.0)")
+    ap.add_argument("--ps-max", help="Versi PrestaShop maksimum (default: <major target "
+                    "tertinggi>.99.99, else 9.99.99)")
     ap.add_argument("-o", "--output", help="Tulis ringkasan JSON ke file (default stdout)")
     ap.add_argument("--force", action="store_true", help="Timpa bila folder module sudah ada")
     args = ap.parse_args()
@@ -115,6 +144,17 @@ def main():
         print(f"error: nama module tak valid '{name}' (huruf kecil, angka, underscore; mulai huruf)", file=sys.stderr)
         return 2
 
+    targets = None
+    t_min, t_max = "1.7.0.0", "9.99.99"
+    if args.target_versions is not None:
+        try:
+            t_min, t_max, targets = compliancy_from_targets(args.target_versions)
+        except ValueError:
+            print(f"error: --target-versions tak valid '{args.target_versions}' (versi bertitik "
+                  "dipisah koma, mis. 9.1 atau 1.7.8,8.1,9.1)", file=sys.stderr)
+            return 2
+    args.ps_min = args.ps_min or t_min
+    args.ps_max = args.ps_max or t_max
     for label, val in (("--ps-min", args.ps_min), ("--ps-max", args.ps_max)):
         if not re.fullmatch(r"[0-9]+(\.[0-9]+){1,3}", val):
             print(f"error: {label} tak valid '{val}' (versi bertitik 2-4 segmen, mis. 1.7.0.0 atau 8.1)", file=sys.stderr)
@@ -151,6 +191,7 @@ def main():
         "module": name, "class": class_name, "namespace": namespace,
         "path": str(module_dir), "php_require": php_require,
         "ps_compliancy": {"min": args.ps_min, "max": args.ps_max},
+        "target_versions": targets,
         "files_created": sorted(str(p.relative_to(module_dir)) for p in module_dir.rglob("*") if p.is_file()),
         "next": "Jalankan 'composer dump-autoload' di folder module, lalu psm-validate.",
     }

@@ -159,16 +159,21 @@ def test_legacy_section_warns():
           res.stderr + res.stdout)
     (proj / "_bmad" / "config.yaml").write_text("psm:\n  psm_e2e_slots: '2'\n", encoding="utf-8")
     res = run(proj)
-    data = json.loads(res.stdout)
-    check("legacy: section psm tersisa -> peringatan + perintah migrasi",
-          res.returncode == 0 and "migrate-config.py" in res.stderr, res.stderr)
-    check("legacy: JSON membawa legacy_config_pending dan perintah migrasi di warnings",
-          data.get("legacy_config_pending") is True
-          and any("migrate-config.py" in w for w in data.get("warnings", [])), res.stdout)
-    res = run(proj, "--key", "psm_target_versions")
-    check("legacy: --key -> exit 1, tanpa nilai di stdout, perintah migrasi di stderr",
+    check("legacy: section psm tersisa -> exit 1, tanpa JSON default, perintah migrasi di stderr",
           res.returncode == 1 and res.stdout == "" and "migrate-config.py" in res.stderr,
           res.stdout + res.stderr)
+    res = run(proj, "--graceful")
+    data = json.loads(res.stdout)
+    check("legacy + --graceful: exit 0, peringatan + perintah migrasi di stderr",
+          res.returncode == 0 and "migrate-config.py" in res.stderr, res.stderr)
+    check("legacy + --graceful: JSON membawa legacy_config_pending dan perintah migrasi di warnings",
+          data.get("legacy_config_pending") is True
+          and any("migrate-config.py" in w for w in data.get("warnings", [])), res.stdout)
+    for extra in (("--key", "psm_target_versions"), ("--key", "psm_target_versions", "--graceful")):
+        res = run(proj, *extra)
+        check(f"legacy: {extra} -> exit 1, tanpa nilai di stdout, perintah migrasi di stderr",
+              res.returncode == 1 and res.stdout == "" and "migrate-config.py" in res.stderr,
+              res.stdout + res.stderr)
 
 
 def test_unreadable_config_never_defaults():

@@ -1,6 +1,6 @@
 # Tanya-jawab teknis PrestaShop lintas versi
 
-Jawab pertanyaan teknis Budi dengan akurat untuk ketiga versi target (1.7.x/8.x/9.x), bukan satu versi saja.
+Jawab pertanyaan teknis Budi dengan akurat untuk tiap versi di `psm_target_versions` project (bawaan 1.7.8, 8.1, 9.1), bukan satu versi saja dan bukan versi di luar daftar itu: project ber-`9.1` dijawab untuk 9.1.
 
 Sumber kebenaran berurutan: `{project-root}/_bmad/psm/memory/tech/*` (knowledge terkurasi) dan, untuk topik di luar PrestaShop, file yang didaftar `{project-root}/_bmad/psm/memory/project-index.md`, lalu katalog pola `<skills-dir>/psm-cross-version/references/version-safe-patterns.md` (plus version-independent core traps: `<skills-dir>/psm-cross-version/references/core-api-traps.md`), lalu ruleset `<skills-dir>/psm-validate/assets/ps-rules.json` (daftar API yang dihapus per versi). Bila jawaban menyentuh API yang berubah antar versi, sebut perbedaannya dan jalur amannya — jangan beri satu jawaban yang diam-diam pecah di versi lain.
 

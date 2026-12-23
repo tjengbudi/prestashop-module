@@ -162,9 +162,17 @@ psm-cross-version/psm-optimize/psm-validate; prosa di psm-develop/references/mul
   tanda hubung biasa alih-alih '—', 'Ya'/'yes', spasi di sekitar '=') tak dihitung dan
   dilaporkan di 'malformed' — untuk disebut ke Budi, tak pernah diperbaiki diam.
 - File atau seksi keputusan tak ada, atau tak ada baris sah -> value 'none'.
+- Nilai efektif = keputusan module ('value'); tak ada ('none') -> default project
+  psm_multistore_default. Default dibaca dari resolver config psm di `_bmad/psm/scripts/`
+  terdekat di atas artefak (atau dari --default); resolver tak ada -> 'tidak' (default bawaan).
+  Skill memakai 'effective', tak pernah menggabungkan 'value' dan default sendiri: validate yang
+  dulu berhenti di 'none' tetap meninjau scope toko di project yang default-nya 'tidak'.
 Keluaran: {"module", "context", "exists", "value": "ya|tidak|none", "date", "line",
-"malformed": [baris], "future": [baris]}. rc=0; rc=2 hanya untuk argumen salah.
-Nilai efektif (fallback psm_multistore_default bila 'none') tetap urusan pemanggil.
+"malformed": [baris], "future": [baris], "default": "ya|tidak", "default_source":
+"config|argument|shipped", "effective": "ya|tidak", "source": "keputusan|default",
+"differs_from_default": bool}. 'differs_from_default' = ada keputusan module yang berlawanan
+dengan default project (untuk disebut ke Budi; keputusan tetap menang).
+rc=0; rc=1 resolver config ada tetapi gagal (nilai efektif tak diketahui); rc=2 argumen salah.
 """
 
 MULTISTORE_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) — multistore=(ya|tidak): (?=\S)(.+)$")
@@ -594,6 +602,22 @@ def read_multistore(text, today_iso):
             "line": best[2] if best else None, "malformed": malformed, "future": future}
 
 
+def multistore_default(args, path: Path):
+    """(default 'ya'|'tidak', sumbernya) atau melempar RuntimeError bila resolver gagal."""
+    if args.default:
+        return args.default, "argument"
+    for parent in path.resolve().parents:
+        resolver = parent / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py"
+        if resolver.is_file():
+            cp = subprocess.run([sys.executable, str(resolver), "--project-root", str(parent),
+                                 "--key", "psm_multistore_default"], capture_output=True, text=True)
+            value = cp.stdout.strip()
+            if cp.returncode != 0 or value not in ("ya", "tidak"):
+                raise RuntimeError(cp.stderr.strip() or f"resolver mengembalikan {value!r}")
+            return value, "config"
+    return "tidak", "shipped"
+
+
 def cmd_multistore(args) -> int:
     path = resolve(args)
     today_iso = args.today or today()
@@ -607,7 +631,17 @@ def cmd_multistore(args) -> int:
     else:
         result = {"exists": False, "value": "none", "date": None, "line": None,
                   "malformed": [], "future": []}
-    out = {"module": module_name(args, path), "context": str(path), **result}
+    try:
+        default, default_source = multistore_default(args, path)
+    except RuntimeError as e:
+        print(f"error: psm_multistore_default tak terbaca, nilai efektif tak diketahui: {e}", file=sys.stderr)
+        return 1
+    decided = result["value"] != "none"
+    out = {"module": module_name(args, path), "context": str(path), **result,
+           "default": default, "default_source": default_source,
+           "effective": result["value"] if decided else default,
+           "source": "keputusan" if decided else "default",
+           "differs_from_default": decided and result["value"] != default}
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -671,6 +705,8 @@ def main() -> int:
                         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=MULTISTORE_RULE)
     add_target(pm)
     pm.add_argument("--today", help="tanggal acuan YYYY-MM-DD untuk aturan tanggal-depan (default: hari ini)")
+    pm.add_argument("--default", choices=("ya", "tidak"),
+                    help="default project bila pemanggil sudah memegangnya (default: resolver config psm)")
     pm.set_defaults(func=cmd_multistore)
 
     args = p.parse_args()

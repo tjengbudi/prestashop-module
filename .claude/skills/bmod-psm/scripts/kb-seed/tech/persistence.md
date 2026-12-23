@@ -16,7 +16,7 @@ Diseed 2026-06-29 dari katalog cross-version + riset devdocs doctrine.
 ## Aturan aman cross-version
 - Module sederhana → ObjectModel. Butuh ORM & target tanpa 1.7 lawas → Doctrine, tapi satu jalur, jangan campur untuk entity yang sama.
 - Tambah kolom ke tabel existing → SQL `upgrade/upgrade-x.y.z.php`, jangan ubah `$definition` tanpa migrasi.
-- Selalu simpan `id_shop` untuk multistore; `Shop::getContextShopID()`.
+- Multistore mengikuti nilai multistore efektif module (keputusan module, else default project): `ya` → simpan `id_shop`, baca `Shop::getContextShopID()`; `tidak` → tanpa dimensi toko di data baru.
 
 Pola → [[cross-version-patterns]], [[services-di]]. Fungsi → [[function-catalog]].
 
@@ -28,4 +28,4 @@ Verified inside the pinned flashlight images (1.7.8.11 / 8.1.6-nginx / 9.1.4-ngi
 - `Db::getInstance()->createQueryBuilder()` **does not exist** on any target — zero matches in `classes/Db.php` at all three tags. `DbQuery` (line 8) is the real builder; the Doctrine path is a container service (`doctrine.dbal.default_connection`, `doctrine.orm.entity_manager`), never a `Db` method.
 - `Tools::b2h()` / `Tools::h2b()` and `Tools::isValidateOfShop()` are absent from `classes/Tools.php` on all three tags — hex transport stays an informal convention, not a helper.
 - `Validate::isAnything` is gone in 9.1.4 (present 1.7.8 & 8.1) and every `Validate` password helper (`isPasswd`, `isPasswdAdmin`, `isPlaintextPassword`) is gone in 9.1.4 → [[breaking-changes-9]].
-- Adding a column to an existing table still means `upgrade/upgrade-x.y.z.php` plus a matching `$definition`; `Configuration::updateValue/get` remains the version-stable key/value store, remember `id_shop` for multistore.
+- Adding a column to an existing table still means `upgrade/upgrade-x.y.z.php` plus a matching `$definition`; `Configuration::updateValue/get` remains the version-stable key/value store; pass an explicit shop only when the module's effective multistore value is `ya`.

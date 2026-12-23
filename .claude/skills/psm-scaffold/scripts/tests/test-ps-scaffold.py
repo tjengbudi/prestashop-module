@@ -86,6 +86,33 @@ def main():
         rc6, _, _ = gen(tmp, "ps_badmax", "--ps-max", "9,99.99")
         ok &= check("ps-max malformed ('9,99.99') ditolak", rc6 == 2)
 
+        # Rentang compliancy mengikuti psm_target_versions project.
+        ok &= check("tanpa --target-versions: rentang lama 1.7.0.0 - 9.99.99",
+                    res["ps_compliancy"] == {"min": "1.7.0.0", "max": "9.99.99"} and res["target_versions"] is None)
+        rc7, res7, _ = gen(tmp, "ps_only91", "--target-versions", "9.1")
+        src7 = (Path(res7["path"]) / "ps_only91.php").read_text() if res7 else ""
+        ok &= check("--target-versions 9.1 -> compliancy 9.1.0 - 9.99.99, php >=8.1, tanpa klaim 1.7/8",
+                    rc7 == 0 and res7["ps_compliancy"] == {"min": "9.1.0", "max": "9.99.99"}
+                    and res7["php_require"] == ">=8.1" and res7["target_versions"] == ["9.1"]
+                    and "['min' => '9.1.0', 'max' => '9.99.99']" in src7
+                    and "1.7" not in src7 and "8.x" not in src7)
+        if SCAN.is_file() and res7:
+            sp = subprocess.run(["uv", "run", str(SCAN), res7["path"], "--versions", "9.1"],
+                                capture_output=True, text=True)
+            ok &= check("kerangka 9.1 lolos ps-static-scan 9.1 (0 error)",
+                        sp.returncode == 0 and json.loads(sp.stdout)["pass"])
+        rc8, res8, _ = gen(tmp, "ps_full", "--target-versions", " 9.1, 1.7.8 ,8.1")
+        ok &= check("--target-versions lengkap (urutan bebas) -> 1.7.8.0 - 9.99.99, php >=7.2",
+                    rc8 == 0 and res8["ps_compliancy"] == {"min": "1.7.8.0", "max": "9.99.99"}
+                    and res8["php_require"] == ">=7.2" and res8["target_versions"] == ["1.7.8", "8.1", "9.1"])
+        rc9, res9, _ = gen(tmp, "ps_two", "--target-versions", "8.1,9.1", "--ps-min", "8.0.0")
+        ok &= check("--ps-min eksplisit menang atas --target-versions; max tetap dari target",
+                    rc9 == 0 and res9["ps_compliancy"] == {"min": "8.0.0", "max": "9.99.99"})
+        for bad in ("", "9", "9.x", "9.1;8.1"):
+            rc10, res10, _ = gen(tmp, "ps_badtarget", "--target-versions", bad)
+            ok &= check(f"--target-versions tak sah ({bad!r}) ditolak, tak ada folder",
+                        rc10 == 2 and not (Path(tmp) / "ps_badtarget").exists())
+
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
 

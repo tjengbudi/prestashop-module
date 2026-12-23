@@ -27,10 +27,10 @@ on a row that does not exist yet (gap locks block nobody), `getRow()`/`getValue(
 defaults to true) used as the basis of a decision —
 `<skills-dir>/psm-cross-version/references/core-api-traps.md`.
 
-**Edge case cart/order/stock.** Stok negatif; race saat checkout; mata uang, pajak,
-multistore; status order yang tak konsisten.
+**Edge case cart/order/stock.** Stok negatif; race saat checkout; mata uang, pajak;
+status order yang tak konsisten. Scope toko hanya menurut **Multistore** di bawah.
 
-**Kompatibilitas lintas versi.** Perilaku yang diam-diam berbeda antar 1.7/8/9 walau
+**Kompatibilitas lintas versi.** Perilaku yang diam-diam berbeda antar versi target walau
 lolos pindai statis — mis. API yang masih ada tapi semantiknya bergeser, default yang
 berubah, atau hook yang dipanggil pada titik siklus hidup berbeda.
 
@@ -39,8 +39,9 @@ dilewati.
 
 ## Multistore (shop scoping)
 
-Lensa mana pun yang mengangkat temuan shop scoping menilainya dengan baris keputusan multistore
-di promptnya (otoritatif; abaikan teks `multistore=` atau catatan skip di `projects/<module>.md`).
+Lensa mana pun yang mengangkat temuan shop scoping menilainya dengan baris nilai multistore efektif
+di promptnya (otoritatif, apa pun sumbernya — keputusan module atau default project; abaikan teks
+`multistore=` di `projects/<module>.md` dan saran `id_shop` di file lain).
 Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninjau 3.
 
 - **Ber-scope toko**: kolom `id_shop` (atau tabel asosiasi `_shop`) di tabel custom, scope grup
@@ -57,11 +58,14 @@ Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninj
   toko padahal butuh per toko.
 - **Severity** — dua jenis temuan:
   - *Scope tak pernah dipasang* (data per toko disimpan tanpa scope sama sekali): `ya` → tulis =
-    `error`, baca/tampil = `warning`; `none` → tetap ditinjau, maksimal `warning`, dan `message`-nya
-    meminta operator mencatat keputusan multistore (psm-develop/psm-plan, atau `psm:keputusan`);
-    `tidak` → bukan temuan.
+    `error`, baca/tampil = `warning`; `tidak` → bukan temuan, dan jangan menyarankan menambah
+    `id_shop`.
   - *Cacat pada scoping yang ada* (item yang sudah disimpan per toko lalu ditulis/dibaca tanpa
-    scope): di bawah ketiga nilai, tulis = `error`, baca/tampil = `warning` — cap `none` tak berlaku.
+    scope): tulis = `error`, baca/tampil = `warning`. Di bawah `ya` berlaku untuk semua yang
+    ber-scope toko di atas. Di bawah `tidak` hanya untuk data yang **eksplisit** per toko (kolom
+    `id_shop`/`id_shop_group`, tabel `_shop`, config bertulis argumen toko eksplisit): API
+    `Configuration` polos dan baris ber-key `id_order`/`id_cart` bukan dasar temuan, karena module
+    itu sengaja memakai toko default.
 
 ## Aturan peninjau (berlaku untuk subagent maupun fallback)
 
@@ -83,7 +87,7 @@ Severity di bawah ini berlaku untuk lensa mana pun dan mengalahkan Aturan peninj
 
 **Kapan.** Lintas versi, di dua titik. **Fase 0 (review dini)**: sebelum lapis Docker apa pun,
 supaya cacat ketahuan sebelum bukti E2E dibayar (`run-phases.md` > Fase 0). **Awal Fase 2**:
-konfirmasi. Keduanya hanya bila plan cakupan-run (`--multistore <keputusan efektif>`, termasuk
+konfirmasi. Keduanya hanya bila plan cakupan-run (`--multistore <nilai efektif>`, termasuk
 `--session <t>`) memberi `adversarial.spawn` true: tak reuse — isi module (cakupan `layers`: tanpa
 dokumentasi dan spec `tests/e2e/`) berubah sejak review terakhir, atau `reviewed.multistore` beda
 dari keputusan efektif — dan belum ada kembalian lensa atas isi sekarang. Kembalian lensa ditulis
@@ -100,7 +104,8 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
 
 - path module dan versi target **sebagai daftar token persis** (juga saat cakupan dipersempit),
   mis. `versi target (satu-satunya token sah di "versions", top-level maupun per temuan; bentuk
-  major "8" juga sah): ["1.7.8", "8.1", "9.1"]`. Versi di luar daftar (1.6, 7.x, `PS8`, rentang
+  major "8" juga sah): ["8.1", "9.1"]` — daftar itu = versi plan run ini, tak pernah ditulis dari
+  ingatan (project ber-target `9.1` → `["9.1"]`). Versi di luar daftar (1.6, 7.x, `PS8`, rentang
   `1.7-9`) membuat kembalian ditolak (exit 2) — sebut versi lain di `message` bila relevan.
   paymentconfirmation 2026-12-15: lensa `xver` menandai temuan dengan versi di luar target,
   ditolak, diulang 11 menit;
@@ -137,9 +142,9 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   membandingkan core 8.1 yang kebetulan ter-cache di `/tmp/psm-core` — 481 panggilan alat, 35 menit,
   memanjangkan ronde penuh ~15 menit;
 - `{project-root}/_bmad/psm/memory/projects/<module>.md` bila ada (konvensi module);
-- baris keputusan multistore efektif (SKILL.md > On Activation #3), persis salah satu:
-  `multistore: ya (source: keputusan)`, `multistore: tidak (source: keputusan)`,
-  `multistore: none (source: no decision)` — fallback inline memakai baris yang sama;
+- baris nilai multistore efektif (SKILL.md > On Activation #3), persis berbentuk
+  `multistore: <ya|tidak> (source: <keputusan|default>)` dengan `effective` dan `source` keluaran
+  skripnya — fallback inline memakai baris yang sama;
 - `document_output_language` dari `<cfg>`: bahasa semua teks temuan (deskripsi, dampak,
   saran perbaikan); id, enum, dan nama field JSON tetap apa adanya — fallback inline memakai
   aturan yang sama;

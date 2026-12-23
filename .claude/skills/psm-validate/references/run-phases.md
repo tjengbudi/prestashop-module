@@ -13,12 +13,12 @@ berikutnya: `per_version[V]` tiap versi cakupan (`rerun`, `phase1_reuse`, `clean
 ```bash
 uv run scripts/ps-plan-layers.py <module-path> --reports-dir <psm_reports_dir> \
   --versions <versi cakupan> --browsers <browser cakupan> --per-version \
-  --session <t> --config <cfg> --multistore <ya|tidak|none> [--release] [--headless] \
+  --session <t> --config <cfg> --multistore <ya|tidak> [--release] [--headless] \
   [--tag-map …] [--extra-tag-map …] [--extra-rules …]
 ```
 
 `--versions`/`--browsers` = cakupan run (boleh dihilangkan bila = semua terkonfigurasi);
-`--multistore` = keputusan multistore efektif (SKILL.md > On Activation #3); `--headless` hanya
+`--multistore` = nilai multistore efektif (SKILL.md > On Activation #3); `--headless` hanya
 mode headless. Sesudahnya selalu pakai `next_commands.plan` (flag yang sama + `--host`, di
 bawah). **Jalankan perintah `next_commands` apa adanya** — nama file lapis, `--config` sebagai
 flag tiap skrip (bukan sesudah `--`), `--session`, `--release`, tag-map/extra-rules, `--cells`/
@@ -41,11 +41,13 @@ menolak (exit 2) bila `<psm_reports_dir>/psm-config.json` ada tapi `--config` ta
 | `visual_save` | `{<ver>:<browser>: perintah}` read-merge cacat visual (stdin) ke visual-pending, dicap dari rekaman sel itu |
 
 `warnings` plan (juga di stderr) wajib ditanggapi sebelum menjalankan apa pun: ronde lensa Lapis 3
-yang belum digabung (`adversarial-lens.md` > Gabung 7), dan `PERINGATAN: config project berubah
-sesudah <cfg> dibuat` — file config `[modules.psm]` lebih baru dari `<cfg>`, jadi
-setelan barunya (kelas inkremental, versi, browser) belum berlaku: resolve ulang `<cfg>` dengan
-perintah di pesan itu, lalu plan lagi (whatsappchat 2026-12-15: kelas yang diaktifkan 14:01 tak
-pernah berlaku karena sesi memakai `<cfg>` 12:19). Module tanpa spec `tests/scenarios/*.json`:
+yang belum digabung (`adversarial-lens.md` > Gabung 7). Dua hal bukan peringatan lagi tetapi
+**berhenti** (plan exit 2, tanpa rencana): `error: config project berubah sesudah <cfg> dibuat` —
+file config `[modules.psm]` lebih baru dari `<cfg>`, jadi setelan barunya (kelas inkremental,
+versi, browser) belum berlaku: jalankan perintah `ps-run-config.py` di pesan itu, lalu plan lagi
+(whatsappchat 2026-12-15: kelas yang diaktifkan 14:01 tak pernah berlaku karena sesi memakai
+`<cfg>` 12:19) — dan `<cfg>` yang menargetkan versi di luar `psm_target_versions` project
+(salinan tulisan tangan): buat ulang dengan `ps-run-config.py`, jangan menyuntingnya. Module tanpa spec `tests/scenarios/*.json`:
 `layers.scenario.not_applicable` true — Lapis 5 tak berlaku (tak menggerbang), tak pernah masuk
 `rerun` atau perintah run; jangan jalankan manual.
 

@@ -942,8 +942,7 @@ def main():
         print(f"error: {e}", file=sys.stderr)
         return 2
 
-    if args.config:
-        fl.apply_config_file(args, ap, args.config)
+    fl.apply_target_config(args, ap, args.module_path)
 
     module_dir = Path(args.module_path).resolve()
     if not module_dir.is_dir():

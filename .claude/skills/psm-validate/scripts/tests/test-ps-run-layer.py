@@ -1766,14 +1766,50 @@ def test_reserved_on_other_layers():
                                      "--reports-dir", rep, "--", *extra], fake)
                 ok &= check(f"{layer}: passthrough {extra[0]} -> exit 2, tak spawn",
                             rc == 2 and fake.cmds == [] and "passthrough" in err)
-        # --config diteruskan APA ADANYA ke tiap anak lapis lain, tak divalidasi (isi apa pun).
-        bogus = Path(tmp) / "cfg.json"
-        bogus.write_text('{"psm_e2e_browsers": "webkitx"}', encoding="utf-8")
+        # --config diteruskan ke tiap anak lapis lain, dan --versions harus bagian darinya.
+        good = Path(tmp) / "cfg.json"
+        good.write_text('{"psm_target_versions": "8.1,9.1"}', encoding="utf-8")
         fake = FakeChildren()
         rc, _ = _run_main(["--layer", "flashlight", "--module", m, "--versions", "9.1,8.1",
-                           "--reports-dir", rep, "--config", str(bogus)], fake)
-        ok &= check("flashlight: --config diteruskan ke SETIAP anak, tanpa validasi",
-                    rc == 0 and fake.extra_of("--config") == [str(bogus)] * 2)
+                           "--reports-dir", rep, "--config", str(good)], fake)
+        ok &= check("flashlight: --config diteruskan ke SETIAP anak",
+                    rc == 0 and fake.extra_of("--config") == [str(good)] * 2)
+        for layer in ("flashlight", "scenario"):
+            fake = FakeChildren()
+            rc, err = _run_main(["--layer", layer, "--module", m, "--versions", "1.7.8,9.1",
+                                 "--reports-dir", rep, "--config", str(good)], fake)
+            ok &= check(f"{layer}: --versions di luar --config -> exit 2, tak spawn",
+                        rc == 2 and fake.cmds == [] and "1.7.8 bukan versi terkonfigurasi" in err)
+        bogus = Path(tmp) / "bogus.json"
+        bogus.write_text('{"psm_e2e_browsers": "webkitx"}', encoding="utf-8")
+        fake = FakeChildren()
+        rc, err = _run_main(["--layer", "flashlight", "--module", m, "--versions", "9.1",
+                             "--reports-dir", rep, "--config", str(bogus)], fake)
+        ok &= check("flashlight: --config rusak -> exit 2, tak spawn", rc == 2 and fake.cmds == [])
+    # --config yang melebar dari psm_target_versions project ditolak di sini, sebelum anak mana pun.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        (root / "_bmad" / "psm" / "scripts").mkdir(parents=True)
+        (root / "_bmad" / "config.toml").write_text("[modules.psm]\n", encoding="utf-8")
+        (root / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py").write_text(
+            'print("9.1")\n', encoding="utf-8")
+        m = _mod_dir(str(root))
+        rep = str(root / "rep")
+        Path(rep).mkdir()
+        wide = root / "rep" / "wide.json"
+        wide.write_text('{"psm_target_versions": "8.1,9.1"}', encoding="utf-8")
+        for layer in ("flashlight", "scenario"):
+            fake = FakeChildren()
+            rc, err = _run_main(["--layer", layer, "--module", m, "--versions", "8.1,9.1",
+                                 "--reports-dir", rep, "--config", str(wide)], fake)
+            ok &= check(f"{layer}: --config melebar dari config project -> exit 2, tak spawn",
+                        rc == 2 and fake.cmds == [] and "di luar psm_target_versions project" in err)
+        wide.write_text('{"psm_target_versions": "8.1,9.1", '
+                        '"psm_target_versions_confirmed_by": "psm-cross-version"}', encoding="utf-8")
+        fake = FakeChildren()
+        rc, _ = _run_main(["--layer", "flashlight", "--module", m, "--versions", "8.1,9.1",
+                           "--reports-dir", rep, "--config", str(wide)], fake)
+        ok &= check("flashlight: --config melebar bertanda persetujuan -> jalan", rc == 0 and len(fake.cmds) == 2)
     return ok
 
 

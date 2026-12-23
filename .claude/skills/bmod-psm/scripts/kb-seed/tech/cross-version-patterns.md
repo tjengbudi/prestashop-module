@@ -43,7 +43,7 @@ Bungkus jadi helper privat (`isPs8Plus()`), jangan sebar cek versi.
 - [ ] composer `prepend-autoloader: false`, autoload benar
 - [ ] index.php tiap folder, Smarty di-escape
 - [ ] Nama theme tak di-hardcode; template diuji di Classic **dan** Hummingbird bila target 9.1
-- [ ] Lolos psm-validate di 1.7.x, 8.x, 9.x
+- [ ] Lolos psm-validate di tiap versi target project (`psm_target_versions`)
 
 Sumber: devdocs.prestashop-project.org (core-updates 8.0/9.0/9.1). Diseed 2026-06-29 dari katalog skill; bagian 9.0↔9.1 ditambah 2026-07-30 dari [[breaking-changes-9]] (audit 2026-07-08).
 

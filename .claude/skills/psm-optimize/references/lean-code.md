@@ -12,7 +12,7 @@ Kelas terpisah dari optimasi performa. Menghapus code mati hampir tak mempercepa
 
 Library pihak ketiga yang dibundel (subfolder ber-`composer.json`/`LICENSE`) dilewati otomatis dan dicatat di `skipped_libraries`. Library tanpa penanda dikecualikan dengan `--exclude <folder>`.
 
-**API usang** — `uv run <skills-dir>/psm-validate/scripts/ps-deprecated-scan.py <module-path> --versions <psm_target_versions> --config <psm_reports_dir>/psm-config.json -o <psm_reports_dir>/<module>-deprecated.json` (flashlight, ±1 menit per versi). Hasilnya pemanggilan yang ditandai `@deprecated` oleh core versi target itu sendiri, lengkap dengan catatan pengganti dari core (mis. "8.0.0 Use resetStaticCache method instead") dan daftar versi tempat ia deprecated. `conclusive` false (canary tak terlapor) = tak ada klaim "bersih" untuk versi itu.
+**API usang** — `uv run <skills-dir>/psm-validate/scripts/ps-deprecated-scan.py <module-path> --config <cfg> -o <psm_reports_dir>/<module>-deprecated.json` (flashlight, ±1 menit per versi; `<cfg>` = field `config` keluaran `uv run <skills-dir>/psm-validate/scripts/ps-run-config.py --project-root "{project-root}"`, dijalankan tiap kali — versi yang dipindai = `psm_target_versions`-nya). Hasilnya pemanggilan yang ditandai `@deprecated` oleh core versi target itu sendiri, lengkap dengan catatan pengganti dari core (mis. "8.0.0 Use resetStaticCache method instead") dan daftar versi tempat ia deprecated. `conclusive` false (canary tak terlapor) = tak ada klaim "bersih" untuk versi itu.
 
 ## Memeriksa kandidat sebelum diusulkan
 
@@ -28,4 +28,4 @@ Tiap kandidat dibuka di kode, karena PrestaShop banyak memanggil secara dinamis:
 
 Masukkan kandidat yang sudah diperiksa ke `.psm-optimize-plan.md` sebagai seksi **Ramping kode**: per item — jenis, lokasi, bukti tak terpakai (rujukan yang dicari dan tak ditemukan), usulan (hapus atau ganti API), dan dampak data bila ada. Item berikutnya melewati review loop (uji risiko yang sama), gerbang persetujuan, Terapkan, dan Verifikasi seperti optimasi lain.
 
-Bukti kelas ini (Verifikasi): jalankan ulang alat yang sama. Kandidat yang dihapus atau temuan deprecated yang diganti harus hilang tanpa kandidat atau temuan baru, dan psm-validate tak mundur di ketiga versi. Tak ada klaim performa.
+Bukti kelas ini (Verifikasi): jalankan ulang alat yang sama. Kandidat yang dihapus atau temuan deprecated yang diganti harus hilang tanpa kandidat atau temuan baru, dan psm-validate tak mundur di tiap versi target. Tak ada klaim performa.

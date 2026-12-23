@@ -48,8 +48,8 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 
 | Key | Arti | Default |
 |---|---|---|
-| `psm_target_versions` | Versi PrestaShop target default. Tambah `9.2` untuk ikut menguji 9.2: aturan statis khas-9.1 ikut berlaku di 9.2 (minor key = sejak minor itu); project yang menulis `psm_flashlight_tag_map` sendiri butuh entri `9.2=` juga, karena peta project mengganti peta default | `1.7.8,8.1,9.1` |
-| `psm_multistore_default` | Default dukungan multistore (`ya`/`tidak`) untuk module yang belum punya keputusan; keputusan module (`multistore=` di `psm:keputusan`, ditanya psm-scaffold/psm-develop/psm-plan) selalu menang | `tidak` |
+| `psm_target_versions` | Versi PrestaShop target project, dan **satu-satunya sumber versi** untuk semua skill: validate, develop, plan, optimize, scaffold (rentang `ps_versions_compliancy`) dan agent-expert hanya bekerja untuk versi di sini. Project yang menulis `9.1` divalidasi di 9.1 saja; skrip menolak versi di luar daftar ini (exit 2), juga bila diketik langsung. Pengecualian tunggal: psm-cross-version butuh minimal dua versi, jadi bila hanya satu yang tertulis ia menanyakan versinya saat dipanggil (berlaku untuk run itu, setelan tak diubah). Tambah `9.2` untuk ikut menguji 9.2: aturan statis khas-9.1 ikut berlaku di 9.2 (minor key = sejak minor itu); project yang menulis `psm_flashlight_tag_map` sendiri butuh entri `9.2=` juga, karena peta project mengganti peta default | `1.7.8,8.1,9.1` |
+| `psm_multistore_default` | Nilai multistore (`ya`/`tidak`) untuk module yang belum punya keputusan. Dipakai diam-diam oleh semua skill, termasuk psm-validate: tak ada yang bertanya. Keputusan module (baris `multistore=` di `psm:keputusan`, ditulis hanya bila kamu menyebut nilainya) menang atas default ini — module lama yang sudah ber-`multistore=ya` tetap `ya` sampai kamu menambah baris `multistore=tidak`. Di bawah `tidak`: kode baru tanpa dimensi toko; data yang sudah per toko tetap per toko | `tidak` |
 | `psm_flashlight_tag_map` | Pemetaan versi → tag image flashlight | `1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx` |
 | `psm_flashlight_orchestrator` | Cara flashlight menghidupkan DB+web: `auto`/`compose`/`manual` | `auto` |
 | `psm_flashlight_db_image` | Image server DB (flashlight = web-tier saja, DB terpisah) | `mariadb:lts` |
@@ -248,7 +248,7 @@ Bisa mulai dari nol (merancang sendiri) atau melanjutkan rencana psm-plan — bi
 /psm-develop modules/ps_banner      # bila .psm-develop-plan.md ada → resume dari rencana
 ```
 
-**Hasil:** module bertambah fungsi + artefak rencana ter-update (item jadi `diterapkan`) + vonis psm-validate. Tak ada yang disebut selesai sebelum validate hijau di ketiga versi.
+**Hasil:** module bertambah fungsi + artefak rencana ter-update (item jadi `diterapkan`) + vonis psm-validate. Tak ada yang disebut selesai sebelum validate hijau di tiap versi target.
 
 **Review dan arsip rencana.** Rencana berisiko (data yang sudah ada atau multistore, atau kamu memintanya) direview `psm-review-loop` (satu ronde secara default) sebelum diterapkan; rencana berisiko rendah melewatinya dan mencatat `review-loop skipped: low risk — <alasan>`. Saat resume, siklus yang sudah tertutup (semua item `diterapkan`/`batal`) dipindah dulu ke `.psm-develop-plan.archive.md` + `.archive.json` lewat `ps-plan-archive.py`, jadi rencana aktif tak terus membengkak. psm-plan, psm-cross-version, dan psm-optimize memakai aturan yang sama.
 
@@ -256,7 +256,7 @@ Bisa mulai dari nol (merancang sendiri) atau melanjutkan rencana psm-plan — bi
 
 ### psm-cross-version — satu codebase, tiga versi
 
-Mengubah module existing — sering ditulis untuk versi lawas — jadi **satu codebase yang jalan di 1.7.x, 8.x, dan 9.x sekaligus**. Bukan upgrade satu arah, bukan dua codebase. Memetakan API berisiko per versi, merancang cabang `version_compare`/shim yang aman, lalu membuktikannya.
+Mengubah module existing — sering ditulis untuk versi lawas — jadi **satu codebase yang jalan di semua versi target sekaligus** (bawaan 1.7.x, 8.x, dan 9.x). Bukan upgrade satu arah, bukan dua codebase. Butuh minimal dua versi: bila `psm_target_versions` hanya berisi satu, skill menanyakan versi run saat dipanggil. Memetakan API berisiko per versi, merancang cabang `version_compare`/shim yang aman, lalu membuktikannya.
 
 Selain API yang sudah dihapus (Lapis 1), ia memakai `ps-deprecated-scan.py` (milik psm-validate) untuk peringatan dini API ber-`@deprecated` yang akan hilang di versi berikutnya. Acuannya:
 - `references/version-safe-patterns.md` — cara aman menjembatani legacy/modern per area (hook, controller, template, persistence, service);
@@ -282,7 +282,7 @@ Panggil saat: module lama mau jalan di versi baru, atau psm-validate menemukan A
 
 Mempercepat module lewat cache & service container PrestaShop, **tanpa** mengubah perilaku fungsional dan tanpa memecah kompatibilitas. Disiplinnya ukur-dulu:
 - **Triase porsi dulu.** Sebelum katalog, rencana, atau profiler: alur-alur module diukur di core asli lewat `ps-perf-probe.py` (milik psm-validate; spesifikasinya di `<module-path>/.psm-perf-probes.json`) — berapa milidetik dan berapa query porsi module di tiap alur. `ps-hotspot-scan.py` menunjuk kandidat statis (mis. N+1); profiler (Blackfire/Xdebug) hanya dipakai untuk atribusi yang tak bisa dipisah probe.
-- **Verifikasi ganda di akhir** — tetap lolos validate di ketiga versi **dan** angka probe benar-benar membaik terhadap baseline yang ditulis ke `.psm-optimize-plan.md` sebelum apa pun diubah.
+- **Verifikasi ganda di akhir** — tetap lolos validate di tiap versi target **dan** angka probe benar-benar membaik terhadap baseline yang ditulis ke `.psm-optimize-plan.md` sebelum apa pun diubah.
 
 **Ramping code mati & usang.** Jalur terpisah dari performa — dijalankan bila kamu menanyakannya atau memberi `--ramping`, dan ditawarkan sekali saat module sudah ramping. `ps-dead-code.py` mencari kandidat code mati secara statis, `ps-deprecated-scan.py` menandai API usang. Tiap kandidat dibuktikan dulu sebelum dihapus; aturannya di `references/lean-code.md`.
 
@@ -316,8 +316,8 @@ Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tida
 **Vonis basi.** Sebelum skill pemanggil menyatakan lolos atau meng-commit, `ps-verdict-fresh.py` memastikan vonis itu masih atas isi module yang sekarang. Aturan lengkap untuk skill yang memakai psm-validate sebagai gerbang: `references/caller-contract.md`.
 
 ```
-/psm-validate ps_banner
-/psm-validate ps_banner --versions 1.7.8,8.1,9.1
+/psm-validate ps_banner                  # semua versi di psm_target_versions
+/psm-validate ps_banner --versions 9.1   # mempersempit; versi di luar config ditolak
 ```
 
 **Dua mode.** *Harian* (default) memakai ulang bukti yang dibuat atas **isi** module yang sama — menyentuh file tanpa mengubahnya tak membuang apa pun, menyunting dokumentasi (`.md`/`.rst`) tak membasikan lapis mana pun, dan menyunting spec `tests/e2e/` hanya mengulang uji browser. Jadi perbaikan kecil tak mengulang semuanya dari nol. Perubahan yang hanya menyentuh tampilan (`views/css|js|img`, template `.tpl`) diuji dulu lewat *mode bayangan*: run tetap penuh, tapi tiap kali dicatat apakah memakai ulang Lapis 2/5 akan aman; setelah terbukti, kelas itu bisa dinyalakan lewat `psm_incremental_classes`. *Rilis* (dipilih saat skill menawarkan cakupan uji) memvalidasi **dari nol**: hanya bukti sesi itu yang dihitung, dan hanya mode ini yang menghasilkan `release_grade: true` — pakai sebelum module dikapalkan.
@@ -561,7 +561,9 @@ _bmad/psm/memory/        # knowledge base bersama (diisi dari bibit module)
 - **Skill psm berhenti dengan "config BMad tak terbaca"** → `_bmad/config.toml` atau lapis `custom/`-nya rusak; perbaiki file yang disebut pesannya. Skill sengaja tak memakai default sebagai gantinya.
 - **JSON resolver memuat `legacy_config_pending`** → config psm 1.x belum dipindah dan belum berlaku; jalankan perintah `migrate-config.py` di `warnings`, atau ulangi `install-psm.py`.
 - **Image flashlight lama diunduh** → image besar (GB); unduhan pertama per tag versi makan waktu, setelahnya di-cache lokal.
-- **Mau ubah versi target** → tulis `psm_target_versions` di `[modules.psm]` pada `_bmad/custom/config.toml`.
+- **Mau ubah versi target** → tulis `psm_target_versions` di `[modules.psm]` pada `_bmad/custom/config.toml`. Semua skill mengikutinya di run berikutnya; psm-validate menolak config run lama (`error: config project berubah`) dan menyebut perintah `ps-run-config.py` untuk membuatnya ulang.
+- **`error: --versions … di luar versi target`** atau **`--config … menargetkan … di luar psm_target_versions project`** → agen meminta versi yang tak ada di setelan project. Bukan bug: ubah `psm_target_versions` bila versi itu memang ditarget.
+- **Validate masih meninjau scope toko padahal default `tidak`** → module itu punya baris `multistore=ya` lama di `_bmad/psm/memory/projects/<module>.md`. Lihat nilainya: `uv run .claude/skills/psm-module-context/scripts/ps-module-context.py multistore --memory-dir _bmad/psm/memory --module <module>` (field `effective`, `source`); tambah baris `multistore=tidak` bertanggal hari ini bila memang sudah berubah (baris lama jangan dihapus).
 - **Mau melewati uji browser E2E** → tulis `psm_e2e_enabled = "false"` di `[modules.psm]` pada `_bmad/custom/config.toml` (atau batasi engine via `psm_e2e_browsers`).
 - **Skill `psm-*` tak muncul di pi** → tersangka pertama bukan path, tapi trust: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya (`/trust`). Sesudah itu cek `skills` menunjuk `../.claude/skills`, dan ingat commandnya `/skill:<nama>`. Detail: [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill).
 - **Agen bergeser ke bahasa/dialek lain** (mis. setelah compaction) → jalankan ulang `write-agent-rules.py`, lalu mulai **session baru**. Session lama tak membaca ulang aturan, dan melanjutkan riwayat yang sudah bergeser (`omp -c`) cenderung tetap bergeser. Teks lama berbahasa lain di project (komentar fixture, pesan commit, rencana, memlog) ikut memancing; aturannya menyebut itu bukan alasan pindah bahasa, tapi model lokal tetap terpengaruh. Arsipkan rencana yang tertutup (`ps-plan-archive.py`) dan terjemahkan teks itu ke bahasa dokumen saat sempat. Pergeseran juga bisa mulai di teks yang tak dilihat user — pesan agen ke subagent, todo, pesan commit — lalu menular bolak-balik; aturannya mewajibkan semua teks itu memakai bahasa dokumen. Untuk model lokal, pakai session pendek: `omp` baru per tahap (rencana, terapkan, validasi/rilis), bukan satu session belasan jam. Pindahlah di titik aman yang disebut agen (lihat *Alur kerja umum*). Masih bergeser juga? Pasang penjaga bahasa: isi `psm_language_guard_words` di `[modules.psm]` pada `_bmad/custom/config.user.toml`, misalnya untuk bahasa Jawa `psm_language_guard_words = "ora, wis, iki, kuwi, isih, durung, saiki, nanging, banjur, mung, kabeh, saka, sing, ing, lan, uga, kudu, amarga, telung, rong, mlaku, rampung, ijo, abang"`, jalankan ulang `write-agent-rules.py`, lalu buka session baru. Satu kata saja tidak memicu; dua kata berdekatan di satu baris memicu. Slug berstrip dan nama identifier tidak dihitung. Cek dengan `omp ttsr test --rule .omp/rules/psm-language-guard.md --source text '<kalimat>'`.

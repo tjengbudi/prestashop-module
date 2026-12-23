@@ -314,8 +314,7 @@ def main(argv=None):
         print(json.dumps({"facts_file": str(module_dir / FACTS_FILE), "facts": len(facts),
                           "problems": problems}, ensure_ascii=False))
         return 2 if problems else 0
-    if args.config:
-        fl.apply_config_file(args, ap, args.config)
+    fl.apply_target_config(args, ap, module_dir)
     fl.progress_init(args.progress_file, args.slow_after)
     if not fl.job_start(args, module_dir.name, "facts"):
         return 2

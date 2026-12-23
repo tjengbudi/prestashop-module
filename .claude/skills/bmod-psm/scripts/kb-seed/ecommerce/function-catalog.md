@@ -12,7 +12,7 @@ Pasangkan dengan [[cross-version-patterns]] (cara aman) dan [[hooks]] (hook per 
 - **SEO:** meta/JSON-LD structured data, sitemap/canonical, rich snippet review.
 - **Marketing:** banner terjadwal, email campaign, segmentasi, popup first-order.
 - **Analytics:** event tracking GA4/pixel (hormati consent), dashboard KPI, export CSV.
-- **Multi-*:** konten per toko (`id_shop`), terjemahan UI, format mata uang.
+- **Multi-*:** terjemahan UI, format mata uang; konten per toko (`id_shop`) hanya bila multistore efektif module `ya`.
 - **GDPR:** consent banner & log, anonimisasi (WAJIB bila simpan data pelanggan).
 
 ## Lensa adjacency (memperdalam module dalam domainnya sendiri)
@@ -24,7 +24,7 @@ Kelompok di atas untuk maksud yang masih terbuka. Untuk "perkaya module ini" (te
 - Fungsi yang menyentuh area legacy/modern → cabang versi.
 - Fungsi yang simpan data pelanggan → pertimbangkan GDPR.
 
-Pertimbangan default: hook display/action + ObjectModel + Configuration (aman semua versi). Pertimbangkan multistore, multilang, GDPR sejak awal.
+Pertimbangan default: hook display/action + ObjectModel + Configuration (aman semua versi). Pertimbangkan multilang dan GDPR sejak awal; multistore mengikuti nilai efektif module.
 
 ## Verified additions 2026-11-18 `[core]`
 

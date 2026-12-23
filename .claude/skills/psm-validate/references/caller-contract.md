@@ -4,7 +4,10 @@ Berlaku untuk tiap skill yang memanggil psm-validate sebagai gerbang mutu (psm-d
 psm-cross-version, psm-optimize, psm-scaffold). Aturan khas skill — rencana mana, berapa cap,
 apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sama untuk semuanya.
 
-1. **Panggil, jangan tiru.** Panggil psm-validate atas module hasil terhadap ketiga versi target
+1. **Panggil, jangan tiru.** Panggil psm-validate atas module hasil. Versi yang divalidasi = `psm_target_versions`
+   project, ditetapkan psm-validate sendiri: jangan menyebut daftar versi saat memanggil, kecuali
+   untuk mempersempitnya (satu-satunya pemanggil yang boleh melebarkannya: psm-cross-version,
+   sesudah konfirmasi Budi)
    (`<skills-dir>/psm-validate/SKILL.md`). Uji Docker di dalamnya berjalan sebagai **job ber-ID**
    yang dipantau lewat log kemajuan; jangan menjalankan uji atau perintah `docker` sendiri di luar
    psm-validate. Bila harus menghentikan, hanya `ps-flashlight-run.py --stop-job <id>` atas job
@@ -15,7 +18,7 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    plan kanonik tanpa `next_commands`, kembalian lensa tak digabung sebelum menambal, run
    Lapis 2+5 jalan selagi source diedit → Lapis 3 penuh dan Lapis 5 diulang.
 2. **Vonis dibaca apa adanya.** Status lolos per versi adalah vonis JSON psm-validate — jangan
-   menilai sendiri. Siap **hanya bila `ready` true di 1.7.x, 8.x, dan 9.x** — `ready`, bukan
+   menilai sendiri. Siap **hanya bila `ready` true di tiap versi `psm_target_versions`** — `ready`, bukan
    `pass`: `pass` sengaja tak diblok oleh lapis yang tak pernah jalan, jadi ia hijau juga di runner
    tanpa Docker yang cuma menguji 2 dari 4 lapis.
 3. **`not reached` = tak terbukti.** Versi ber-`reason` `not reached: …` di `versions` vonis

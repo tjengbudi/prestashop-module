@@ -28,11 +28,11 @@ Tiap fakta mendapat `id` dan dikutip di rencana tepat di kalimat yang bersandar 
 
 ## Menjalankan
 
-Simpan output `resolve-psm-config.py` ke `<psm_reports_dir>/psm-config.json` bila belum ada (sama seperti psm-validate), lalu:
+Buat config run dulu, tiap kali, juga bila filenya sudah ada: `uv run <skills-dir>/psm-validate/scripts/ps-run-config.py --project-root "{project-root}"` → field `config` keluarannya = `<cfg>` (selalu dari config project sekarang; versi yang diuji = `psm_target_versions`-nya, tanpa `--versions`). Lalu:
 
 ```
-uv run <skills-dir>/psm-validate/scripts/ps-fact-probe.py <module-path> --versions <psm_target_versions> \
-  --config <psm_reports_dir>/psm-config.json -o <psm_reports_dir>/<module>-facts.json
+uv run <skills-dir>/psm-validate/scripts/ps-fact-probe.py <module-path> \
+  --config <cfg> -o <psm_reports_dir>/<module>-facts.json
 ```
 
 `--check` dulu kalau ragu bentuknya (tanpa Docker, exit 2 bila cacat). Biaya: ±1 menit per versi (boot + install), detik per fakta. Image belum ada lokal = vonis `error` per fakta; tarik image hanya dengan izin (`--allow-image-pull`), sama aturannya dengan Lapis 2.
