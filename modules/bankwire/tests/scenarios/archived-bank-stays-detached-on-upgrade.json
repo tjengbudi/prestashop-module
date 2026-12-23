@@ -1,0 +1,25 @@
+{
+  "name": "archived-bank-stays-detached-on-upgrade",
+  "description": "acc-fix-archived-bank-resurrected-2. A shop recorded at module version 1.0.6 holds one ARCHIVED bank - deleted by the merchant after an order used it, so BankAccount::detachFromCurrentShop() left the base row with active=0, no row in bankwire_account_shop and the bankwire_order map row - and one active bank that has no shop row (the case the 1.0.7 backfill exists for). Upgrading runs upgrade-1.0.7.php, which calls Bankwire::ensureShopAssociations(). On 1.0.7 that call re-associated the archived bank with the shop as active=1, so a deleted account was offered at checkout again. Pinned here: the archived bank keeps 0 shop rows, the active bank gets exactly its one shop row with active=1 (the backfill still works; the fixture has one shop), and the recorded module version equals the file version (proof that the upgrade chain really ran). The planted state itself is proven by selfcheck-archived-bank-given.",
+  "given": [
+    "UPDATE `{prefix}module` SET version='1.0.6' WHERE name='bankwire'; INSERT INTO `{prefix}bankwire_account` (bank_name, owner, details, active, position, reservation_days, date_add, date_upd) VALUES ('Archived Bank', 'PT Arsip', '111', 0, 1, 0, NOW(), NOW()); SET @arch := LAST_INSERT_ID(); INSERT INTO `{prefix}bankwire_order` (id_order, id_bankwire_account) SELECT MAX(id_order), @arch FROM `{prefix}orders`; INSERT INTO `{prefix}bankwire_account` (bank_name, owner, details, active, position, reservation_days, date_add, date_upd) VALUES ('Live Bank', 'PT Live', '222', 1, 2, 0, NOW(), NOW());"
+  ],
+  "when": "upgrade",
+  "then": [
+    {
+      "query": "SELECT COUNT(*) FROM `{prefix}bankwire_account_shop` sa JOIN `{prefix}bankwire_account` a ON a.id_bankwire_account = sa.id_bankwire_account WHERE a.bank_name = 'Archived Bank'",
+      "expect": "0",
+      "note": "archived bank is not re-associated"
+    },
+    {
+      "query": "SELECT COUNT(*) FROM `{prefix}bankwire_account_shop` sa JOIN `{prefix}bankwire_account` a ON a.id_bankwire_account = sa.id_bankwire_account WHERE a.bank_name = 'Live Bank' AND sa.active = 1",
+      "expect": "1",
+      "note": "the backfill still associates a bank that is not archived"
+    },
+    {
+      "query": "SELECT version FROM `{prefix}module` WHERE name='bankwire'",
+      "expect": "{version}",
+      "note": "the upgrade chain ran to the file version"
+    }
+  ]
+}

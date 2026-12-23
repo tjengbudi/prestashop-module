@@ -73,7 +73,7 @@ class Bankwire extends PaymentModule
     {
         $this->name = 'bankwire';
         $this->tab = 'payments_gateways';
-        $this->version = '1.0.7';
+        $this->version = '1.0.8';
         // 1.7.7 — versi pertama yang punya hook actionEmailSendBefore (dipakai mengisi
         // placeholder bank pada email non-inisial). Context::$currentLocale yang dipakai
         // formatPrice() ada sejak 1.7.6, jadi 1.7.7 adalah batas yang mengikat.
@@ -769,6 +769,15 @@ class Bankwire extends PaymentModule
      * Idempoten (INSERT IGNORE). Jalan sebagai self-heal dari getContent() (pola sama
      * ensureOrderState) dan sekali dari upgrade 1.0.7 untuk instalasi lama.
      *
+     * Archived banks are skipped (1.0.8). A bank that the merchant deleted after an order
+     * used it is kept by BankAccount::detachFromCurrentShop() as base row `active = 0`
+     * with no row in bankwire_account_shop for any shop. "No association row" therefore
+     * has two meanings - a shop born after the bank, and a bank the merchant removed - and
+     * the backfill used to treat both as the first: every load of this page re-associated
+     * the archived bank with `active = 1`, so a deleted account was listed again and
+     * offered at checkout. A bank is skipped only when BOTH hold (base row inactive AND
+     * no shop row anywhere); every other bank is backfilled exactly as before.
+     *
      * @return void
      */
     public function ensureShopAssociations()
@@ -785,6 +794,15 @@ class Bankwire extends PaymentModule
             . '   SELECT 1 FROM `' . _DB_PREFIX_ . 'bankwire_account_shop` sa'
             . '   WHERE sa.`id_bankwire_account` = b.`id_bankwire_account`'
             . '     AND sa.`id_shop` = s.`id_shop`'
+            . ' )'
+            // Not an archived bank: see the docblock. `sx` is the same table without the
+            // shop condition - "has this bank a row in any shop at all".
+            . ' AND NOT ('
+            . '   b.`active` = 0'
+            . '   AND NOT EXISTS ('
+            . '     SELECT 1 FROM `' . _DB_PREFIX_ . 'bankwire_account_shop` sx'
+            . '     WHERE sx.`id_bankwire_account` = b.`id_bankwire_account`'
+            . '   )'
             . ' )'
         );
 
@@ -1592,6 +1610,20 @@ class Bankwire extends PaymentModule
 
         $bank = $this->getBankForOrder($idOrder, $orderLang);
         if ($bank === null) {
+            // No order->bank map row: the order was created from the back office ("Add
+            // new order" never passes through validation.php) or moved into this state by
+            // hand. The module's OWN template must never go out with literal
+            // {bankwire_*} placeholders, so fill them with the same blank marker the
+            // confirmation page uses. The legacy core template is left alone: without a
+            // map row that order may belong to ps_wirepayment, which fills its own vars.
+            if ($params['template'] === self::MAIL_TEMPLATE) {
+                $params['templateVars']['{bankwire_bank}'] = '___________';
+                $params['templateVars']['{bankwire_owner}'] = '___________';
+                $params['templateVars']['{bankwire_details}'] = '___________';
+                $params['templateVars']['{bankwire_address}'] = '';
+                $params['templateVars']['{bankwire_custom_text}'] = '';
+            }
+
             return;
         }
 

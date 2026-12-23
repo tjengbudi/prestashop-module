@@ -1,0 +1,218 @@
+{
+  "name": "bankwire-archived-bank-stays-hidden",
+  "requires": [
+    "bankwire-checkout-with-bank"
+  ],
+  "description": "acc-fix-archived-bank-resurrected-1. A bank account that was deleted after an order used it is only archived (base row active=0, no shop row). On 1.0.7 the next load of the configure page re-associated it with the shop as active (ensureShopAssociations), so it was listed again and offered at checkout. Given the shop left by bankwire-checkout-with-bank (bank 'Bank Niaga E2E', one order placed with it), this spec adds a second bank 'Bank Mandiri E2E' through the back-office form, archives 'Bank Niaga E2E', opens the configure page, and then goes through a new guest checkout to the payment step. Then: the list shows 'Bank Mandiri E2E' and not 'Bank Niaga E2E'; the payment step offers 'Pay by Bank Mandiri E2E' and not 'Pay by Bank Niaga E2E'. The second bank is the positive control: without it the two negative assertions could pass on a page that never rendered the list or the payment options. The delete is a php step because the list's Delete button asks confirm() and the runner has no step that accepts a dialog; the step calls the same BankAccount::detachFromCurrentShop() and fails unless it returns 'archived'. The second checkout starts as a new guest because the order confirmation page of the previous spec logs the guest out. Bank names are static (selectors are not substituted): on a second engine the add-bank POST is rejected as a duplicate and the archive step finds the bank already detached and returns 'archived' again, so the assertions hold for every engine.",
+  "steps": [
+    {
+      "action": "goto",
+      "area": "bo",
+      "path": "/index.php?controller=AdminModules&configure=bankwire"
+    },
+    {
+      "action": "click_optional",
+      "selector": "a.btn-continue"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "click",
+      "selector": "a[href*='action=addbank']"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "expect_visible",
+      "selector": "input[name=bank_name]"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=bank_name]",
+      "value": "Bank Mandiri E2E"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=owner]",
+      "value": "PT Contoh Sejahtera"
+    },
+    {
+      "action": "fill",
+      "selector": "textarea[name=details]",
+      "value": "9876543210 a.n. PT Contoh Sejahtera"
+    },
+    {
+      "action": "click",
+      "selector": "button[name=submitBank]"
+    },
+    {
+      "action": "goto",
+      "area": "bo",
+      "path": "/index.php?controller=AdminModules&configure=bankwire",
+      "note": "Reload: proves the second bank was saved (the POST response body is not captured)."
+    },
+    {
+      "action": "click_optional",
+      "selector": "a.btn-continue"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "expect_text",
+      "text": "Bank Mandiri E2E"
+    },
+    {
+      "action": "php",
+      "code": "require '/var/www/html/config/config.inc.php'; $module = Module::getInstanceByName('bankwire'); if (!$module) { echo 'bankwire module not loaded'; exit(1); } $id = (int) Db::getInstance()->getValue('SELECT id_bankwire_account FROM `' . _DB_PREFIX_ . 'bankwire_account` WHERE bank_name = \\'Bank Niaga E2E\\' ORDER BY id_bankwire_account ASC'); if (!$id) { echo 'bank \"Bank Niaga E2E\" not found'; exit(1); } $bank = new BankAccount($id); if (!Validate::isLoadedObject($bank)) { echo 'bank row not loadable'; exit(1); } $result = $bank->detachFromCurrentShop(); echo 'detach=' . $result; exit($result === 'archived' ? 0 : 1);",
+      "note": "Deletes 'Bank Niaga E2E' through the method behind the list's Delete button; the step fails unless the result is 'archived' (the bank was used by the order of bankwire-checkout-with-bank)."
+    },
+    {
+      "action": "goto",
+      "area": "bo",
+      "path": "/index.php?controller=AdminModules&configure=bankwire",
+      "note": "The configure-page load runs ensureShopAssociations() - on 1.0.7 this is what brings the archived bank back."
+    },
+    {
+      "action": "click_optional",
+      "selector": "a.btn-continue"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "expect_text",
+      "text": "Bank Mandiri E2E"
+    },
+    {
+      "action": "expect_no_text",
+      "text": "Bank Niaga E2E",
+      "timeout_ms": 5000
+    },
+    {
+      "action": "screenshot"
+    },
+    {
+      "action": "goto",
+      "area": "fo",
+      "path": "/"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "goto",
+      "area": "fo",
+      "path": "/index.php?controller=cart&add=1&id_product=12&qty=1"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "goto",
+      "area": "fo",
+      "path": "/index.php?controller=order"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "expect_visible",
+      "selector": "input[name=firstname]"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=firstname]",
+      "value": "Budi"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=lastname]",
+      "value": "Arsip"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=email]",
+      "value": "e2e-arsip-{browser}@example.com"
+    },
+    {
+      "action": "click_optional",
+      "selector": "input[name=customer_privacy]"
+    },
+    {
+      "action": "click_optional",
+      "selector": "input[name=psgdpr]"
+    },
+    {
+      "action": "click",
+      "selector": "button[data-link-action=register-new-customer]"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "expect_visible",
+      "selector": "select[name=id_country]:visible"
+    },
+    {
+      "action": "select",
+      "selector": "select[name=id_country]:visible",
+      "value": "Indonesia"
+    },
+    {
+      "action": "select",
+      "selector": "select[name=id_state]:visible",
+      "value": "Jakarta"
+    },
+    {
+      "action": "expect_visible",
+      "selector": "input[name=address1]"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=address1]",
+      "value": "Jl. Danau Sunter Utara 2"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=city]",
+      "value": "Jakarta"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=postcode]",
+      "value": "14350"
+    },
+    {
+      "action": "fill",
+      "selector": "input[name=phone]",
+      "value": "02155512346"
+    },
+    {
+      "action": "click",
+      "selector": "button[name=confirm-addresses]"
+    },
+    {
+      "action": "expect_no_fatal"
+    },
+    {
+      "action": "wait_for_text",
+      "text": "Pay by Bank Mandiri E2E",
+      "timeout_ms": 30000
+    },
+    {
+      "action": "expect_text",
+      "text": "Pay by Bank Mandiri E2E"
+    },
+    {
+      "action": "expect_no_text",
+      "text": "Pay by Bank Niaga E2E",
+      "timeout_ms": 5000
+    },
+    {
+      "action": "screenshot"
+    }
+  ]
+}

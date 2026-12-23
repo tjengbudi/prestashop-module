@@ -1,0 +1,25 @@
+[
+  {
+    "id": "core-cli-shop-context-default",
+    "claim": "A CLI PHP process booted through config/config.inc.php (the E2E `php` step) runs in the context of the single default shop, so Shop::getContextListShopID() is exactly that shop and BankAccount::detachFromCurrentShop() called there removes the same shop rows as the back-office delete button.",
+    "probe": {
+      "php": "echo 'CTX=' . implode(',', array_map('intval', (array) Shop::getContextListShopID())) . ';DEF=' . (int) Configuration::get('PS_SHOP_DEFAULT') . ';';"
+    },
+    "expect": "CTX=1;DEF=1;",
+    "versions": [
+      "9.1"
+    ]
+  },
+  {
+    "id": "core-guest-logout-on-confirmation",
+    "claim": "The order confirmation controller logs a guest customer out (mylogout), so the next checkout in the same browser starts as a new guest and shows the personal-information form again.",
+    "probe": {
+      "sh": "grep -c 'customer->mylogout()' controllers/front/OrderConfirmationController.php"
+    },
+    "expect_re": "^[1-9][0-9]*$",
+    "versions": [
+      "9.1"
+    ],
+    "note": "Source-level observation (the call sits at the end of initContent(), guarded by is_guest); the browser run of acc-fix-archived-bank-resurrected-1 exercises it end to end."
+  }
+]

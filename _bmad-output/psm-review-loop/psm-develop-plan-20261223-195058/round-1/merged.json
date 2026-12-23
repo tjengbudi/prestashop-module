@@ -1,0 +1,125 @@
+{
+ "run_id": "20261223-195058",
+ "round": 1,
+ "complete": true,
+ "lenses": {
+  "adversarial": {
+   "reported": 5,
+   "valid": true,
+   "count": 5
+  },
+  "edge-case": {
+   "reported": 2,
+   "valid": true,
+   "count": 2
+  },
+  "implementer": {
+   "reported": 5,
+   "valid": true,
+   "count": 5
+  }
+ },
+ "invalid": [],
+ "missing": [],
+ "unexpected": [],
+ "findings": [
+  {
+   "id": "adversarial-1",
+   "lens": "adversarial",
+   "location": "## fix-archived-bank-resurrected > 'Not done in this item' (first bullet: banks already resurrected are not repaired) and 'Fix' (No upgrade script)",
+   "issue": "The item prevents new resurrections but leaves every existing one in place and gives the merchant no way to learn about it. By the plan's own Defect analysis, upgrade-1.0.7.php and every configure-page load ran the unfiltered backfill, and BankAccount::associateToShop() always writes active = 1 (classes/BankAccount.php:402-406). So on any shop that is on 1.0.7 today, every bank that was ever archived (not only banks deleted after 1.0.7) is currently enabled at checkout. The only remedy named is 'the merchant deletes the bank again', but nothing in the item tells the merchant to look: no configure-page warning, no upgrade message, no README or release note (README.md is not in insert_files). The argument given only rules out an automatic repair; a non-destructive notice is not considered at all.",
+   "implementation_impact": "After 1.0.8 is installed, the shops that actually have the defect keep offering removed bank accounts at checkout indefinitely, which is the harm the two source findings (severity error) describe. The item can be implemented exactly as written and reported as fixed while the affected installations are unchanged.",
+   "suggestion": "Take this as an explicit decision and write it into the item: either add a configure-page warning that lists candidate banks (base row active = 0, shop row active = 1, at least one bankwire_order row) and asks the merchant to review them, with no automatic hiding and no schema change, or at minimum add a README/release note. Add the touched files to the JSON item and one acceptance line for the notice. If nothing is to be done, state in the plan that all previously archived banks on 1.0.7 shops stay active until the merchant acts, instead of presenting re-deletion as the remedy."
+  },
+  {
+   "id": "adversarial-2",
+   "lens": "adversarial",
+   "location": "## fix-archived-bank-resurrected > Acceptance > Scenarios (acc-...-2, acc-...-3) and 'Not browser-tested' (Several shops: Layer 3 review only)",
+   "issue": "No scenario pins the second half of the new predicate. The predicate skips a bank only when base active = 0 AND it has no association row in any shop; the 'no row in any shop' clause is what keeps a legitimately inactive-on-base bank (saved with 'Enabled: No', or switched on only through the list toggle) eligible for the backfill. Scenario 1 and scenario 2 plant only two shapes: base-inactive with no row, and base-active with no row. A simplified implementation that writes 'AND b.active = 1' passes all three scenarios unchanged. The plan promises under 'What stays exactly as it is' that the full backfill is kept for every non-archived bank, but assigns that half to Layer 3 review only, on the grounds that the fixture has one shop.",
+   "implementation_impact": "The implementer can ship the shorter, wrong predicate with every acceptance scenario green; banks whose base row is inactive would then silently stop being backfilled to shops that lack a row, which is a regression of the 1.0.7 behaviour the plan says it preserves.",
+   "suggestion": "Extend the planted state of scenarios 2 and 3 with a third bank: base row active = 0, one association row for a shop id that is not the live shop (an orphan row, the 'leftover rows of a deleted shop' case the plan already names), no row for the live shop. Then-clause: after the upgrade this bank has a row for the live shop. That distinguishes the two predicates on the single-shop fixture and needs no multistore setup."
+  },
+  {
+   "id": "adversarial-3",
+   "lens": "adversarial",
+   "location": "## fix-archived-bank-resurrected > Fix (second bullet: detachFromCurrentShop() is comment only, 'No behaviour change in this file')",
+   "issue": "The archive marker the fix relies on is written last and non-atomically. detachFromCurrentShop() first deletes the shop rows (classes/BankAccount.php:627-631), then runs two SELECTs, then sets active = false and calls update() (645-648), which also fires object hooks before the UPDATE. In between, the bank is 'base active unchanged (normally 1), no shop row', which the new predicate treats as not archived. A configure-page load by a second admin or tab in that window runs ensureShopAssociations() (bankwire.php:816), inserts a row with active = 1, and the delete still returns 'archived': the bank ends as base 0 plus an active shop row, i.e. resurrected. The same intermediate state is left permanently when update() returns false ('failed' after the rows are already gone). The plan declares the file unchanged and does not mention either path, although this module serialises comparable two-admin sequences with a named lock (withPositionLock).",
+   "implementation_impact": "The defect being fixed remains reachable through a narrow timing window, and the plan's statement that the marker is 'the state detachFromCurrentShop() writes for archived' is only true after the last statement of a multi-step sequence. A Layer 3 concurrency lens can raise it again after implementation, costing another redesign round.",
+   "suggestion": "Either reorder the archive path so the marker exists before the rows disappear (decide archive vs detach vs delete first; for the archive case write active = 0, then delete the shop rows), or wrap the sequence in a transaction, and list classes/BankAccount.php as a behaviour change. If the window is accepted, say so in 'Not done' with the reason."
+  },
+  {
+   "id": "adversarial-4",
+   "lens": "adversarial",
+   "location": "## fix-archived-bank-resurrected > Acceptance > acc-fix-archived-bank-resurrected-2 (Given 'recorded at module version 1.0.6'; Then 'the recorded module version equals the file version')",
+   "issue": "Scenario 2 rests on two PrestaShop behaviours that nothing in the tree or in .psm-plan-facts.json has measured. (a) That lowering the recorded version makes `prestashop:module upgrade` execute upgrade-1.0.7.php on 9.1: no existing scenario lowers the version; duplicate-order-states-on-upgrade.json documents the opposite case (scripts skipped when versions are equal), and the plan does not say how the 1.0.6 state is planted. (b) That after the run the recorded version equals the file version: 1.0.8 is the first release of this module whose file version is higher than its highest upgrade script (1.0.1 to 1.0.7 each have one), and the core upgrade runner stamps the version of the last script it executed, so whether the stored value ends at 1.0.7 or 1.0.8 depends on what the 9.1 module manager does afterwards. No existing scenario queries the module version. The positive control (scenario 3) does not check the planted version either.",
+   "implementation_impact": "If either assumption is wrong on 9.1, scenario 2 stays red after a correct fix. That is a spec-class failure discovered only in a full Layer 5 run, and it consumes a verify attempt for a reason unrelated to the defect.",
+   "suggestion": "Add both as facts with probes (plant version 1.0.6, run the console upgrade, read the stored version and a marker that the script ran) before the approval gate, or drop the version assertion: 'the active bank has exactly 1 shop row' already proves the upgrade script executed. State in the Given that the version is planted by SQL on the module table, and have scenario 3 assert the planted version."
+  },
+  {
+   "id": "adversarial-5",
+   "lens": "adversarial",
+   "location": "## fix-archived-bank-resurrected > Acceptance > acc-fix-archived-bank-resurrected-1 (Given: 'Bank Niaga E2E' of bankwire-checkout-with-bank is archived)",
+   "issue": "The new Layer 4 spec archives the one bank that the shared prerequisite spec bankwire-checkout-with-bank leaves behind, in a run where all specs of a version share one database. Run order is by `requires` and then by smallest file name, so checkout-archived-bank-hidden.json runs before any other spec that requires bankwire-checkout-with-bank and sorts after it. Today no such spec exists, but this item is one of several parallel sessions on the module and the plan does not record the side effect anywhere.",
+   "implementation_impact": "A spec added by another branch (or later) that requires bankwire-checkout-with-bank and expects 'Bank Niaga E2E' at checkout will fail after merge for a reason that is not visible in either spec, and will be routed as a product failure first.",
+   "suggestion": "Make the spec self-contained: add its own bank through the form and give it an order mapping in the same `php` step that archives it (a bankwire_order row for a fixture order not used by the module), leaving 'Bank Niaga E2E' untouched; or keep the current design and state in the spec description and in the plan that this spec consumes the Niaga bank and must stay the last dependant of bankwire-checkout-with-bank."
+  },
+  {
+   "id": "edge-case-1",
+   "lens": "edge-case",
+   "location": ".psm-develop-plan.md:538-540 (Fix, `detachFromCurrentShop()` — \"comment only ... No behaviour change in this file\"); classes/BankAccount.php:627-648",
+   "issue": "The archive marker (base `active = 0` + no shop row) is written in two separate steps in the wrong order for the new predicate: the shop rows are deleted first (627-631), `active = 0` is written last (646-648). In between, and permanently if `$this->update()` returns false or throws (result `'failed'`, rows already gone), the bank is `active = 1` with no shop row — exactly the state `ensureShopAssociations()` still backfills. The plan does not cover a configure-page load by a second admin/tab inside that window (every `getContent()` request runs the backfill, bankwire.php:816) nor the failed `update()` path.",
+   "implementation_impact": "In both cases the backfill inserts a shop row with `active = 1`: the bank the merchant deleted is offered at checkout again (also when it was disabled in that shop before). In the concurrent case the delete still reports `archived` and the end state (base 0, shop row 1) has the same signature as a legitimate bank, so it cannot be detected afterwards. The window is a few queries wide, so it is rare, but it is the defect this item closes.",
+   "suggestion": "Specify the order in `detachFromCurrentShop()`: when no row exists outside `currentShopIds()` and `isUsedByOrder()` is true, write the base row `active = 0` first and return 'failed' without deleting anything if that update fails; delete the shop rows only afterwards. If the file must stay comment-only, list both paths under \"Not done in this item\" as accepted residual risk."
+  },
+  {
+   "id": "edge-case-2",
+   "lens": "edge-case",
+   "location": ".psm-develop-plan.md:532-537 (Fix, `ensureShopAssociations()` — \"nothing else in the module writes it\" / \"One accepted difference\")",
+   "issue": "A second writer of the marker state is not listed: the `'deleted'` branch. For a bank without orders whose base row has `active = 0` (saved or last edited with \"Enabled: No\"), `detachFromCurrentShop()` removes the shop rows, `delete()` removes them again plus the `bankwire_order` rows, and if `parent::delete()` then returns false the result is `'failed'` with the base row left at `active = 0` and no shop row (classes/BankAccount.php:590-607, 651).",
+   "implementation_impact": "On 1.0.7 the next configure-page load re-associated that bank, so the admin saw it again and could retry after \"The action could not be completed\". With the new predicate it is skipped forever: not in the admin list (INNER JOIN on shop rows), not loadable by `loadBankForAdmin()`, so the failed delete cannot be retried and the row and its icon file stay behind.",
+   "suggestion": "Either add this case next to the existing accepted difference (base row inactive, no shop row, no order, after a failed delete), or make the skip match the archive branch exactly by also requiring `EXISTS (SELECT 1 FROM bankwire_order o WHERE o.id_bankwire_account = b.id_bankwire_account)` and state which of the two behaviours is intended for banks without orders."
+  },
+  {
+   "id": "implementer-1",
+   "lens": "implementer",
+   "location": "## fix-archived-bank-resurrected > Acceptance > Pages and markers (9.1), bullet \"The delete is done by a `php` step\" (plan lines 615-620) and the Given of acc-fix-archived-bank-resurrected-1 (lines 578-583)",
+   "issue": "The `php` step that forms the premise of the only Layer 4 scenario is described by intent only. Not stated: (1) how the step finds the id of \"Bank Niaga E2E\" - the runner does not substitute placeholders in `code` and no id is known to the spec; (2) how `BankAccount` becomes loadable - it is a module class (classes/BankAccount.php), not a core-autoloaded one, and the only measured fact (core-cli-shop-context-default) covers the shop context, not class loading or the return value; (3) how the step fails when the result is not `archived` (the runner judges only exit code / PHP fatal). The sentence \"calls the same method the button's action calls\" is also not exact: the button runs processDeleteBank() -> private loadBankForAdmin(), which first requires a shop row for the context shop (bankwire.php:1143-1162), and only then detachFromCurrentShop(). That difference matters as soon as two engines share one DB (lockstep parallel mode, catalog trap \"Satu DB untuk semua browser\"): the second engine meets an already-archived bank. Checked in the code: a lookup through getAllBanks() or any shop-joined query then finds nothing, while a lookup on the base table followed by detachFromCurrentShop() returns `archived` again (DELETE of 0 rows is true, hasRemainingShops() false, isUsedByOrder() true). The project runs chromium only today (psm_e2e_browsers), so this is latent, but the plan does not say which lookup is intended.",
+   "implementation_impact": "I have to guess bootstrap, lookup and failure signalling for a step whose failure is a conclusive, cascading scenario failure. A wrong guess gives a red spec for a reason unrelated to the defect (and `Fails on 1.0.7` would then be red for the wrong reason, which the spec-first rule in acceptance.md is meant to exclude), or a firefox-only false failure once a second engine is enabled.",
+   "suggestion": "Fix the step's contract in the plan: require /var/www/html/config/config.inc.php, load the module (e.g. Module::getInstanceByName('bankwire')) so BankAccount exists, look the bank up by bank_name on the base table bankwire_account (not through getAllBanks()/loadBankForAdmin), call detachFromCurrentShop(), exit non-zero unless the result is exactly `archived`, and note that the step is idempotent on an already-archived bank. If direct navigation to the Delete link's GET URL (bank_list.tpl renders it as a plain <a href> with deletebank=1&id_bankwire_account=N) was considered and rejected, say why, since the stated reason only rules out the click."
+  },
+  {
+   "id": "implementer-2",
+   "lens": "implementer",
+   "location": "## fix-archived-bank-resurrected > Acceptance > Scenarios, acc-fix-archived-bank-resurrected-2 (plan lines 589-596) and acc-fix-archived-bank-resurrected-3 (lines 597-602); .psm-plan-facts.json",
+   "issue": "Scenario 2 rests on two core behaviours that nothing measures. (a) \"an installation recorded at module version 1.0.6\": the plan does not say how this is planted. The Layer 5 baseline is a fresh install at the file version, so it can only be an SQL UPDATE of `{prefix}module`.version. No existing scenario does that - the one upgrade scenario in tests/scenarios (duplicate-order-states-on-upgrade) explicitly documents that `prestashop:module upgrade` skips upgrade scripts when the DB version equals the file version and does not lower it - and .psm-plan-facts.json has facts only for the Layer 4 premises. (b) Then \"the recorded module version equals the file version\": after the fix the file version is 1.0.8 while the newest upgrade script stays upgrade-1.0.7.php (the Fix says \"No upgrade script\"); whether the console upgrade on 9.1 stamps 1.0.8 or the last script's 1.0.7 is not probed. The positive control (scenario 3) checks the bank rows only, not that the recorded version really is 1.0.6. In addition the runner contract (ps-scenario-run.py header) says a scenario must not type a release version, yet the Given must type the literal 1.0.6; the plan does not mark this as an intended exception.",
+   "implementation_impact": "If (a) does not hold, scenario 2 is red on the fixed code because upgrade-1.0.7.php never ran (active bank keeps 0 shop rows), not because of the fix. If (b) does not hold I am stuck between adding upgrade-1.0.8.php (the plan forbids it) and dropping an assertion (acceptance.md: writing the spec may not add or remove assertions, so that is a plan revision back to the approval gate).",
+   "suggestion": "State the planting statement (UPDATE `{prefix}module` SET version='1.0.6' WHERE name='bankwire') and that the literal start version is intended. Add a `then` to selfcheck-archived-bank-given.json that the recorded version is 1.0.6, and add one fact to .psm-plan-facts.json probing on 9.1 that, with the recorded version lowered and no upgrade file for the newest version, `prestashop:module upgrade` runs the pending script and leaves `{prefix}module`.version equal to the file version."
+  },
+  {
+   "id": "implementer-3",
+   "lens": "implementer",
+   "location": "Plan opener lines 4 and 16 (`verify_attempts: 0`) versus .psm-develop-plan.json top-level `\"verify_attempts\": 2` (line 127)",
+   "issue": "The two halves of the plan pair disagree on the redesign counter: the .md opener says 0 (twice), the .json says 2. psm-develop/SKILL.md caps the redesign -> apply -> validate loop at 3 attempts, keeps the counter in the .md and resets it to 0 when a new plan is approved; the new section itself states no counter.",
+   "implementation_impact": "If the first validate run of fix-archived-bank-resurrected fails with a `desain`-class finding, I cannot tell whether I have three redesign attempts (md) or one (json) before I must stop and hand over.",
+   "suggestion": "Set both artifacts to the same value (0 for this newly planned item, per the reset rule) and say in the section that the counter starts at 0 for this item."
+  },
+  {
+   "id": "implementer-4",
+   "lens": "implementer",
+   "location": "## fix-archived-bank-resurrected > Acceptance > Pages and markers (9.1), bullet \"The second checkout starts as a new guest\" (plan lines 621-624); fact `core-guest-logout-on-confirmation`",
+   "issue": "The probe behind this fact is `grep -c 'customer->mylogout()' controllers/front/OrderConfirmationController.php`. It shows that the call text occurs once in the file; it does not test the claim's behavioural half - that the call executes for this flow (the fact's own note says it is guarded by is_guest) and that the next /index.php?controller=order in the same browser shows `input[name=firstname]` again. The catalog (e2e-selectors.md) has no proven row for a second guest checkout in one browser session, and no existing spec does one. By acceptance.md this is a core assumption that should carry `(belum terverifikasi)`, but the plan presents it as measured.",
+   "implementation_impact": "The scenario's FO half (expect_visible/fill on the guest form, then the address steps) depends on it. If the guest session survives, the fill steps fail and cascade, and the plan gives no fallback, so I would have to redesign the FO part of the spec on my own.",
+   "suggestion": "Either mark the behaviour as unverified and name it as the first thing to check when the scenario fails, or make it measurable (a probe that exercises the controller, or an explicit step in the spec that guarantees a fresh guest before the second checkout) and say which one the spec must use."
+  },
+  {
+   "id": "implementer-5",
+   "lens": "implementer",
+   "location": "## fix-archived-bank-resurrected, intro (plan lines 496-498) and \"The description in the request is accurate\" (end of the Defect subsection)",
+   "issue": "The request is cited only by two Layer 3 finding IDs (`adv-sec-archived-bank-resurrected-active`, `adv-cart-deleted-bank-resurrected`, validate run 2026-11-30). No lens report or other artifact containing these IDs exists under _bmad-output/ or _bmad/ of this project; the plan is the only file that mentions them, and it does not quote the findings' text or reproduction steps.",
+   "implementation_impact": "I cannot check that the chosen scope (backfill skips archived banks; no repair of already-resurrected banks; `detached` case left open) is everything the two findings asked for, and after implementing I have nothing to compare a re-review against to call those two IDs closed.",
+   "suggestion": "Quote the two findings (claim and reproduction) in the section, or give the path of the report that holds them, and state per ID which acceptance scenario closes it."
+  }
+ ],
+ "duplicates_removed": [],
+ "clusters": []
+}

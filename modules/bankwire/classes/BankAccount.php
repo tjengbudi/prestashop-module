@@ -642,6 +642,10 @@ class BankAccount extends ObjectModel
         // Rekening yang pernah dipakai order tidak boleh hilang: order lama yang belum
         // dibayar membaca tujuan transfernya lewat map ini. Nonaktifkan saja — ia sudah
         // lepas dari semua toko, jadi tak muncul di mana pun.
+        // Archive marker: base row `active = 0` together with "no row in
+        // bankwire_account_shop for any shop". Bankwire::ensureShopAssociations() relies
+        // on exactly this pair to leave an archived bank alone - change one side only
+        // together with the other.
         if (self::isUsedByOrder((int) $this->id)) {
             $this->active = false;
 

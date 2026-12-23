@@ -1,0 +1,26 @@
+{
+  "name": "selfcheck-archived-bank-given",
+  "description": "acc-fix-archived-bank-resurrected-3. Positive control for archived-bank-stays-detached-on-upgrade: proves that its `given` really forms an archived bank (base row active=0, no shop row, one bankwire_order row) next to an active bank without a shop row. Without this control the main scenario could go green because its state never formed, not because the fix works.",
+  "given": [
+    "UPDATE `{prefix}module` SET version='1.0.6' WHERE name='bankwire'; INSERT INTO `{prefix}bankwire_account` (bank_name, owner, details, active, position, reservation_days, date_add, date_upd) VALUES ('Archived Bank', 'PT Arsip', '111', 0, 1, 0, NOW(), NOW()); SET @arch := LAST_INSERT_ID(); INSERT INTO `{prefix}bankwire_order` (id_order, id_bankwire_account) SELECT MAX(id_order), @arch FROM `{prefix}orders`; INSERT INTO `{prefix}bankwire_account` (bank_name, owner, details, active, position, reservation_days, date_add, date_upd) VALUES ('Live Bank', 'PT Live', '222', 1, 2, 0, NOW(), NOW());"
+  ],
+  "when": "none",
+  "then": [
+    {
+      "query": "SELECT COUNT(*) FROM `{prefix}bankwire_account` WHERE bank_name = 'Archived Bank' AND active = 0",
+      "expect": "1"
+    },
+    {
+      "query": "SELECT COUNT(*) FROM `{prefix}bankwire_account_shop` sa JOIN `{prefix}bankwire_account` a ON a.id_bankwire_account = sa.id_bankwire_account WHERE a.bank_name = 'Archived Bank'",
+      "expect": "0"
+    },
+    {
+      "query": "SELECT COUNT(*) FROM `{prefix}bankwire_order` o JOIN `{prefix}bankwire_account` a ON a.id_bankwire_account = o.id_bankwire_account WHERE a.bank_name = 'Archived Bank'",
+      "expect": "1"
+    },
+    {
+      "query": "SELECT COUNT(*) FROM `{prefix}bankwire_account_shop` sa JOIN `{prefix}bankwire_account` a ON a.id_bankwire_account = sa.id_bankwire_account WHERE a.bank_name = 'Live Bank'",
+      "expect": "0"
+    }
+  ]
+}
