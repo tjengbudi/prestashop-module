@@ -8,7 +8,8 @@ dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) 
 (8) repo checkout git: versi lama dari riwayat = diperbarui tanpa cadangan, editan sungguhan tetap
 dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune;
 (9) BMad diperiksa dulu: tak ada -> dipasang (npx tiruan), v6 -> ditolak kecuali --upgrade-bmad; (10) dari psm 1.x: psm-setup dibuang seutuhnya
-(editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa.
+(editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa;
+(12) knowledge base diisi dari bibit module: baru disalin, bibit lama diperbarui, editan project dibiarkan.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
@@ -217,7 +218,13 @@ def upgrade_cases():
         ok &= check("dry-run upgrade: config & psm-setup dilaporkan, tak ada yang berubah",
                     rc == 0 and "psm_e2e_slots = 2" in out and "akan dicadangkan" in out
                     and (gone / "SKILL.md").exists() and "psm" not in (bmad / "config.toml").read_text())
+        kb, seed = bmad / "psm" / "memory", skills / "bmod-psm" / "scripts" / "kb-seed"
+        ok &= check("dry-run: knowledge base dilaporkan akan diisi, belum ditulis",
+                    "akan diisi dari bibit" in out and not kb.exists())
         rc, out, _ = run(repo, project)
+        ok &= check("knowledge base diisi dari bibit module",
+                    "diisi dari bibit" in out and (kb / "tech/hooks.md").read_bytes() == (seed / "tech/hooks.md").read_bytes()
+                    and (kb / "ecommerce/function-catalog.md").is_file() and not (kb / "projects").exists())
         b = backups(project)
         ok &= check("psm-setup dibuang seutuhnya; editan & memlog-nya dicadangkan",
                     rc == 0 and not gone.exists() and len(b) == 1
@@ -234,6 +241,7 @@ def upgrade_cases():
         rc, out, _ = run(repo, project)
         ok &= check("jalan ulang: tak ada yang dicadangkan atau dipindahkan lagi",
                     rc == 0 and backups(project) == b and "dipindahkan" not in out)
+        ok &= check("jalan ulang: knowledge base sudah sama, tak dilaporkan lagi", "Knowledge base" not in out)
 
         (bmad / "config.yaml").write_text("psm: [\n")
         rc, out, _ = run(repo, project)
@@ -253,11 +261,29 @@ def upgrade_cases():
         placed = real / "_bmad" / "psm" / "scripts"
         ok &= check("tak ada pertanyaan tersisa -> skrip bersama dipasang installer, tanpa langkah manual",
                     rc == 0 and (placed / "resolve-psm-config.py").is_file() and "Langkah terakhir" not in out)
-        with open(skills / "bmod-psm" / "scripts" / "safe-stop.md", "a") as f:
-            f.write("versi berikut\n")
+        rkb = real / "_bmad" / "psm" / "memory"
+        ok &= check("project baru: knowledge base terisi, bibit juga ditaruh setup di _bmad/psm/scripts/",
+                    (rkb / "tech/hooks.md").is_file() and (placed / "kb-seed/tech/hooks.md").is_file()
+                    and (placed / "seed-kb.py").is_file())
+        for name in ("safe-stop.md", "kb-seed/tech/hooks.md", "kb-seed/tech/persistence.md"):
+            with open(skills / "bmod-psm" / "scripts" / name, "a") as f:
+                f.write("versi berikut\n")
+        with open(rkb / "tech/persistence.md", "a") as f:
+            f.write("temuan project\n")
         rc, out, _ = run(repo, real)
+        ok &= check("bibit baru: file tak disentuh diperbarui; editan project dibiarkan dan disebut",
+                    rc == 0 and (rkb / "tech/hooks.md").read_text().endswith("versi berikut\n")
+                    and (rkb / "tech/persistence.md").read_text().endswith("temuan project\n")
+                    and "1 file diubah di project, dibiarkan" in out and "tech/persistence.md" in out
+                    and "--replace" in out)
         ok &= check("update berikutnya: salinan di _bmad/psm/scripts/ ikut baru (tak basi)",
                     rc == 0 and (placed / "safe-stop.md").read_text().endswith("versi berikut\n"))
+        (rkb / "tech/flashlight.md").unlink()
+        (rkb / "tech/flashlight.md").mkdir()
+        rc, out, _ = run(repo, real)
+        ok &= check("knowledge base tak bisa ditulis -> exit 1 dan disebut",
+                    rc == 1 and "KNOWLEDGE BASE GAGAL DIISI" in out)
+        (rkb / "tech/flashlight.md").rmdir()
         (real / "_bmad" / "config.toml").write_text("")
         (real / "_bmad" / "custom" / "config.user.toml").write_text("")
         rc, out, _ = run(repo, real)

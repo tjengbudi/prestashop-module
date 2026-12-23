@@ -32,6 +32,10 @@ pengurasan cache harness Lapis 5) hilang, dan validasi merah berjam-jam karena h
   ada pertanyaan setup yang belum dijawab (pasang pertama), user diminta menjalankan
   `/bmad setup psm`;
 - menyegarkan aturan agen;
+- mengisi knowledge base project (`_bmad/psm/memory/`) dari bibit module
+  (`bmod-psm/scripts/seed-kb.py`), supaya tiap project tak membangunnya ulang lewat riset: file
+  baru disalin, bibit lama yang tak disentuh diperbarui, file yang diubah di project dibiarkan
+  dan dilaporkan;
 - memeriksa BMad lebih dulu, karena psm 2.x membaca config dan skrip yang dipasang BMad v7:
   sudah v7 -> lanjut; belum ada BMad sama sekali -> memasang modul core-tools BMad v7 dulu
   (`npx skills add`, butuh Node.js dan internet; `--no-install-bmad` untuk menolak); project masih
@@ -49,7 +53,8 @@ versi lama (clone dangkal tetap jalan, tapi tiap file berbeda dianggap mungkin-e
 
 Sesudahnya buka session agen baru di project itu; jalankan /bmad setup psm bila installer memintanya.
 
-Exit: 0 selesai (atau dry-run), 1 file terpasang tapi config gagal dipindahkan, 2 input salah atau
+Exit: 0 selesai (atau dry-run), 1 file terpasang tapi config gagal dipindahkan atau knowledge base
+gagal diisi, 2 input salah atau
 BMad v7 tak ada dan tak dipasang (ditolak, project BMad v6, atau pemasangannya gagal).
 """
 import argparse
@@ -239,6 +244,26 @@ def migrate_config(project, dry_run):
     return True
 
 
+def seed_kb(project, dry_run):
+    """Isi knowledge base project dari bibit module dan laporkan. False bila gagal."""
+    if not (REPO_SKILLS / "bmod-psm" / "scripts" / "seed-kb.py").is_file():
+        return True
+    rc, out, err = run_psm_script("seed-kb.py", project, *(["--dry-run"] if dry_run else []))
+    if rc != 0:
+        print(f"\nKNOWLEDGE BASE GAGAL DIISI: {err.strip()}\n  File skill sudah terpasang; perbaiki sebabnya"
+              " lalu jalankan ulang installer ini.")
+        return False
+    rep = json.loads(out)
+    if rep["added"] or rep["updated"]:
+        print(f"\nKnowledge base (_bmad/psm/memory/) {'akan diisi' if dry_run else 'diisi'} dari bibit module:"
+              f" {len(rep['added'])} file baru, {len(rep['updated'])} diperbarui.")
+    if rep["local"]:
+        print(f"\nKnowledge base: {len(rep['local'])} file diubah di project, dibiarkan (tak ikut bibit baru):"
+              f" {', '.join(rep['local'])}\n  Supaya ikut bibit (versi project dicadangkan dulu):"
+              " uv run _bmad/psm/scripts/seed-kb.py --project-root . --replace")
+    return True
+
+
 def refresh_agent_rules(project):
     """Segarkan blok aturan agen, hanya bila project memang sudah memakainya."""
     agents = project / "AGENTS.md"
@@ -408,6 +433,7 @@ def main(argv=None):
               " masuk repo psm; kalau belum, perubahan yang dicatatnya ikut tertimpa install ini"
               " (salinannya tetap ada di folder cadangan).")
     config_ok = migrate_config(project, a.dry_run)
+    kb_ok = seed_kb(project, a.dry_run)
     setup_ok = False
     if config_ok and not a.dry_run:
         setup_ok = run_bmad_setup(project, bmad)
@@ -419,7 +445,7 @@ def main(argv=None):
               " baru di project itu." if setup_ok else
               "\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup"
               + ("." if bmad_installed else " psm."))
-    return 0 if config_ok else 1
+    return 0 if config_ok and kb_ok else 1
 
 
 if __name__ == "__main__":

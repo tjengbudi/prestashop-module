@@ -24,6 +24,20 @@ scripts = [
   "scripts/memlog.py",
   "scripts/write-agent-rules.py",
   "scripts/safe-stop.md",
+  "scripts/seed-kb.py",
+  # Bibit knowledge base: seed-kb.py menyalinnya ke _bmad/psm/memory/ (kb-seed/ = sumbernya).
+  "scripts/kb-seed/ecommerce/adversarial-checks.md",
+  "scripts/kb-seed/ecommerce/elicitation-lenses.md",
+  "scripts/kb-seed/ecommerce/function-catalog.md",
+  "scripts/kb-seed/tech/breaking-changes-8.md",
+  "scripts/kb-seed/tech/breaking-changes-9.md",
+  "scripts/kb-seed/tech/composer-structure.md",
+  "scripts/kb-seed/tech/cross-version-patterns.md",
+  "scripts/kb-seed/tech/flashlight.md",
+  "scripts/kb-seed/tech/hooks.md",
+  "scripts/kb-seed/tech/persistence.md",
+  "scripts/kb-seed/tech/services-di.md",
+  "scripts/kb-seed/tech/validator-rules.md",
 ]
 pre_install_message = '''
 psm diperbarui lewat install-psm.py, bukan `npx skills update`: installer itu mencadangkan editan lokal di .claude/skills/psm-*, mempertahankan .memlog.md, dan memindahkan config psm lama. Caranya: https://github.com/tjengbudi/prestashop-module#memperbarui-skill
@@ -31,9 +45,9 @@ psm diperbarui lewat install-psm.py, bukan `npx skills update`: installer itu me
 post_install_message = '''
 PrestaShop Module Builder siap. Langkah lanjutan:
 1. Tulis aturan agen (bahasa, file skill, pilihan skill) ke AGENTS.md, CLAUDE.md, dan .omp/RULES.md: uv run _bmad/psm/scripts/write-agent-rules.py --project-root .
-2. Jalankan psm-agent-expert sekali untuk mengisi knowledge base di _bmad/psm/memory/.
+2. Isi knowledge base di _bmad/psm/memory/ dari bibit module (install-psm.py sudah melakukannya): uv run _bmad/psm/scripts/seed-kb.py --project-root .
 3. Pastikan Docker terpasang; psm-validate dan psm-optimize menguji module di image prestashop-flashlight.
-Knowledge base tinggal di _bmad/psm/: mencopot modul psm lewat bmad ikut menghapusnya, jadi salin dulu bila masih perlu.
+Knowledge base tinggal di _bmad/psm/: mencopot modul psm lewat bmad ikut menghapusnya. Bibit bisa diisi ulang, tetapi catatan per module (projects/) dan temuan project tidak, jadi salin dulu bila masih perlu.
 '''
 
 # Seeded silently into _bmad/config.toml; what each one means is documented beside PSM_DEFAULTS in

@@ -62,7 +62,7 @@ Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi 
 
 > Bila `.claude/skills/` belum ada: `mkdir -p /path/ke/project-kamu/.claude/skills/`
 
-**Memperbarui** memakai perintah yang sama, lalu buka session agen baru. Installer menjalankan sendiri setup BMad untuk psm (langkah 5) selama tak ada pertanyaan setup yang belum dijawab; bila ada, ia memintamu menjalankan `/bmad setup psm`. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang.
+**Memperbarui** memakai perintah yang sama, lalu buka session agen baru. Installer menjalankan sendiri setup BMad untuk psm (langkah 5) selama tak ada pertanyaan setup yang belum dijawab; bila ada, ia memintamu menjalankan `/bmad setup psm`. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang. Pada pasang pertama maupun update, installer juga mengisi [knowledge base](#knowledge-base) dari bibit module.
 
 `/bmad` memberi tahu bila versi baru tersedia. Pasang lewat `install-psm.py`, bukan `npx skills update`: hanya installer ini yang melindungi editan lokal dan `.memlog.md`.
 
@@ -119,13 +119,13 @@ Daftar key config & default-nya ada di [README module](README.md#konfigurasi-mod
 
 ## Mulai pakai
 
-Setelah setup selesai, jalankan sekali:
+Setelah setup selesai:
 
 ```
 /psm-agent-expert
 ```
 
-Ini akan menyeed knowledge base bersama (`_bmad/psm/memory/`) dari referensi yang sudah ada di dalam skill, lalu membuka pintu masuk konsultasi. Langkah ini wajib dilakukan sekali sebelum workflow lain dipakai.
+Ini pintu masuk konsultasi. Knowledge base bersama (`_bmad/psm/memory/`) sudah diisi installer dari bibit module, jadi workflow lain bisa langsung dipakai.
 
 ---
 
@@ -204,7 +204,7 @@ Tabel ini sengaja ringkas. Deskripsi lengkap, kapan memanggil, contoh invokasi, 
 
 ## Knowledge base
 
-KB bersama hidup di `_bmad/psm/memory/` dan di-seed otomatis oleh `psm-agent-expert` saat pertama kali dijalankan:
+KB bersama hidup di `_bmad/psm/memory/`. `tech/` dan `ecommerce/` diisi `install-psm.py` dari bibit yang dikirim module (`bmod-psm/scripts/kb-seed/`), jadi tak ada project yang membangunnya ulang lewat riset:
 
 ```
 _bmad/psm/memory/
@@ -216,9 +216,21 @@ _bmad/psm/memory/
   projects/       # <module>.md (profil per module)
 ```
 
-Standar UI default (`.claude/skills/psm-agent-expert/assets/ui-standards.md`: HTML5, mengikuti theme aktif di FO, UI admin PrestaShop di BO, plus aturan komponen JS FO) dan daftar pustaka JS FO yang disarankan (`.claude/skills/psm-agent-expert/assets/js-libraries.md`) **tidak** di-seed ke KB: semua skill psm membacanya langsung dari asset, jadi pembaruan lewat install langsung berlaku. `tech/ui-standards.md` dari seed lama adalah salinan basi dan diabaikan; boleh dihapus. Pustaka JS baru yang dievaluasi untuk sebuah module dicatat expert di `tech/js-libraries.md` sebagai kandidat, lalu yang sudah terverifikasi dinaikkan ke asset di repo psm.
+Tiap kali `install-psm.py` jalan (pasang maupun update), per file bibit:
 
-KB diperbarui otomatis saat psm-agent-expert menemukan info baru. Tidak perlu dikelola manual. Kecuali `projects/`: isinya **tak** di-seed di first run — tiap `<module>.md` lahir lewat `psm-module-context` saat module itu dikerjakan, dan direkonsiliasi terhadap kode oleh workflow yang menyentuhnya.
+| File di project | Yang terjadi |
+|---|---|
+| Belum ada | Disalin |
+| Tak diubah sejak bibit terakhir | Diperbarui ke bibit baru |
+| Diubah di project (atau KB lama buatan agen) | Dibiarkan dan dilaporkan |
+
+Supaya file yang dibiarkan ikut bibit lagi: `uv run _bmad/psm/scripts/seed-kb.py --project-root . --replace`. Versi project dicadangkan dulu ke `_bmad/.psm-kb-backup-<waktu>/`. Tanpa `--replace` perintah yang sama mengisi KB yang kosong; `--dry-run` hanya melapor.
+
+Pengetahuan baru tidak mengalir otomatis antar project. Temuan yang berlaku umum ditandai expert "upstream ke bibit psm"; masukkan ke `bmod-psm/scripts/kb-seed/` di repo psm, lalu project lain menerimanya saat installer dijalankan lagi.
+
+Standar UI default (`.claude/skills/psm-agent-expert/assets/ui-standards.md`: HTML5, mengikuti theme aktif di FO, UI admin PrestaShop di BO, plus aturan komponen JS FO) dan daftar pustaka JS FO yang disarankan (`.claude/skills/psm-agent-expert/assets/js-libraries.md`) **bukan** bagian bibit: semua skill psm membacanya langsung dari asset, jadi pembaruan lewat install langsung berlaku. `tech/ui-standards.md` di project lama adalah salinan basi dan diabaikan; boleh dihapus. Pustaka JS baru yang dievaluasi untuk sebuah module dicatat expert di `tech/js-libraries.md` sebagai kandidat, lalu yang sudah terverifikasi dinaikkan ke asset di repo psm.
+
+KB project diperbarui psm-agent-expert saat ia menemukan info baru. `projects/` bukan bagian bibit: tiap `<module>.md` lahir lewat `psm-module-context` saat module itu dikerjakan, dan direkonsiliasi terhadap kode oleh workflow yang menyentuhnya.
 
 ---
 

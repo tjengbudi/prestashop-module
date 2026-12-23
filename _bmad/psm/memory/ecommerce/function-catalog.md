@@ -28,7 +28,7 @@ Pertimbangan default: hook display/action + ObjectModel + Configuration (aman se
 
 ## Verified additions 2026-11-18 `[core]`
 
-Re-seeded in project `whatsappchat` (its copy carries the extended index with hook/persistence anchors and version tags per entry). Only genuine gaps are recorded here; the skill catalog stays canonical.
+Only genuine gaps are recorded here; the skill catalog stays canonical.
 - Three function families the `psm-develop` catalog does not cover, each anchored in core hooks:
   - **Messaging / notifications** (chat, WhatsApp, e-mail/SMS alerts): `actionValidateOrder`, `actionOrderStatusUpdate`, `actionCartSave`, `actionObject*Update`, plus a tokened `ModuleFrontController` for cron/webhook entry; per-block schedule and display rules belong in module tables, global toggles in `Configuration`. `[all]`
   - **Marketplace / multi-vendor**: order splitting and vendor scoping ride `actionCarrierProcess` + `OrderHistory::changeIdState`, uploads for proof/voucher, and BO grid actions; beware `displayAdminOrderMain` / `displayAdminOrderSide` vs `displayAdminOrder` (1.7.7+) → [[breaking-changes-9]].

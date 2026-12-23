@@ -46,7 +46,7 @@ Sumber: devdocs.prestashop-project.org concepts/hooks.
 
 ## Verified additions 2026-11-18 `[core]`
 
-Re-seeded in project `whatsappchat`; everything below verified against real core inside the pinned flashlight images (1.7.8.11 / 8.1.6-nginx / 9.1.4-nginx), not documentation.
+Everything below verified against real core inside the pinned flashlight images (1.7.8.11 / 8.1.6-nginx / 9.1.4-nginx), not documentation.
 - `Module::isRegisteredInHook()` exists on all three targets — usable without a version branch.
 - The hook alias API is **removed** in 8, not just deprecated: `Hook::getHookAliasList` / `Hook::getRetroHookName` present at 1.7.8.11, zero matches at 8.1.6 and 9.1.4. Line 9 of this file and the `mth-hook-alias` rule were both softened wording; the rule is now `error`. → [[validator-rules]]
 - `PrestaShop\PrestaShop\Core\Hook\HookDispatcherAwareTrait` is present at 1.7.8.11 and 8.1.6 and **gone at 9.1.4** — a module using it fatals on 9 and no rule caught it before 2026-11-18. `src/Core/Hook/` at 9.1.4 = `Hook.php`, `HookDescription.php`, `HookDispatcher(Interface).php`, `HookInterface.php`, `HookModuleFilter(Interface).php`, `Extractor/`, `Generator/`, `Provider/`.

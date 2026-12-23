@@ -32,7 +32,7 @@ Pakai sebelum module dianggap selesai; temuan jadi backlog perbaikan.
 
 ## Verified additions 2026-11-18 `[core]`
 
-Extra domain checks earned while seeding project `whatsappchat`; they add to the four lens groups above and never replace the `psm-validate` Lapis 3 contract. Finding ids keep the prefixes the aggregator enforces (`adv-sec-`, `adv-cart-`, `adv-xver-`, `adv-perf-`) and every finding needs a `file:line` the reviewer actually read.
+Extra domain checks earned on a real module; they add to the four lens groups above and never replace the `psm-validate` Lapis 3 contract. Finding ids keep the prefixes the aggregator enforces (`adv-sec-`, `adv-cart-`, `adv-xver-`, `adv-perf-`) and every finding needs a `file:line` the reviewer actually read.
 - **Anonymous AJAX / front controllers (sec):** `Controller::run()` calls `init()` **before** `checkAccess()`, so a legacy controller that bootstraps core itself answers anonymous callers even when its version branch is dead — BO AJAX endpoints need an explicit `isBoLogged` gate plus an `employee->id` check, and a token-compared cron endpoint must not echo configuration or personal rows.
 - **PII into client state (sec):** phone/e-mail serialized into JS for an anonymous widget — check whether the JSON endpoint requires a session and whether the page is cacheable; anything stored per customer must answer `actionExportGDPRData` / `actionDeleteGDPRCustomer`.
 - **State changes (cart):** notifications firing on cancelled/refunded/retour states or re-sending on a status regression; verify which `id_order_status` the handler acts on. Schedule windows must be checked against app timezone vs server clock, DST and overnight windows.
@@ -42,7 +42,7 @@ Extra domain checks earned while seeding project `whatsappchat`; they add to the
 
 ## UI standards 2026-11-30 `[core]`
 
-Checks for Budi's default interface standard → [[ui-standards]] (HTML5, follow the active theme in FO, PrestaShop admin UI in BO; a module decision in `psm:keputusan` or an explicit request overrides it). Same id prefixes and `file:line` rule as above; a UI finding is a `warning` unless it breaks the page or a flow on a target version/theme, then `error`.
+Checks for the default interface standard, `psm-agent-expert/assets/ui-standards.md` (HTML5, follow the active theme in FO, PrestaShop admin UI in BO; a module decision in `psm:keputusan` or an explicit request overrides it). Same id prefixes and `file:line` rule as above; a UI finding is a `warning` unless it breaks the page or a flow on a target version/theme, then `error`.
 - **Markup (cart):** actions built as `a href="#"`/clickable `div` instead of `button`; inputs without a tied `label`; wrong `input type`; `<html>/<head>/<body>` or `<!DOCTYPE>` inside a hook template; inline `style=""` or `on*=""`; presentational tags (`center`, `font`, `align`).
 - **Theme (xver):** hard-coded theme name/path; Bootstrap 4-only classes in a template that must render on Hummingbird (9.1 default), or Bootstrap 5-only on Classic; module CSS that re-styles theme components or hard-codes colors/fonts instead of inheriting them; template not overridable from `themes/<theme>/modules/<module>/`.
 - **Back office (xver):** hand-written admin HTML/CSS where `HelperForm`/`HelperList` or Symfony forms/grid exist on the target; admin URLs built by hand instead of `getAdminLink` with a token.

@@ -37,11 +37,10 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
    ```
    Setup menanyakan bahasa percakapan dan bahasa dokumen, mengisi setelan lain dengan default, dan memasang skrip bersama ke `_bmad/psm/scripts/`. Butuh BMad v7.
 
-2. **Seed knowledge base** — jalankan agent sekali agar pengetahuannya terisi:
+2. **Knowledge base** — sudah diisi `install-psm.py` dari bibit module (`_bmad/psm/memory/tech/` dan `ecommerce/`), jadi tak ada yang perlu dibangun. Bila kosong, isi sendiri:
    ```
-   /psm-agent-expert
+   uv run _bmad/psm/scripts/seed-kb.py --project-root .
    ```
-   First run akan mengisi `_bmad/psm/memory/` dari riset & katalog yang sudah disiapkan.
 
 3. **Pastikan Docker ada** — uji `psm-validate` & `psm-optimize` berjalan di dalam container `prestashop/prestashop-flashlight`. Cek `docker --version`; image flashlight ditarik otomatis saat workflow uji pertama dijalankan.
 
@@ -171,7 +170,7 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 Setup psm ditangani skill `bmad` (BMad v7) memakai record `bmod-psm`. Jalankan sekali di awal project; pada update, `install-psm.py` menjalankannya sendiri. `/bmad status` hanya memeriksa. Ia menanyakan dua bahasa, mengisi setelan lain dengan default ke `_bmad/config.toml`, memasang skrip bersama ke `_bmad/psm/scripts/`, dan menawarkan membuang skill yang sudah dipensiunkan. Jawaban yang sudah ada tak ditimpa dan tak ditanyakan lagi. Config psm 1.x dipindahkan `migrate-config.py`, yang dijalankan `install-psm.py`.
 
-> **Mencopot modul psm lewat `/bmad` menghapus seluruh `_bmad/psm/`, termasuk knowledge base**, dan pratinjaunya tak menyebut itu. Salin `_bmad/psm/memory/` dulu bila masih perlu.
+> **Mencopot modul psm lewat `/bmad` menghapus seluruh `_bmad/psm/`, termasuk knowledge base**, dan pratinjaunya tak menyebut itu. Bibit bisa diisi ulang, tetapi `projects/` dan temuan project tidak: salin `_bmad/psm/memory/` dulu bila masih perlu.
 
 **Aturan agen.** Sesudah setup, jalankan `uv run _bmad/psm/scripts/write-agent-rules.py --project-root .`. Skrip ini menulis aturan ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` (satu blok bertanda, isi lain tak disentuh; `.omp/RULES.md` dapat bentuk ringkas), plus file penjaga bahasa `.omp/rules/psm-language-guard.md` bila `psm_language_guard_words` diisi:
 - **bahasa** — bahasa percakapan & dokumen dari config, supaya tak bergeser ke bahasa/dialek lain setelah context dipadatkan (compaction);
@@ -185,7 +184,7 @@ Jalankan ulang skrip itu setelah mengubah bahasa; `install-psm.py` menjalankanny
 /bmad setup psm
 ```
 
-**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Jalankan `/psm-agent-expert` sesudahnya untuk mengisi knowledge base.
+**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Knowledge base diisi `install-psm.py` dari bibit module; `/psm-agent-expert` sesudahnya untuk mulai berkonsultasi.
 
 ---
 
@@ -530,7 +529,8 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
                          #   roster.toml, help/routing.toml, retired.toml; scripts/ dipasang ke
                          #   _bmad/psm/scripts/: resolve-psm-config.py, memlog.py, migrate-config.py,
                          #   write-agent-rules.py -> AGENTS.md / CLAUDE.md / .omp/RULES.md,
-                         #   safe-stop.md: titik aman untuk ganti sesi
+                         #   safe-stop.md: titik aman untuk ganti sesi,
+                         #   kb-seed/ + seed-kb.py: bibit knowledge base -> _bmad/psm/memory/
 
 install-psm.py           # pasang/update skill ke project dengan cadangan editan lokal
                          # (jejak install: .claude/skills/.psm-install-manifest.json di project)
@@ -541,14 +541,14 @@ docs/psm/                # README ini + install.md (panduan instal)
                          # (portabel & aman di-commit; opencode tak perlu apa pun)
 
 skills/reports/
-  prestashop-module-builder-plan.md   # rencana & riset lengkap (sumber seed knowledge base)
+  prestashop-module-builder-plan.md   # rencana & riset lengkap (asal-usul bibit knowledge base)
   psm-module-validation.md            # laporan validasi module psm
 
-_bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed oleh agent)
+_bmad/psm/memory/        # knowledge base bersama (diisi installer dari bibit module)
   tech/                  # breaking changes, hooks, services, persistence, dll
   ecommerce/             # katalog fungsi, lensa elicitation, checklist adversarial
   projects/              # profil per module — diproduksi psm-module-context,
-                         # sengaja tak di-seed di first run
+                         # bukan bagian bibit
 ```
 
 ---
@@ -556,7 +556,7 @@ _bmad/psm/memory/        # knowledge base bersama (dibuat saat setup, di-seed ol
 ## Troubleshooting
 
 - **"Docker tidak tersedia"** saat validasi/optimasi → uji flashlight dilewati; validasi tetap jalan dengan aturan statis saja, tapi uji perilaku di core asli butuh Docker. Pasang Docker lalu ulangi.
-- **Knowledge base kosong** → jalankan `/psm-agent-expert` sekali untuk men-seed-nya.
+- **Knowledge base kosong** → `uv run _bmad/psm/scripts/seed-kb.py --project-root .` (atau jalankan ulang `install-psm.py`).
 - **Image flashlight lama diunduh** → image besar (GB); unduhan pertama per tag versi makan waktu, setelahnya di-cache lokal.
 - **Mau ubah versi target** → tulis `psm_target_versions` di `[modules.psm]` pada `_bmad/custom/config.toml`.
 - **Mau melewati uji browser E2E** → tulis `psm_e2e_enabled = "false"` di `[modules.psm]` pada `_bmad/custom/config.toml` (atau batasi engine via `psm_e2e_browsers`).
