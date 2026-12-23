@@ -306,6 +306,30 @@ def test_check():
         rc, out, _ = run("check", a / REL)
         ok &= check("check: hanya file utama yang sama -> bukan tumpang-tindih, exit 0",
                     rc == 0 and out["overlap"] is False and out["routine_overlap"] is True)
+        other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
+        ok &= check("check: fungsi worktree lain yang sudah punya item rencana -> planned, tak ada 'unplanned'",
+                    other["planned"] is True and out["unplanned"] == []
+                    and out["version_check"]["ok"] is True and out["version_check"]["main"] == "1.1.0")
+        qr2 = ("QR", "direncanakan", {"insert_files": ["mymod.php", "translations/mymod.id.xlf"],
+                                      "create_files": ["upgrade/upgrade-1.2.0.php", "classes/Kode.php"]})
+        cron2 = ("Pengingat", "direncanakan", {"insert_files": ["translations/mymod.id.xlf"],
+                                               "create_files": ["upgrade/upgrade-1.2.0.php", "./classes/Kode.php"]})
+        cron0 = ("Pengingat", "direncanakan", {"insert_files": ["mymod.php", "cron.php"], "add_hooks": ["DisplayPayment"]})
+        write(a, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr2, cron0])})   # cron0 = seperti di dasar
+        write(b, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr, cron2])})
+        rc, out, _ = run("check", a / REL)
+        other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
+        flags = {(o["key"], o["routine"]) for o in other["overlaps"]}
+        ok &= check("check: file yang DIBUAT kedua fungsi terlihat; terjemahan dan skrip upgrade rutin, class baru tidak",
+                    rc == 1 and flags == {("translations/mymod.id.xlf", True), ("upgrade/upgrade-1.2.0.php", True),
+                                          ("classes/Kode.php", False)})
+        write(b, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr])})   # rencana Pengingat belum ditulis
+        rc, out, _ = run("check", a / REL)
+        other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
+        ok &= check("check: worktree lain yang fungsinya belum direncanakan -> disebut di 'unplanned' (cek belum lengkap)",
+                    rc == 0 and other["planned"] is False and out["unplanned"] == ["psm/mymod/cron"])
+        write(a, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr, cron])})
+        write(b, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr, cron])})
         rc, out, _ = run("check", root / REL)
         ok &= check("check dari checkout utama: tak punya fungsi sendiri, melihat kedua sesi",
                     rc == 0 and out["own"] is None and out["in_flight"] == []
@@ -545,6 +569,24 @@ def test_pure_rules():
     ok &= check("nomor versi: patch berikutnya, juga untuk versi dua dan empat segmen",
                 mod.bump_patch("1.2.9") == "1.2.10" and mod.bump_patch("2.0") == "2.1"
                 and mod.bump_patch("1.0.0.3") == "1.0.0.4" and max(["1.2.10", "1.2.9"], key=mod.vkey) == "1.2.10")
+    bare = base.replace("Multistore: tidak (source: default)\n\n", "")
+    top_line = bare.replace("# Rencana mymod\n", "# Rencana mymod\n\nTarget: 9.1\nMultistore: tidak (source: default)\n")
+    end_line = bare.replace("# Rencana mymod\n", "# Rencana mymod\n\nTarget: 9.1\n\nMultistore: tidak (source: default)\n")
+    text, bad = mod.merge_plan_md(bare.replace("# Rencana mymod\n", "# Rencana mymod\n\nTarget: 9.1\n"), top_line, end_line)
+    ok &= check("pembuka: baris Multistore bernilai sama di letak berbeda -> satu baris, tanpa konflik",
+                not bad and text.count("Multistore: tidak (source: default)") == 1 and "<<<<<<<" not in text
+                and "Target: 9.1" in text)
+    text, bad = mod.merge_plan_md(bare, top_line, end_line.replace("Multistore: tidak (source: default)", "Multistore: ya (source: keputusan)"))
+    ok &= check("pembuka: baris Multistore bernilai BEDA tetap konflik",
+                bad == ["pembuka (sebelum '##' pertama)"])
+    text, bad = mod.merge_plan_md(bare, top_line, top_line.replace("Target: 9.1", "Target: 8.1"))
+    ok &= check("pembuka: beda di baris lain tetap konflik walau baris Multistore sama",
+                bad == ["pembuka (sebelum '##' pertama)"])
+    ok &= check("rutin: file utama, config.xml, terjemahan, skrip upgrade; bukan file lain atau jenis lain",
+                all(mod.is_routine("mymod", "file", k) for k in ("mymod.php", "config.xml", "translations/mymod.id.xlf",
+                                                                  "upgrade/upgrade-1.2.0.php"))
+                and not any(mod.is_routine("mymod", "file", k) for k in ("classes/Kode.php", "upgrade/index.php", "other.php"))
+                and not mod.is_routine("mymod", "hook", "mymod.php"))
     notes = []
     text, bad = mod.merge_plan_md(base, archived, changed, notes=notes)
     ok &= check("seksi dihapus satu sisi & diubah sisi lain: dipertahankan DAN disebut di catatan",
@@ -808,9 +850,20 @@ def test_merge_bookkeeping():
         fixed_ctx = ctx_path.read_text() + "- 2026-03-01 \u2014 multistore=ya: keputusan pengguna sesudah merge\n"
         ctx_path.write_text(fixed_ctx)
         rc, out, _ = run("merge", root / REL)
+        ok &= check("kontrol: tak ada bentrok versi -> version_check tak mengeluh",
+                    out["version_check"]["problems"] == [])
         ok &= check("jalan ulang: file yang sudah disunting tangan tak ditimpa, dilaporkan awaiting_add",
                     rc == 1 and md_path.read_text() == fixed_md and ctx_path.read_text() == fixed_ctx
                     and set(out["awaiting_add"]) == {f"{REL}/.psm-develop-plan.md", CTX})
+        git(root, "merge", "--abort")
+        git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)      # merge yang sama, diulang dari awal
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("merge dibatalkan lalu diulang: catatan jalan sebelumnya tak dipakai (bukan 'awaiting_add' palsu)",
+                    out["awaiting_add"] == [] and "seksi '## Banner'" in
+                    {u["path"]: u["why"] for u in out["unresolved"]}.get(f"{REL}/.psm-develop-plan.md", "")
+                    and md_path.read_text().count("<<<<<<< ours") == 1)
+        md_path.write_text(fixed_md)
+        ctx_path.write_text(fixed_ctx)
         git(root, "add", "--", f"{REL}/.psm-develop-plan.md", CTX)
         rc, out, _ = run("merge", root / REL)
         ok &= check("sesudah git add: tak ada lagi yang menunggu", rc == 0 and out["awaiting_add"] == []
@@ -828,6 +881,29 @@ def test_merge_bookkeeping():
                     rc == 1 and read(root, f"{REL}/upgrade/upgrade-1.2.0.php") == by_hand
                     and out["awaiting_add"] == [f"{REL}/upgrade/upgrade-1.2.0.php"] and out["renumbered"] == []
                     and not (root / REL / "upgrade/upgrade-1.2.1.php").exists())
+    with tempfile.TemporaryDirectory() as td:
+        # Konflik kode di file utama diselesaikan tangan, versinya tertinggal: harus tetap tertangkap.
+        root = make_repo(td)
+        feature(root, "psm/mymod/qr", "QR", "qr", shared_code="    public function a() { return 'qr'; }\n")
+        feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",),
+                shared_code="    public function a() { return 'cron'; }\n")
+        git(root, "merge", "-q", "--no-edit", "psm/mymod/qr")
+        git(root, "merge", "--no-edit", "psm/mymod/cron", ok=False)
+        run("merge", root / REL)
+        write(root, {f"{REL}/mymod.php": main_php("1.2.0", "    public function a() { return 'qr+cron'; }\n")})
+        git(root, "add", "--", f"{REL}/mymod.php")
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("konflik habis tapi versi file utama tertinggal di bawah skrip upgrade -> partial, exit 1",
+                    rc == 1 and out["status"] == "partial" and out["version_check"]["ok"] is False
+                    and out["version_check"]["main"] == "1.2.0" and out["version_check"]["upgrade"] == "1.2.1"
+                    and any("upgrade-1.2.1.php" in n for n in out["notes"]))
+        rc, st, _ = run("check", root / REL)
+        ok &= check("check ikut melaporkan versi yang tertinggal", st["version_check"]["ok"] is False)
+        write(root, {f"{REL}/mymod.php": main_php("1.2.1", "    public function a() { return 'qr+cron'; }\n")})
+        git(root, "add", "--", f"{REL}/mymod.php")
+        rc, out, _ = run("merge", root / REL)
+        ok &= check("versi dibetulkan -> tak ada lagi yang tersisa, exit 0",
+                    rc == 0 and out["status"] == "nothing_to_resolve" and out["version_check"]["ok"] is True)
     with tempfile.TemporaryDirectory() as td:
         ctx = "_bmad/psm/memory/projects/mymod.md"
         root = bare_repo(td, {"mymod.php": main_php("1.1.0"), "config.xml": config_xml("1.1.0"),

@@ -273,6 +273,22 @@ def main():
         ok &= check("item non-diterapkan diabaikan reconcile",
                     all(m["function"] != "belum" for m in rdj["drift"]))
 
+        # --- create_files: file yang DIBUAT fungsi; tak dituntut ada sebelum apply, dituntut sesudahnya ---
+        cfp = mod / "plan-create.json"
+        cfp.write_text(json.dumps({"items": [
+            {"function": "baru", "status": "direncanakan", "create_files": ["upgrade/upgrade-9.9.9.php"]},
+            {"function": "jadi", "status": "diterapkan", "create_files": ["invmod.php", "belum-dibuat.php"]}]}))
+        cv = subprocess.run(["uv", "run", str(INV), str(mod), "--validate-plan", str(cfp)],
+                            capture_output=True, text=True)
+        cr = subprocess.run(["uv", "run", str(INV), str(mod), "--reconcile", str(cfp)],
+                            capture_output=True, text=True)
+        crj = json.loads(cr.stdout)
+        ok &= check("create_files: item direncanakan tak dituntut sudah ada (validate-plan bersih)",
+                    cv.returncode == 0 and json.loads(cv.stdout)["ok"] is True)
+        ok &= check("create_files: item diterapkan yang filenya tak ada -> drift file_missing, yang ada tidak",
+                    cr.returncode == 1 and [(d["function"], d["kind"]) for d in crj["drift"]] == [("jadi", "file_missing")]
+                    and "belum-dibuat.php" in crj["drift"][0]["detail"])
+
         # --- pair-check: pasangan sinkron -> ok, rc=0 ---
         (mod / ".psm-develop-plan.md").write_text(
             "# Rencana invmod\n\n## wishlist\nStatus: direncanakan\nDetail naratif.\n\n"

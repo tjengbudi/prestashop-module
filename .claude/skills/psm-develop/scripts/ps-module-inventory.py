@@ -50,10 +50,15 @@ PLAN_JSON = ".psm-develop-plan.json"
 PLAN_SCHEMA = """\
 Skema kanonik <module-path>/.psm-develop-plan.json (kontrak bersama psm-plan/psm-develop):
   {"items": [{"function": str, "status": str, "add_hooks": [str],
-              "insert_files": [str], "add_tables": [str], "add_classes": [str],
-              "changes_objectmodel": bool}]}
+              "insert_files": [str], "create_files": [str], "add_tables": [str],
+              "add_classes": [str], "changes_objectmodel": bool}]}
   status: 'direncanakan' saat direncanakan (psm-plan); 'diterapkan' setelah apply
   (psm-develop) — --reconcile hanya memeriksa item 'diterapkan'/'applied'.
+  insert_files: file yang SUDAH ADA dan disisipi (--validate-plan menuntutnya ada).
+  create_files: file yang DIBUAT fungsi ini — skrip upgrade, class, template, spec (path
+  relatif module). Tak dituntut ada sebelum apply; --reconcile menuntutnya ada sesudah
+  'diterapkan', dan cek kerja paralel (ps-parallel.py check) memakainya untuk melihat dua
+  sesi yang membuat file bernama sama.
 
 Marker pasangan di <module-path>/.psm-develop-plan.md (dibaca --pair-check):
 tiap fungsi adalah seksi '## <function>' yang memuat baris 'Status: <status>';
@@ -270,7 +275,7 @@ def reconcile_plan(inv, plan):
             if h.lower() not in present_hooks:
                 drift.append({"function": fn, "kind": "hook_missing",
                               "detail": f"hook '{h}' diklaim diterapkan tapi tak ada di registered/implemented"})
-        for path in item.get("insert_files", []):
+        for path in list(item.get("insert_files") or []) + list(item.get("create_files") or []):
             if path not in files:
                 drift.append({"function": fn, "kind": "file_missing",
                               "detail": f"file '{path}' diklaim diterapkan tapi tak ada di module"})

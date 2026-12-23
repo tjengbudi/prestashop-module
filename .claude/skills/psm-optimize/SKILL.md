@@ -56,7 +56,7 @@ Tampilkan ke Budi dan **minta persetujuan sebelum menyentuh file** — gerbang y
 
 ## Terapkan
 
-Sebelum menyentuh file, pastikan `<module-path>` di repo git dengan working tree bersih (`git status`) — itu satu-satunya jaring undo untuk operasi tak-mudah-dibalik ini. Bila tidak, peringatkan Budi / tawarkan backup folder sebelum lanjut (headless: jangan terapkan diam tanpa jaring undo — buat backup folder otomatis lalu catat path-nya ke memlog, atau bila tak bisa kembalikan `butuh intervensi`).
+Sebelum menyentuh file, pastikan `<module-path>` di repo git dengan working tree bersih (`git status`; artefak rencana, memlog dan konteks module yang ditulis run ini tak dihitung) — itu satu-satunya jaring undo untuk operasi tak-mudah-dibalik ini. Bila tidak, peringatkan Budi / tawarkan backup folder sebelum lanjut (headless: jangan terapkan diam tanpa jaring undo — buat backup folder otomatis lalu catat path-nya ke memlog, atau bila tak bisa kembalikan `butuh intervensi`).
 
 Setelah disetujui, terapkan sesuai rencana pada module di tempat. Tandai status tiap optimasi di `.psm-optimize-plan.md` saat diterapkan.
 

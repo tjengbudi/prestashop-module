@@ -52,7 +52,7 @@ Tampilkan rencana ke Budi dan **minta persetujuan sebelum menyentuh file**. Ini 
 
 ## Terapkan
 
-Sebelum menyentuh file, pastikan `<module-path>` di repo git dengan working tree bersih (`git status`) — itu satu-satunya jaring undo untuk operasi tak-mudah-dibalik ini. Bila tidak, peringatkan Budi / tawarkan backup folder sebelum lanjut (headless: jangan terapkan diam tanpa jaring undo — buat backup folder otomatis lalu catat path-nya ke memlog, atau bila tak bisa kembalikan `butuh intervensi`).
+Sebelum menyentuh file, pastikan `<module-path>` di repo git dengan working tree bersih (`git status`; artefak rencana, memlog dan konteks module yang ditulis run ini tak dihitung) — itu satu-satunya jaring undo untuk operasi tak-mudah-dibalik ini. Bila tidak, peringatkan Budi / tawarkan backup folder sebelum lanjut (headless: jangan terapkan diam tanpa jaring undo — buat backup folder otomatis lalu catat path-nya ke memlog, atau bila tak bisa kembalikan `butuh intervensi`).
 
 Setelah disetujui, terapkan perubahan sesuai rencana pada module di tempat. Setiap perubahan harus memakai cabang versi eksplisit (`version_compare(_PS_VERSION_, ...)`) — jangan menghapus jalur lama yang masih dibutuhkan versi target terendah, karena tujuannya tetap jalan di 1.7.x. Tandai status tiap perubahan di `.psm-cross-plan.md` saat diterapkan. Setelah semua diterapkan, jalankan ulang inventaris file sisa dan tulis skrip upgrade pembersihnya persis menurut `references/upgrade-cleanup.md` — md5 dari inventaris, bukan diketik; override dicabut lewat `removeOverride`, bukan dihapus; versi module dinaikkan — plus skenario Lapis 5 yang membuktikannya.
 

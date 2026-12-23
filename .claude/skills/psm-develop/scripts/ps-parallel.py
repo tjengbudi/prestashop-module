@@ -41,14 +41,19 @@ Tiga subperintah:
       Item "sedang dikerjakan" di satu worktree = item milik worktree itu (`psm-function`)
       ditambah item .psm-develop-plan.json yang baru atau berubah terhadap leluhur bersama.
       Tumpang-tindih = dua item sedang dikerjakan (satu di sini, satu di sana) yang menyentuh
-      file, tabel, class, atau hook yang sama, atau bernama fungsi sama. File utama module dan
-      config.xml hampir selalu disentuh semua fungsi: dilaporkan `routine: true` dan tak
-      menaikkan `overlap`.
+      file (`insert_files`, `create_files`), tabel, class, atau hook yang sama, atau bernama
+      fungsi sama. File utama module, config.xml, `translations/*` dan skrip `upgrade/` hampir
+      selalu disentuh semua fungsi dan diselesaikan saat merge: dilaporkan `routine: true` dan
+      tak menaikkan `overlap`.
       Keluaran: {"git", "module", "worktree", "branch", "own": {"function", "base"}|null,
-      "sessions", "merging", "merged_unvalidated": [branch], "plan_found", "plan_unreadable",
-      "in_flight", "others": [{"worktree", "branch", "function", "plan_found", "plan_unreadable",
-      "in_flight", "overlaps": [{"kind", "key", "ours", "theirs", "routine"}]}], "overlap",
-      "routine_overlap"}
+      "sessions", "merging", "merged_unvalidated": [branch], "unplanned": [branch],
+      "version_check": {"upgrade", "main", "config", "ok", "problems", "warnings"}, "plan_found",
+      "plan_unreadable", "in_flight", "others": [{"worktree", "branch", "function", "planned",
+      "plan_found", "plan_unreadable", "in_flight", "overlaps": [{"kind", "key", "ours", "theirs",
+      "routine"}]}], "overlap", "routine_overlap"}
+      `unplanned`: worktree lain yang fungsinya belum punya item rencana — tumpang-tindih
+      terhadapnya belum bisa dinilai; cek diulang sebelum commit branch.
+      `version_check`: `$this->version` vs skrip upgrade tertinggi vs config.xml.
       `merging`: ada path module ini yang belum ter-merge (git berhenti di tengah merge/rebase).
       `merged_unvalidated`: branch paralel module ini yang sudah masuk ke HEAD tetapi memlog
       module belum memuat baris `pasca-merge <branch>: ...`.
@@ -57,7 +62,8 @@ Tiga subperintah:
       Dijalankan di checkout tempat `git merge` (atau rebase satu commit / cherry-pick) berhenti
       karena konflik. Menyelesaikan dan men-`git add`:
       - .psm-develop-plan.md   : per seksi `## <judul>`; seksi kedua sisi dipertahankan;
-        `verify_attempts: N` di pembuka = yang terbesar.
+        `verify_attempts: N` di pembuka = yang terbesar; baris `Multistore:` bernilai sama
+        yang ditambahkan kedua sisi di letak berbeda = satu baris.
       - .psm-develop-plan.json : per item `function`; `verify_attempts` = yang terbesar.
       - .psm-develop-plan.archive.md / .archive.json : blok arsip kedua sisi dipertahankan.
       - .psm-plan-facts.json   : per `id`.
@@ -85,7 +91,10 @@ Tiga subperintah:
       Keluaran: {"status": "resolved"|"partial"|"nothing_to_resolve"|"rebase_multi_commit",
       "operation": "merge"|"rebase"|"cherry-pick"|null, "sides", "resolved": [path],
       "unresolved": [{"path", "why"}], "awaiting_add": [path], "remaining": [path],
-      "renumbered": [{"from", "to", "file", "side"}], "version": str|null, "notes": [str]}
+      "renumbered": [{"from", "to", "file", "side"}], "version": str|null,
+      "version_check": {...}, "notes": [str]}
+      `version_check` diperiksa di tiap jalan, juga sesudah konflik habis: versi module di
+      bawah skrip upgrade tertinggi -> `partial` (skrip itu tak akan pernah dijalankan).
 
 Exit: 0 beres (start dibuat / check tanpa tumpang-tindih / merge tanpa sisa); 1 ada yang perlu
 keputusan; 2 input salah atau (start, merge) bukan repo git.
@@ -110,7 +119,7 @@ ARCHIVE_JSON = ".psm-develop-plan.archive.json"
 FACTS_JSON = ".psm-plan-facts.json"
 MEMLOG = ".memlog.md"
 MAX_SESSIONS = 3
-RESOURCE_KINDS = (("insert_files", "file"), ("add_tables", "table"),
+RESOURCE_KINDS = (("insert_files", "file"), ("create_files", "file"), ("add_tables", "table"),
                   ("add_classes", "class"), ("add_hooks", "hook"))
 VERSION = r"[0-9]+(?:\.[0-9]+)*"
 VERSION_RE = re.compile(r"(?m)^([ \t]*\$this->version\s*=\s*['\"])(" + VERSION + r")(['\"])")
@@ -119,6 +128,7 @@ CONFIG_VERSION_RE = re.compile(r"(<version>\s*(?:<!\[CDATA\[)?\s*)(" + VERSION
 UPGRADE_RE = re.compile(r"^upgrade-(" + VERSION + r")\.php$")
 H2_RE = re.compile(r"^## (.+?)\s*$")
 ATTEMPTS_RE = re.compile(r"^(\s*verify_attempts:\s*)(\d+)(\s*)$")
+PLAN_MULTISTORE_RE = re.compile(r"^Multistore:\s*(ya|tidak)\b")
 GIT_MARKER_RE = re.compile(r"(?m)^<<<<<<< ")
 CONTEXT_SCRIPT = (Path(__file__).resolve().parents[2] / "psm-module-context" / "scripts"
                   / "ps-module-context.py")
@@ -364,6 +374,45 @@ def resources(item):
     return out
 
 
+def is_routine(name, kind, key):
+    """File yang hampir selalu disentuh tiap fungsi dan diselesaikan saat merge: file utama,
+    config.xml, file terjemahan, dan skrip upgrade (nomornya diatur ulang `merge`)."""
+    return kind == "file" and (key in (f"{name}.php", "config.xml") or key.startswith("translations/")
+                               or bool(UPGRADE_RE.match(key.removeprefix("upgrade/")) and key.startswith("upgrade/")))
+
+
+def version_check(root, rel, name, texts=None, gone=()):
+    """Versi module vs skrip upgrade tertinggi vs config.xml. `texts` = isi yang akan ditulis
+    (path relatif repo -> teks), `gone` = path yang akan dihapus. File yang masih memuat penanda
+    konflik git dilewati (versinya belum bisa dipercaya)."""
+    texts = texts or {}
+    prefix = "" if rel == "." else rel + "/"
+
+    def text_of(path):
+        if path in texts:
+            return texts[path]
+        return read_file(root / path) if (root / path).is_file() else None
+
+    names = {p.name for p in (root / rel / "upgrade").glob("upgrade-*.php")
+             if f"{prefix}upgrade/{p.name}" not in gone}
+    names |= {posixpath.basename(p) for p in texts if p.startswith(f"{prefix}upgrade/")}
+    versions = [m.group(1) for n in names for m in [UPGRADE_RE.match(n)] if m]
+    top = max(versions, key=vkey) if versions else None
+    found = {}
+    for key, path, pattern in (("main", f"{prefix}{name}.php", VERSION_RE),
+                               ("config", f"{prefix}config.xml", CONFIG_VERSION_RE)):
+        text = text_of(path)
+        found[key] = None if text is None or GIT_MARKER_RE.search(text) else version_of(text, pattern)
+    problems = []
+    if top and found["main"] and vkey(found["main"]) < vkey(top):
+        problems.append(f"$this->version '{found['main']}' di bawah skrip upgrade tertinggi "
+                        f"upgrade-{top}.php — skrip itu tak akan pernah dijalankan; set versi ke '{top}'")
+    warnings = []
+    if found["main"] and found["config"] and found["main"] != found["config"]:
+        warnings.append(f"config.xml ({found['config']}) berbeda dari $this->version ({found['main']})")
+    return {"upgrade": top, **found, "ok": not problems, "problems": problems, "warnings": warnings}
+
+
 def unmerged_paths(root):
     return [p for p in git(root, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
 
@@ -373,7 +422,7 @@ def cmd_check(args):
         root, rel, name, prefix = locate(args.module_path)
     except NotGit:
         emit({"git": False, "module": Path(args.module_path).resolve().name, "own": None,
-              "sessions": [], "merging": False, "merged_unvalidated": [], "others": [],
+              "sessions": [], "merging": False, "merged_unvalidated": [], "unplanned": [], "others": [],
               "overlap": False, "routine_overlap": False})
         return 0
     head_cp = git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=None)
@@ -386,7 +435,6 @@ def cmd_check(args):
     merging = any(p.startswith(prefix) or p == context_rel for p in unmerged_paths(root))
     plan_path = root / rel / PLAN_JSON
     ours_now, ours_ok = plan_items(read_file(plan_path) if plan_path.is_file() else "")
-    routine = {f"{name}.php", "config.xml"}
     others, ours_flight_all = [], {}
     for wt in worktrees(root):
         wt_root = Path(wt["worktree"]).resolve()
@@ -398,6 +446,7 @@ def cmd_check(args):
         their_plan = wt_root / rel / PLAN_JSON
         theirs_now, theirs_ok = plan_items(read_file(their_plan) if their_plan.is_file() else "")
         entry = {"worktree": str(wt_root), "branch": their_branch or "detached", "function": owned,
+                 "planned": (any(norm_fn(fn) == norm_fn(owned) for fn in theirs_now) if owned else None),
                  "plan_found": their_plan.is_file(), "plan_unreadable": not theirs_ok,
                  "in_flight": [], "overlaps": []}
         base = {}
@@ -419,7 +468,7 @@ def cmd_check(args):
             for tfn, tit in theirs.items():
                 for kind, key in sorted(resources(oit) & resources(tit)):
                     entry["overlaps"].append({"kind": kind, "key": key, "ours": ofn, "theirs": tfn,
-                                              "routine": kind == "file" and key in routine})
+                                              "routine": is_routine(name, kind, key)})
         others.append(entry)
     if own and own["function"]:
         ours_flight_all.update(in_flight(ours_now, ours_now, own["function"]))
@@ -443,6 +492,8 @@ def cmd_check(args):
     emit({"git": True, "module": name, "worktree": str(root), "branch": branch or "detached",
           "own": own, "sessions": [wt_branch(wt) for wt in sessions_of(root, name)],
           "merging": merging, "merged_unvalidated": merged,
+          "unplanned": [e["branch"] for e in others if e["planned"] is False],
+          "version_check": version_check(root, rel, name),
           "plan_found": plan_path.is_file(), "plan_unreadable": not ours_ok,
           "in_flight": sorted(ours_flight_all), "others": others, "overlap": overlap,
           "routine_overlap": any(o["routine"] for e in others for o in e["overlaps"])})
@@ -568,9 +619,18 @@ def merge_plan_md(base, ours, theirs, labels=("", ""), notes=None):
         counts = [int(m.group(2)) for ln in op + tp for m in [ATTEMPTS_RE.match(ln)] if m]
         top = str(max(counts)) if counts else ""
         norm = [[ATTEMPTS_RE.sub(lambda m: m.group(1) + top + m.group(3), ln) for ln in side]
-                for side in (op, tp)]
-        if counts and norm[0] == norm[1]:
+                for side in (op, tp)] if counts else [list(op), list(tp)]
+        # Dua sesi menambah baris `Multistore:` bernilai sama di letak berbeda: bukan keputusan
+        # yang berlawanan. Selain baris itu (dan baris kosong) kedua pembuka harus sama.
+        def without_multistore(side):
+            return [ln for ln in side if ln.strip() and not PLAN_MULTISTORE_RE.match(ln)]
+
+        values = [{m.group(1) for ln in side for m in [PLAN_MULTISTORE_RE.match(ln)] if m} for side in norm]
+        same_value = len(values[0] | values[1]) == 1
+        if norm[0] == norm[1]:
             pre = norm[0]
+        elif same_value and without_multistore(norm[0]) == without_multistore(norm[1]):
+            pre = norm[0] if values[0] else norm[1]  # sisi yang memuat barisnya; keduanya -> ours
         else:
             pre = conflict_block(op, tp, labels)
             unresolved.append("pembuka (sebelum '##' pertama)")
@@ -770,6 +830,16 @@ def operation(root):
     return None, None, None
 
 
+def op_stamp(root):
+    """Cap file penanda operasi yang sedang berjalan (MERGE_HEAD dkk.): berubah tiap kali
+    operasi itu dimulai ulang, walau commit-nya sama."""
+    for name in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD"):
+        path = git_path(root, name)
+        if path.is_file():
+            return f"{name}:{path.stat().st_mtime_ns}"
+    return None
+
+
 def side_to_renumber(root, choice, mainline, kind, theirs):
     """'ours' | 'theirs' + catatan. Sisi yang BUKAN bagian garis utama dinomori ulang."""
     if choice in ("ours", "theirs"):
@@ -836,7 +906,7 @@ def cmd_merge(args):
     kind, theirs_sha, rebase_count = operation(root)
     report = {"status": "nothing_to_resolve", "operation": kind, "sides": None, "resolved": [],
               "unresolved": [], "awaiting_add": [], "remaining": [], "renumbered": [],
-              "version": None, "notes": []}
+              "version": None, "version_check": None, "notes": []}
     if kind == "rebase" and rebase_count != 1:
         report["status"] = "rebase_multi_commit"
         report["notes"].append(
@@ -847,12 +917,21 @@ def cmd_merge(args):
         emit(report)
         return 1
     unmerged = unmerged_paths(root)
+    state_path = git_path(root, "psm-parallel-merge.json")
     if not unmerged:
+        if not args.dry_run:
+            state_path.unlink(missing_ok=True)  # tak ada lagi yang dijaga
         if kind is None:
             report["notes"].append("tak ada merge/rebase yang sedang berhenti di checkout ini — "
                                    "jalankan di folder tempat git berhenti")
+        # Konflik sudah habis, tetapi versi yang tertinggal saat menyelesaikan file utama dengan
+        # tangan tetap harus tertangkap sebelum merge di-commit.
+        report["version_check"] = version_check(root, rel, name)
+        if kind and not report["version_check"]["ok"]:
+            report["status"] = "partial"
+            report["notes"] += report["version_check"]["problems"]
         emit(report)
-        return 0
+        return 1 if report["status"] == "partial" else 0
     if kind == "rebase":
         report["sides"] = {"ours": "tujuan rebase (garis yang sudah ada)",
                            "theirs": f"commit branch yang di-rebase ({describe(root, theirs_sha)})"}
@@ -868,9 +947,12 @@ def cmd_merge(args):
     handled = set()
 
     # Penjaga suntingan tangan: file psm yang sudah berubah sejak git/skrip ini menulisnya.
-    state_path = git_path(root, "psm-parallel-merge.json")
+    # Catatannya hanya berlaku untuk merge yang sedang berjalan ini: merge yang dibatalkan lalu
+    # diulang (commit sama) menulis ulang file penandanya, jadi capnya ikut dibandingkan.
+    stamp = op_stamp(root)
     state = load_json(state_path.read_text(encoding="utf-8")) if state_path.is_file() else None
-    written = state.get("written", {}) if isinstance(state, dict) and state.get("head") == theirs_sha else {}
+    written = (state.get("written", {}) if isinstance(state, dict) and state.get("head") == theirs_sha
+               and state.get("stamp") == stamp else {})
     new_written = {}
 
     def hand_edited(path):
@@ -1048,7 +1130,10 @@ def cmd_merge(args):
     if report["awaiting_add"]:
         report["notes"].append("awaiting_add: sudah disunting sejak ditulis git/skrip ini, tak "
                                "ditimpa — `git add` bila isinya sudah benar")
-    clean = not (report["unresolved"] or report["remaining"] or report["awaiting_add"])
+    report["version_check"] = version_check(root, rel, name, writes, removes)
+    report["notes"] += report["version_check"]["problems"] + report["version_check"]["warnings"]
+    clean = not (report["unresolved"] or report["remaining"] or report["awaiting_add"]
+                 or report["version_check"]["problems"])
     report["status"] = "resolved" if clean else "partial"
     if not args.dry_run:
         for path, text in writes.items():
@@ -1060,7 +1145,7 @@ def cmd_merge(args):
         if staged:
             git(root, "add", "-A", "--", *staged)
         if new_written:
-            write_file(state_path, json.dumps({"head": theirs_sha, "written": new_written}))
+            write_file(state_path, json.dumps({"head": theirs_sha, "stamp": stamp, "written": new_written}))
         else:
             state_path.unlink(missing_ok=True)
     else:
