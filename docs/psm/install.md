@@ -55,7 +55,7 @@ Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi 
 
 > Bila `.claude/skills/` belum ada: `mkdir -p /path/ke/project-kamu/.claude/skills/`
 
-**Memperbarui** memakai perintah yang sama, lalu langkah 5 di session agen baru. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang.
+**Memperbarui** memakai perintah yang sama, lalu buka session agen baru. Installer menjalankan sendiri setup BMad untuk psm (langkah 5) selama tak ada pertanyaan setup yang belum dijawab; bila ada, ia memintamu menjalankan `/bmad setup psm`. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang.
 
 `/bmad` memberi tahu bila versi baru tersedia. Pasang lewat `install-psm.py`, bukan `npx skills update`: hanya installer ini yang melindungi editan lokal dan `.memlog.md`.
 

@@ -3,7 +3,7 @@
 Panduan menyiapkan & menjalankan **loop TDD Lapis 4 (E2E red→green)** psm-validate di
 instalasi baru. Loop E2E ini **murni skrip + Docker + Playwright — TIDAK butuh API key**.
 Yang butuh sesi Claude hanya Lapis 3 (adversarial); yang butuh `ANTHROPIC_API_KEY` hanya
-harness eval kualitas (`bmad-eval`, di BMad v6 bernama `bmad-eval-runner`), **bukan** loop ini.
+harness eval kualitas (`bmad-eval`), **bukan** loop ini.
 
 Semua path di bawah relatif ke folder skill (`.claude/skills/psm-validate/`).
 

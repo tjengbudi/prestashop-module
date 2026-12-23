@@ -26,7 +26,12 @@ pengurasan cache harness Lapis 5) hilang, dan validasi merah berjam-jam karena h
 - membuang skill yang sudah dipensiunkan (RETIRED_SKILLS) seutuhnya: isi yang tak dikenal dan
   memlog-nya dicadangkan dulu;
 - memindahkan config psm 1.x ke config BMad v7 (`bmod-psm/scripts/migrate-config.py`), supaya
-  `/bmad setup psm` tak menanyakan ulang jawaban lama, lalu menyegarkan aturan agen;
+  setup tak menanyakan ulang jawaban lama;
+- menjalankan setup BMad untuk psm (`bmad/scripts/setup.py --module psm`), yang menyalin skrip
+  bersama ke `_bmad/psm/scripts/`. Tanpa ini skill tetap memakai salinan lama di sana. Bila masih
+  ada pertanyaan setup yang belum dijawab (pasang pertama), user diminta menjalankan
+  `/bmad setup psm`;
+- menyegarkan aturan agen;
 - menolak project tanpa BMad v7 sebelum menulis apa pun: psm 2.x membaca config dan skrip yang
   dipasang `/bmad setup`. Project BMad v6 tetap di psm 1.x (tag `psm-v1`);
 - mengingatkan bila ada patch tersimpan di `_bmad-output/psm-skill-patches/` yang belum masuk repo.
@@ -37,7 +42,7 @@ versi lama (clone dangkal tetap jalan, tapi tiap file berbeda dianggap mungkin-e
   python3 /tmp/psm-installer/install-psm.py --project /path/ke/project [--dry-run] [--prune]
   rm -rf /tmp/psm-installer
 
-Sesudahnya, di session agen baru pada project itu: /bmad setup psm
+Sesudahnya buka session agen baru di project itu; jalankan /bmad setup psm bila installer memintanya.
 
 Exit: 0 selesai (atau dry-run), 1 file terpasang tapi config gagal dipindahkan, 2 input salah atau
 project belum memakai BMad v7.
@@ -131,10 +136,34 @@ def diff_text(repo_file, project_file, rel):
     return "".join(difflib.unified_diff(a, b, f"repo/{rel}", f"project/{rel}"))
 
 
-def has_bmad_v7(project):
-    """Skill `bmad` hanya ada sejak BMad v7; boleh terpasang di project atau global."""
-    return any((base / folder / "skills" / "bmad" / "SKILL.md").is_file()
-               for base in (project, Path.home()) for folder in (".claude", ".agents"))
+def skills_roots(project):
+    """Folder skill yang dibaca harness: project dulu, lalu global."""
+    return [base / folder / "skills" for base in (project, Path.home()) for folder in (".claude", ".agents")]
+
+
+def find_bmad(project):
+    """Folder skill `bmad` (hanya ada sejak BMad v7), atau None."""
+    return next((root / "bmad" for root in skills_roots(project) if (root / "bmad" / "SKILL.md").is_file()), None)
+
+
+def run_bmad_setup(project, bmad):
+    """Setup BMad untuk psm: menyalin skrip bersama ke _bmad/psm/scripts/ dan mengisi default.
+
+    False bila user harus menjalankannya sendiri: setup menolak jalan selama ada pertanyaan yang
+    belum dijawab (dan saat itu tak menulis apa pun), atau uv/setup.py tak ada.
+    """
+    setup = bmad / "scripts" / "setup.py"
+    if not setup.is_file():
+        return False
+    cmd = ["uv", "run", "--quiet", "--no-cache", str(setup), "--project-root", str(project),
+           "--skill", str(bmad), "--module", "psm"]
+    for root in skills_roots(project):
+        if root.is_dir():
+            cmd += ["--root", str(root)]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True).returncode == 0
+    except OSError:
+        return False
 
 
 def run_psm_script(name, project, *extra):
@@ -197,7 +226,8 @@ def main(argv=None):
     if not REPO_SKILLS.is_dir():
         print(f"error: skill psm tak ditemukan di repo: {REPO_SKILLS}", file=sys.stderr)
         return 2
-    if not has_bmad_v7(project):
+    bmad = find_bmad(project)
+    if bmad is None:
         print(f"error: BMad v7 belum terpasang untuk {project} (skill `bmad` tak ditemukan); tak ada yang"
               f" ditulis.\n  Pasang dulu dari folder project: {BMAD_INSTALL}\n  lalu jalankan /bmad setup."
               " Project yang tetap di BMad v6 memakai psm 1.x: git checkout psm-v1 di clone installer.",
@@ -316,12 +346,16 @@ def main(argv=None):
               " masuk repo psm; kalau belum, perubahan yang dicatatnya ikut tertimpa install ini"
               " (salinannya tetap ada di folder cadangan).")
     config_ok = migrate_config(project, a.dry_run)
+    setup_ok = False
     if config_ok and not a.dry_run:
+        setup_ok = run_bmad_setup(project, bmad)
         refresh_agent_rules(project)
     if modified and not a.dry_run:
         print(f"\nBawa editan yang masih perlu ke repo psm: {backup.relative_to(project)}/local-changes.patch")
     if config_ok and not a.dry_run:
-        print("\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup psm.")
+        print("\nSkrip bersama di _bmad/psm/scripts/ disegarkan (setup BMad untuk psm). Buka session agen"
+              " baru di project itu." if setup_ok else
+              "\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup psm.")
     return 0 if config_ok else 1
 
 

@@ -169,7 +169,7 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 ### Setup — `/bmad setup psm`
 
-Setup psm ditangani skill `bmad` (BMad v7) memakai record `bmod-psm`. Jalankan sekali di awal project dan sesudah tiap update; `/bmad status` hanya memeriksa. Ia menanyakan dua bahasa, mengisi setelan lain dengan default ke `_bmad/config.toml`, memasang skrip bersama ke `_bmad/psm/scripts/`, dan menawarkan membuang skill yang sudah dipensiunkan. Jawaban yang sudah ada tak ditimpa dan tak ditanyakan lagi. Config psm 1.x dipindahkan `migrate-config.py`, yang dijalankan `install-psm.py`.
+Setup psm ditangani skill `bmad` (BMad v7) memakai record `bmod-psm`. Jalankan sekali di awal project; pada update, `install-psm.py` menjalankannya sendiri. `/bmad status` hanya memeriksa. Ia menanyakan dua bahasa, mengisi setelan lain dengan default ke `_bmad/config.toml`, memasang skrip bersama ke `_bmad/psm/scripts/`, dan menawarkan membuang skill yang sudah dipensiunkan. Jawaban yang sudah ada tak ditimpa dan tak ditanyakan lagi. Config psm 1.x dipindahkan `migrate-config.py`, yang dijalankan `install-psm.py`.
 
 > **Mencopot modul psm lewat `/bmad` menghapus seluruh `_bmad/psm/`, termasuk knowledge base**, dan pratinjaunya tak menyebut itu. Salin `_bmad/psm/memory/` dulu bila masih perlu.
 

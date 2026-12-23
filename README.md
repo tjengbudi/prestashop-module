@@ -55,7 +55,7 @@ python3 /tmp/psm-installer/install-psm.py --project /path/ke/project
 rm -rf /tmp/psm-installer
 ```
 
-Lalu buka session agen baru di project itu dan jalankan `/bmad setup psm`: ini memasang skrip bersama ke `_bmad/psm/scripts/`. Installer sudah menyegarkan aturan agen di `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` bila project memakainya.
+Lalu buka session agen baru di project itu. Installer sendiri menjalankan setup BMad untuk psm, yang menyalin skrip bersama ke `_bmad/psm/scripts/`, dan menyegarkan aturan agen di `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` bila project memakainya. Hanya bila masih ada pertanyaan setup yang belum dijawab (pasang pertama), installer memintamu menjalankan `/bmad setup psm`.
 
 **Dari psm 1.x ke 2.x.** psm 2.x wajib **BMad v7**; installer menolak project yang belum memakainya sebelum menulis apa pun. Project yang tetap di BMad v6 memakai psm 1.x (`git checkout psm-v1` di clone installer). Jawaban config lama dipindahkan otomatis ke `[modules.psm]`, jadi `/bmad setup psm` tak menanyakannya lagi; `psm-setup` dibuang karena tugasnya diambil `/bmad setup psm`. File config lama dicadangkan ke `_bmad/.psm-config-backup-<waktu>/`.
 

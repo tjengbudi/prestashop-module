@@ -223,6 +223,10 @@ def guard_tests():
 
         project(td, guard="ora, mung")
         guard.parent.mkdir(parents=True, exist_ok=True)
+        guard.write_text("<!-- psm:language-guard (managed by psm-setup; generated from psm_language_guard_words) -->\nlama\n")
+        rc, res, _ = run(["--project-root", str(root)])
+        ok &= check("file penjaga buatan psm 1.x (penanda lama) -> dikenali dan diperbarui",
+                    rc == 0 and res["language_guard"]["action"] == "updated" and mod.GUARD_MARK in guard.read_text())
         guard.write_text("my own rule\n")
         rc, res, _ = run(["--project-root", str(root)])
         ok &= check("file penjaga tanpa penanda psm -> tak disentuh, exit 1",

@@ -8,7 +8,7 @@ dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) 
 (8) repo checkout git: versi lama dari riwayat = diperbarui tanpa cadangan, editan sungguhan tetap
 dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune;
 (9) project tanpa BMad v7 ditolak sebelum menulis; (10) dari psm 1.x: psm-setup dibuang seutuhnya
-(editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan.
+(editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
@@ -191,6 +191,29 @@ def upgrade_cases():
         rc, out, _ = run(repo, project)
         ok &= check("config lama rusak -> exit 1 dan disebut, tanpa ajakan setup",
                     rc == 1 and "CONFIG GAGAL DIPINDAHKAN" in out and "Langkah terakhir" not in out)
+        # BMad v7 asli + jawaban setup sudah ada: installer sendiri yang menyegarkan _bmad/psm/scripts/.
+        real = root / "real"
+        for name in ("bmad", "bmod-core-tools"):
+            shutil.copytree(REPO / ".claude" / "skills" / name, real / ".claude" / "skills" / name,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(scripts, real / "_bmad" / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        (real / "_bmad" / "custom").mkdir()
+        (real / "_bmad" / "config.toml").write_text('[modules.psm]\ndocument_output_language = "English"\n')
+        (real / "_bmad" / "custom" / "config.user.toml").write_text('[modules.psm]\ncommunication_language = "x"\n')
+        (bmad / "config.yaml").write_text("bmb:\n  a: 1\n")
+        rc, out, _ = run(repo, real)
+        placed = real / "_bmad" / "psm" / "scripts"
+        ok &= check("tak ada pertanyaan tersisa -> skrip bersama dipasang installer, tanpa langkah manual",
+                    rc == 0 and (placed / "resolve-psm-config.py").is_file() and "Langkah terakhir" not in out)
+        with open(skills / "bmod-psm" / "scripts" / "safe-stop.md", "a") as f:
+            f.write("versi berikut\n")
+        rc, out, _ = run(repo, real)
+        ok &= check("update berikutnya: salinan di _bmad/psm/scripts/ ikut baru (tak basi)",
+                    rc == 0 and (placed / "safe-stop.md").read_text().endswith("versi berikut\n"))
+        (real / "_bmad" / "config.toml").write_text("")
+        (real / "_bmad" / "custom" / "config.user.toml").write_text("")
+        rc, out, _ = run(repo, real)
+        ok &= check("pertanyaan setup belum dijawab -> user diminta /bmad setup psm", rc == 0 and "/bmad setup psm" in out)
     retired = re.findall(r'"(psm-[a-z-]+)"', (RECORD / "retired.toml").read_text())
     ok &= check("RETIRED_SKILLS selaras retired.toml",
                 f"RETIRED_SKILLS = {set(retired)!r}".replace("'", '"') in SCRIPT.read_text())
