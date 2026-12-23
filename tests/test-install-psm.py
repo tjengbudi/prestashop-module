@@ -7,7 +7,7 @@ diperbarui tanpa cadangan; (3) file diubah di project -> dicadangkan + patch, la
 dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) input salah -> 2;
 (8) repo checkout git: versi lama dari riwayat = diperbarui tanpa cadangan, editan sungguhan tetap
 dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune;
-(9) project tanpa BMad v7 ditolak sebelum menulis; (10) dari psm 1.x: psm-setup dibuang seutuhnya
+(9) BMad diperiksa dulu: tak ada -> dipasang (npx tiruan), v6 -> ditolak kecuali --upgrade-bmad; (10) dari psm 1.x: psm-setup dibuang seutuhnya
 (editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa.
 Jalankan: python3 tests/test-install-psm.py
 """
@@ -51,8 +51,19 @@ def new_project(root, name="proj"):
     return project
 
 
-def run(repo, project, *extra, home=None):
-    env = {**os.environ, **({"HOME": str(home)} if home else {})}
+def uv_cache():
+    try:
+        return subprocess.run(["uv", "cache", "dir"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return ""
+
+
+UV_CACHE = uv_cache()
+
+
+def run(repo, project, *extra, home=None, env=None):
+    # HOME tiruan menyembunyikan BMad global; cache uv tetap yang asli supaya tak mengunduh ulang.
+    env = {**os.environ, **({"HOME": str(home), "UV_CACHE_DIR": UV_CACHE} if home else {}), **(env or {})}
     r = subprocess.run([sys.executable, str(repo / "install-psm.py"), "--project", str(project), *extra],
                        capture_output=True, text=True, env=env)
     return r.returncode, r.stdout, r.stderr
@@ -126,15 +137,52 @@ def upgrade_cases():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         repo = fake_repo(root)
+        # npx tiruan: memasang skill `bmad` ke folder kerja seperti `npx skills add`, tanpa jaringan.
+        fake = root / "bin"
+        fake.mkdir()
+        (fake / "npx").write_text('#!/bin/sh\n[ -n "$FAKE_NPX_FAIL" ] && { echo "boom" >&2; exit 1; }\n'
+                                  'mkdir -p .claude/skills/bmad && echo "# bmad $*" > .claude/skills/bmad/SKILL.md\n')
+        (fake / "npx").chmod(0o755)
+        path = {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
         bare = root / "bare"
         bare.mkdir()
-        rc, _, err = run(repo, bare, home=root)
-        ok &= check("tanpa BMad v7 -> exit 2, tak menulis, sebut cara pasang & psm-v1",
-                    rc == 2 and not any(bare.iterdir()) and "npx skills add" in err and "psm-v1" in err)
+        rc, _, err = run(repo, bare, "--no-install-bmad", home=root, env=path)
+        ok &= check("tanpa BMad + --no-install-bmad -> exit 2, tak menulis, sebut cara pasang",
+                    rc == 2 and not any(bare.iterdir()) and "npx skills add" in err)
+        rc, out, _ = run(repo, bare, "--dry-run", home=root, env=path)
+        ok &= check("tanpa BMad, dry-run -> lapor akan memasang, tak menulis",
+                    rc == 0 and "akan dipasang dulu" in out and not any(bare.iterdir()))
+        rc, _, err = run(repo, bare, home=root, env={**path, "FAKE_NPX_FAIL": "1"})
+        ok &= check("pemasangan BMad gagal -> exit 2, sebabnya disebut, psm tak dipasang",
+                    rc == 2 and "boom" in err and not (bare / ".claude/skills/psm-x").exists())
+        nonpx = root / "nonpx"
+        nonpx.mkdir()
+        rc, _, err = run(repo, bare, home=root, env={"PATH": str(nonpx)})
+        ok &= check("npx tak ada -> exit 2, minta Node.js, psm tak dipasang",
+                    rc == 2 and "Node.js" in err and not (bare / ".claude/skills/psm-x").exists())
+        rc, out, _ = run(repo, bare, home=root, env=path)
+        ok &= check("tanpa BMad -> core-tools dipasang dulu, lalu psm; ditutup dengan /bmad setup",
+                    rc == 0 and "core-tools" in (bare / ".claude/skills/bmad/SKILL.md").read_text()
+                    and (bare / ".claude/skills/psm-x/SKILL.md").is_file() and out.rstrip().endswith("/bmad setup."))
+        old6 = root / "v6"
+        (old6 / "_bmad" / "core").mkdir(parents=True)
+        (old6 / "_bmad" / "core" / "config.yaml").write_text("user_name: x\n")
+        (old6 / ".claude" / "skills" / "bmad-help").mkdir(parents=True)
+        before = sorted(p.as_posix() for p in old6.rglob("*"))
+        rc, _, err = run(repo, old6, home=root, env=path)
+        ok &= check("project BMad v6 -> exit 2, tak menulis, sebut --upgrade-bmad & psm-v1",
+                    rc == 2 and sorted(p.as_posix() for p in old6.rglob("*")) == before
+                    and "BMad v6" in err and "--upgrade-bmad" in err and "psm-v1" in err)
+        rc, out, _ = run(repo, old6, "--upgrade-bmad", home=root, env=path)
+        ok &= check("project BMad v6 + --upgrade-bmad -> BMad v7 lalu psm dipasang",
+                    rc == 0 and (old6 / ".claude/skills/bmad/SKILL.md").is_file()
+                    and (old6 / ".claude/skills/psm-x/SKILL.md").is_file())
         (root / ".claude" / "skills" / "bmad").mkdir(parents=True)
         (root / ".claude" / "skills" / "bmad" / "SKILL.md").write_text("# bmad\n")
-        rc, _, _ = run(repo, bare, "--dry-run", home=root)
-        ok &= check("BMad v7 terpasang global -> diterima", rc == 0)
+        bare2 = root / "bare2"
+        bare2.mkdir()
+        rc, out, _ = run(repo, bare2, "--dry-run", "--no-install-bmad", home=root)
+        ok &= check("BMad v7 terpasang global -> diterima", rc == 0 and "akan dipasang dulu" not in out)
 
         skills = repo / ".claude" / "skills"
         old = skills / "psm-setup"

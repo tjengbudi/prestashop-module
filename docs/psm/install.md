@@ -14,6 +14,7 @@ Sebelum install, pastikan:
   - **Claude Code** terpasang dan sudah login ([claude.ai/code](https://claude.ai/code)) — jalur kanonik
   - **pi** — `pi --help`; butuh satu baris konfigurasi (langkah 4)
   - **opencode** — `opencode --version`; nol konfigurasi, discovery `.claude/skills/` native
+- **Node.js** (`npx`) — hanya bila project belum punya BMad v7; installer memakainya untuk memasang BMad
 - **Python 3** tersedia — `python3 --version`
 - **uv** tersedia — `uv --version` (dipakai oleh skill workflow; install: `pip install uv`)
 - **Docker** — opsional, tapi diperlukan untuk uji flashlight & E2E browser (`psm-validate`, `psm-optimize`). Bisa dipasang belakangan, tidak memblok instalasi
@@ -33,15 +34,21 @@ claude .      # Claude Code
 
 > Project ini adalah folder tempat kamu mengembangkan module PrestaShop — bukan folder instalasi PrestaShop-nya.
 
-### 2. Pastikan BMad v7 sudah terpasang di project
+### 2. BMad v7
 
-psm 2.x membaca config dan skrip yang dipasang BMad v7. Bila skill `bmad` belum ada:
+psm 2.x membaca config dan skrip yang dipasang BMad v7. Tak ada yang perlu dikerjakan di langkah ini: `install-psm.py` (langkah 3) memeriksanya sendiri.
+
+| Keadaan project | Yang dilakukan installer |
+|---|---|
+| Sudah BMad v7 | Langsung memasang psm |
+| Belum ada BMad | Memasang modul core-tools BMad v7 dulu, lalu psm. `--no-install-bmad` menolak pemasangan ini |
+| Masih BMad v6 | Berhenti sebelum menulis apa pun. `--upgrade-bmad` menyetujui upgrade ke v7; tanpa itu pakai psm 1.x (`git checkout psm-v1` di clone installer) |
+
+Perintah yang dijalankan installer, bila mau memasangnya sendiri:
 
 ```bash
 npx skills add bmad-code-org/BMAD-METHOD/skills/core-tools --skill '*' -y
 ```
-
-Lalu jalankan `/bmad setup` di harness-mu. Project yang tetap di BMad v6 memakai psm 1.x: jalankan `git checkout psm-v1` di clone installer pada langkah 3, lalu ikuti panduan instal versi itu.
 
 ### 3. Tambahkan module PSM
 

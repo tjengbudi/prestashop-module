@@ -32,20 +32,25 @@ pengurasan cache harness Lapis 5) hilang, dan validasi merah berjam-jam karena h
   ada pertanyaan setup yang belum dijawab (pasang pertama), user diminta menjalankan
   `/bmad setup psm`;
 - menyegarkan aturan agen;
-- menolak project tanpa BMad v7 sebelum menulis apa pun: psm 2.x membaca config dan skrip yang
-  dipasang `/bmad setup`. Project BMad v6 tetap di psm 1.x (tag `psm-v1`);
+- memeriksa BMad lebih dulu, karena psm 2.x membaca config dan skrip yang dipasang BMad v7:
+  sudah v7 -> lanjut; belum ada BMad sama sekali -> memasang modul core-tools BMad v7 dulu
+  (`npx skills add`, butuh Node.js dan internet; `--no-install-bmad` untuk menolak); project masih
+  BMad v6 -> berhenti sebelum menulis apa pun, sebab memasang v7 di sana berarti meng-upgrade BMad
+  project itu. `--upgrade-bmad` menyetujui upgrade tersebut; tanpa itu project tetap di psm 1.x
+  (tag `psm-v1`);
 - mengingatkan bila ada patch tersimpan di `_bmad-output/psm-skill-patches/` yang belum masuk repo.
 
 Pemakaian (dari mana saja) — clone PENUH, bukan --depth 1: riwayatnya dipakai untuk mengenali
 versi lama (clone dangkal tetap jalan, tapi tiap file berbeda dianggap mungkin-editan):
   git clone https://github.com/tjengbudi/prestashop-module /tmp/psm-installer
   python3 /tmp/psm-installer/install-psm.py --project /path/ke/project [--dry-run] [--prune]
+      [--no-install-bmad] [--upgrade-bmad]
   rm -rf /tmp/psm-installer
 
 Sesudahnya buka session agen baru di project itu; jalankan /bmad setup psm bila installer memintanya.
 
 Exit: 0 selesai (atau dry-run), 1 file terpasang tapi config gagal dipindahkan, 2 input salah atau
-project belum memakai BMad v7.
+BMad v7 tak ada dan tak dipasang (ditolak, project BMad v6, atau pemasangannya gagal).
 """
 import argparse
 import difflib
@@ -70,7 +75,12 @@ SKILL_GLOBS = ("psm-*", "bmod-psm")
 # Skill yang tak dikirim lagi (= `removed` di bmod-psm/retired.toml). Foldernya dibuang seutuhnya:
 # SKILL.md yang tertinggal tetap ditawarkan harness sebagai skill.
 RETIRED_SKILLS = {"psm-setup"}
+# Modul core-tools BMad v7: berisi skill `bmad` (setup + pembaca config). Sama dengan perintah yang
+# dipakai skill `bmad` sendiri untuk modul resminya.
+BMAD_INSTALL_CMD = ["npx", "-y", "skills", "add", "bmad-code-org/BMAD-METHOD/skills/core-tools", "--skill", "*", "-y"]
 BMAD_INSTALL = "npx skills add bmad-code-org/BMAD-METHOD/skills/core-tools --skill '*' -y"
+# Jejak installer BMad v6 di project.
+BMAD_V6_FILES = ("_bmad/_config/manifest.yaml", "_bmad/core/config.yaml", "_bmad/bmm/config.yaml")
 
 
 def sha256(path):
@@ -146,6 +156,34 @@ def find_bmad(project):
     return next((root / "bmad" for root in skills_roots(project) if (root / "bmad" / "SKILL.md").is_file()), None)
 
 
+def bmad_v6_signs(project):
+    """Jejak BMad v6 di project (dipanggil hanya bila skill `bmad` v7 tak ada). [] = tak ada BMad."""
+    signs = [rel for rel in BMAD_V6_FILES if (project / rel).exists()]
+    for root in skills_roots(project)[:2]:
+        if root.is_dir():
+            signs += sorted(p.relative_to(project).as_posix() for p in root.glob("bmad-*") if p.is_dir())[:3]
+    return signs
+
+
+def install_bmad(project):
+    """Pasang modul core-tools BMad v7 ke project. None bila berhasil, selain itu sebab gagalnya."""
+    if shutil.which("npx") is None:
+        return "npx tak ditemukan — pasang Node.js dulu (https://nodejs.org)"
+    # npx skills menautkan skill ke .claude/skills hanya bila folder itu sudah ada.
+    (project / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+    try:
+        cp = subprocess.run(BMAD_INSTALL_CMD, cwd=project, capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL, timeout=600)
+    except FileNotFoundError:
+        return "npx tak ditemukan — pasang Node.js dulu (https://nodejs.org)"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"npx tak selesai: {e}"
+    if cp.returncode != 0:
+        tail = [ln for ln in (cp.stderr or cp.stdout).splitlines() if ln.strip()][-3:]
+        return f"npx exit {cp.returncode}: " + " | ".join(tail)
+    return None
+
+
 def run_bmad_setup(project, bmad):
     """Setup BMad untuk psm: menyalin skrip bersama ke _bmad/psm/scripts/ dan mengisi default.
 
@@ -217,6 +255,10 @@ def main(argv=None):
     ap.add_argument("--project", required=True, help="folder project (yang berisi .claude/ atau _bmad/)")
     ap.add_argument("--dry-run", action="store_true", help="hanya lapor, tak menulis apa pun")
     ap.add_argument("--prune", action="store_true", help="cadangkan lalu hapus file psm-* yang tak ada di repo")
+    ap.add_argument("--no-install-bmad", action="store_true",
+                    help="jangan memasang BMad v7 bila belum ada; berhenti dan tampilkan caranya")
+    ap.add_argument("--upgrade-bmad", action="store_true",
+                    help="project masih BMad v6: setujui memasang BMad v7 di atasnya")
     a = ap.parse_args(argv)
 
     project = Path(a.project).resolve()
@@ -226,13 +268,33 @@ def main(argv=None):
     if not REPO_SKILLS.is_dir():
         print(f"error: skill psm tak ditemukan di repo: {REPO_SKILLS}", file=sys.stderr)
         return 2
-    bmad = find_bmad(project)
+    bmad, bmad_installed = find_bmad(project), False
     if bmad is None:
-        print(f"error: BMad v7 belum terpasang untuk {project} (skill `bmad` tak ditemukan); tak ada yang"
-              f" ditulis.\n  Pasang dulu dari folder project: {BMAD_INSTALL}\n  lalu jalankan /bmad setup."
-              " Project yang tetap di BMad v6 memakai psm 1.x: git checkout psm-v1 di clone installer.",
-              file=sys.stderr)
-        return 2
+        v6 = bmad_v6_signs(project)
+        manual = f"  Pasang sendiri dari folder project: {BMAD_INSTALL}\n  lalu jalankan /bmad setup dan ulangi installer ini."
+        if v6 and not a.upgrade_bmad:
+            print(f"error: {project} memakai BMad v6 ({', '.join(v6)}); tak ada yang ditulis.\n"
+                  "  psm 2.x butuh BMad v7, dan memasangnya di sini berarti meng-upgrade BMad project ini.\n"
+                  "  Setuju upgrade: ulangi dengan --upgrade-bmad, lalu jalankan /bmad setup (ia menawarkan"
+                  " pembersihan sisa v6).\n  Tetap di BMad v6: pakai psm 1.x — git checkout psm-v1 di clone installer.",
+                  file=sys.stderr)
+            return 2
+        if a.no_install_bmad:
+            print(f"error: BMad v7 belum terpasang untuk {project} (skill `bmad` tak ditemukan); tak ada yang"
+                  f" ditulis.\n{manual}", file=sys.stderr)
+            return 2
+        if a.dry_run:
+            print(f"BMad v7 belum terpasang — akan dipasang dulu: {BMAD_INSTALL}\n")
+        else:
+            print(f"BMad v7 belum terpasang — memasang modul core-tools: {BMAD_INSTALL}", flush=True)
+            failed = install_bmad(project)
+            bmad = None if failed else find_bmad(project)
+            if bmad is None:
+                print(f"error: BMad v7 gagal dipasang ({failed or 'skill `bmad` tetap tak ditemukan'});"
+                      f" skill psm belum dipasang.\n{manual}", file=sys.stderr)
+                return 2
+            bmad_installed = True
+            print("BMad v7 terpasang.\n")
     target = project / ".claude" / "skills"
     manifest_path = target / MANIFEST
     manifest = {}
@@ -355,7 +417,8 @@ def main(argv=None):
     if config_ok and not a.dry_run:
         print("\nSkrip bersama di _bmad/psm/scripts/ disegarkan (setup BMad untuk psm). Buka session agen"
               " baru di project itu." if setup_ok else
-              "\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup psm.")
+              "\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup"
+              + ("." if bmad_installed else " psm."))
     return 0 if config_ok else 1
 
 

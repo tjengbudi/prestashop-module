@@ -6,7 +6,7 @@ Module BMad untuk membuat, mengembangkan, meng-cross-version-kan, memvalidasi, d
 — konfigurasi, [cara pakai + alur kerja](docs/psm/README.md#cara-pakai), [referensi per skill](docs/psm/README.md#referensi-per-skill), [knowledge base](docs/psm/install.md#knowledge-base), dan troubleshooting. Panduan pasang dari nol: [`docs/psm/install.md`](docs/psm/install.md).
 
 Mulai cepat:
-0. Pastikan project memakai BMad v7 (skill `bmad`), lalu salin skill psm — `install-psm.py` (perintah yang sama untuk update; **jangan** `cp -r`, lihat [Memperbarui skill](#memperbarui-skill))
+0. Salin skill ke project — `install-psm.py`; BMad v7 ikut dipasang bila project belum punya BMad (perintah yang sama untuk update; **jangan** `cp -r`, lihat [Memperbarui skill](#memperbarui-skill))
 1. Sambungkan harness ke pohon skill — **Claude Code** & **opencode** nol konfigurasi; **pi** butuh satu baris di `.pi/settings.json` ([langkah 4](docs/psm/install.md#4-sambungkan-harness-ke-pohon-skill))
 2. `/bmad setup psm` — tanya bahasa percakapan & dokumen, pasang skrip bersama dan nilai default
 3. `/psm-agent-expert` — seed knowledge base (10 file `tech/` termasuk standar UI default + 3 `ecommerce/`) & mulai berkonsultasi
@@ -57,7 +57,7 @@ rm -rf /tmp/psm-installer
 
 Lalu buka session agen baru di project itu. Installer sendiri menjalankan setup BMad untuk psm, yang menyalin skrip bersama ke `_bmad/psm/scripts/`, dan menyegarkan aturan agen di `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md` bila project memakainya. Hanya bila masih ada pertanyaan setup yang belum dijawab (pasang pertama), installer memintamu menjalankan `/bmad setup psm`.
 
-**Dari psm 1.x ke 2.x.** psm 2.x wajib **BMad v7**; installer menolak project yang belum memakainya sebelum menulis apa pun. Project yang tetap di BMad v6 memakai psm 1.x (`git checkout psm-v1` di clone installer). Jawaban config lama dipindahkan otomatis ke `[modules.psm]`, jadi `/bmad setup psm` tak menanyakannya lagi; `psm-setup` dibuang karena tugasnya diambil `/bmad setup psm`. File config lama dicadangkan ke `_bmad/.psm-config-backup-<waktu>/`.
+**Dari psm 1.x ke 2.x.** psm 2.x wajib **BMad v7**, dan installer memeriksanya lebih dulu. Project tanpa BMad: modul core-tools BMad v7 dipasang otomatis (`npx skills add`, butuh Node.js dan internet; `--no-install-bmad` untuk menolak). Project yang masih BMad v6: installer berhenti sebelum menulis apa pun, karena memasang v7 di sana berarti meng-upgrade BMad project itu. Ulangi dengan `--upgrade-bmad` bila setuju, atau tetap di psm 1.x (`git checkout psm-v1` di clone installer). Jawaban config lama dipindahkan otomatis ke `[modules.psm]`, jadi `/bmad setup psm` tak menanyakannya lagi; `psm-setup` dibuang karena tugasnya diambil `/bmad setup psm`. File config lama dicadangkan ke `_bmad/.psm-config-backup-<waktu>/`.
 
 > **Jangan mencopot modul psm lewat `/bmad` tanpa menyalin `_bmad/psm/memory/` dulu.** Pencopotan menghapus seluruh `_bmad/psm/`, termasuk knowledge base, dan pratinjaunya tak menyebut itu. Upgrade dan setup biasa tak menyentuhnya.
 
