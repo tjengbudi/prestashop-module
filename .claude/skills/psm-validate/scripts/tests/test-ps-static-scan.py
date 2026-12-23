@@ -737,8 +737,9 @@ def main():
         (amod / "tests" / "scenarios" / "index.php").write_text("<?php", encoding="utf-8")
         (amod / "tests" / "scenarios" / "stub.json").write_text(
             json.dumps({"sh": "php -r 'eval(\"class PSM_Stub {}\");'"}), encoding="utf-8")
+        # Aturan TANPA `files` (cabang fallback) — hanya itu yang bisa tersesat ke berkas .json.
         (amod / ".psm-develop-plan.json").write_text(
-            json.dumps({"note": "HOOK_DISPLAYORDERDETAIL digantikan displayOrderDetail di 9.1"}),
+            json.dumps({"note": "hook displaySearch tak dirender Hummingbird di 9.1"}),
             encoding="utf-8")
 
         def ids9(mod_dir, ver="9.1"):
@@ -746,7 +747,14 @@ def main():
             return [f["id"] for f in r["versions"][ver]["findings"]]
 
         ok &= check("fixture tests/ dan dokumen .psm-* tak dinilai Lapis 1",
-                    "fn-eval" not in ids9(amod) and "hook-orderdetail-var" not in ids9(amod))
+                    "fn-eval" not in ids9(amod) and "hook-displaysearch" not in ids9(amod))
+        # Kontrol positif: kalimat yang sama di berkas .json BIASA tetap dinilai — tanpa ini
+        # larangan di atas terpenuhi juga oleh aturan yang tak pernah membaca .json.
+        (amod / "notes.json").write_text(
+            json.dumps({"note": "hook displaySearch tak dirender Hummingbird di 9.1"}),
+            encoding="utf-8")
+        ok &= check("kalimat yang sama di .json biasa tetap dinilai (aturan memang membaca .json)",
+                    "hook-displaysearch" in ids9(amod))
         (amod / "artifactmod.php").write_text(
             GOOD_MAIN + "<?php\neval($src);\n", encoding="utf-8")
         hits = [f for f in run_scan(amod, "9.1")[0]["versions"]["9.1"]["findings"]
@@ -801,6 +809,12 @@ class CleanSvc {
                     "LIMIT di subquery, komentar -> tak ada temuan",
                     trap_hits(clean_src, "cleanmod", "9.1") == {})
 
+    # Kasus positif & negatif per aturan (batas versi dicek terhadap source core 1.7.8.11,
+    # 8.1.6, 9.1.4). Satu baris per aturan di sini; function pytest-nya di bawah.
+    with tempfile.TemporaryDirectory() as td11:
+        for label, good, detail in rule_case_results(Path(td11)):
+            ok &= check(label + ("" if good else f" ({detail[:160]})"), good)
+
     # `.zipignore`: path yang tak dikirim ke merchant tak boleh memvonis. Ketiganya
     # adalah function `def test_*` yang juga digerbang pytest (di bawah) — dijalankan
     # dari sini supaya `python3 test-ps-static-scan.py` tak kalah cakupan dari
@@ -809,7 +823,8 @@ class CleanSvc {
         for fn in (test_zipignore_folder_pattern_filters_its_subtree,
                    test_zipignore_scans_all_without_zipignore,
                    test_zipignore_filters_index_php_check_in_dev_dirs,
-                   test_legacy_controller_override_only_core_overrides,
+                   test_legacy_bo_controller_methods_not_called_on_9,
+                   test_ruleset_text_contract,
                    test_scan_cache_blanks_each_file_once,
                    test_blank_comments_quote_edges):
             probe = Path(td9) / fn.__name__
@@ -883,26 +898,434 @@ def test_zipignore_filters_index_php_check_in_dev_dirs(tmp_path):
     assert "src" in after and "src/Service" in after, after
 
 
-INIT_SRC = "<?php\nclass %s extends %s {\n    public function initContent() { parent::initContent(); }\n}\n"
+BO_SRC = "<?php\nclass %s extends %s {\n%s}\n"
 
 
-def test_legacy_controller_override_only_core_overrides(tmp_path):
-    """mth-legacy-controller-override hanya untuk override/controllers/** (controller core).
+def _methods(*names):
+    return "".join(f"    public function {n}() {{}}\n" for n in names)
 
-    Controller front/admin MILIK module tetap legacy di PS 9.1 — Controller::run() masih
-    memanggil initHeader/initContent/initFooter — jadi menandainya cuma bising (iqitelementor:
-    5 warning palsu). Override atas controller core yang sudah Symfony memang tak terpanggil.
+
+def test_legacy_bo_controller_methods_not_called_on_9(tmp_path):
+    """mth-legacy-controller-override: method controller BACK-OFFICE yang tak dipanggil di 9.
+
+    Source 9.1.4: tiap controller BO legacy — core maupun ModuleAdminController module —
+    dijalankan `PrestaShopBundle\\Controller\\Admin\\LegacyController` (init -> setMedia ->
+    postProcess -> initContent -> fetch template / displayAjax*). run(), checkAccess(),
+    initHeader(), initFooter(), display() tak pernah dipanggil; initContent() DIPANGGIL.
+    Controller front office tetap lewat Controller::run() (classes/Dispatcher.php), jadi
+    override front dan controller front module tak boleh ditandai.
     """
-    d = make_module(tmp_path, "ovrmod", GOOD_MAIN)
-    (d / "controllers" / "front").mkdir(parents=True)
-    (d / "controllers" / "front" / "display.php").write_text(
-        INIT_SRC % ("OvrmodDisplayModuleFrontController", "ModuleFrontController"), encoding="utf-8")
-    (d / "override" / "controllers" / "front").mkdir(parents=True)
-    (d / "override" / "controllers" / "front" / "CartController.php").write_text(
-        INIT_SRC % ("CartController", "CartControllerCore"), encoding="utf-8")
-    res, _ = run_scan(d, "9.1")
-    got = _occ_files(res, "mth-legacy-controller-override")
-    assert got == ["override/controllers/front/CartController.php"], got
+    d = make_module(tmp_path, "bomod", GOOD_MAIN)
+    admin = d / "controllers" / "admin"
+    front = d / "controllers" / "front"
+    ovr_admin = d / "override" / "controllers" / "admin"
+    ovr_front = d / "override" / "controllers" / "front"
+    for p in (admin, front, ovr_admin, ovr_front):
+        p.mkdir(parents=True)
+    # baris 3..5: initContent (dipanggil), display & initHeader (tak dipanggil di 9)
+    (admin / "AdminBomodController.php").write_text(
+        BO_SRC % ("AdminBomodController", "ModuleAdminController",
+                  _methods("initContent", "display", "initHeader")), encoding="utf-8")
+    (admin / "AdminBomodCleanController.php").write_text(
+        BO_SRC % ("AdminBomodCleanController", "ModuleAdminController",
+                  _methods("init", "setMedia", "postProcess", "initContent", "renderList",
+                           "displayAjaxRefresh", "ajaxProcessSave", "initToolbar")),
+        encoding="utf-8")
+    (front / "display.php").write_text(
+        BO_SRC % ("BomodDisplayModuleFrontController", "ModuleFrontController",
+                  _methods("initContent", "initHeader", "display")), encoding="utf-8")
+    (ovr_admin / "AdminOrdersController.php").write_text(
+        BO_SRC % ("AdminOrdersController", "AdminOrdersControllerCore",
+                  _methods("initFooter", "checkAccess", "run", "postProcess")), encoding="utf-8")
+    (ovr_front / "CartController.php").write_text(
+        BO_SRC % ("CartController", "CartControllerCore",
+                  _methods("initContent", "initHeader", "initFooter")), encoding="utf-8")
+    res, _ = run_scan(d, "8.1,9.1")
+    got = {}
+    for f in res["versions"]["9.1"]["findings"]:
+        if f["id"] == "mth-legacy-controller-override":
+            assert f["severity"] == "warning", f["severity"]
+            for o in f["occurrences"]:
+                got.setdefault(o["file"], []).append(o["line"])
+    assert got == {"controllers/admin/AdminBomodController.php": [4, 5],
+                   "override/controllers/admin/AdminOrdersController.php": [3, 4, 5]}, got
+    assert _occ_files(res, "mth-legacy-controller-override", "8.1") == [], "affects hanya 9"
+
+
+# --- Kasus per-aturan --------------------------------------------------------------
+# Tiap entri: (id aturan, versi target yang HARUS menyala, path relatif | None,
+#              baris POSITIF (harus dilaporkan), baris NEGATIF (kode sah, tak boleh dilaporkan)).
+# Versi yang tak disebut tak boleh menyala: itulah batas `affects`-nya. Tiap batas, nama dan
+# pengganti di bawah dicek di source core 1.7.8.11 / 8.1.6 / 9.1.4, bukan di dokumen.
+V9 = ("9.1",)
+V89 = ("8.1", "9.1")
+V178 = ("1.7.8", "8.1")
+VALL = ("1.7.8", "8.1", "9.1")
+CASE_VERSIONS = "1.7.8,8.1,9.1"
+PASSWD_FN = ("$fn = method_exists('Validate', 'isAcceptablePasswordLength') "
+             "? 'isAcceptablePasswordLength' : '%s';")
+RULE_CASES = [
+    # R1 — hanya actionAdminProductsController* yang mati di 9; hook generik masih dipicu
+    # AdminController::postProcess() 9.1 (classes/controller/AdminController.php:973-1010).
+    ("hook-admin-product-legacy", V9, None,
+     ["$this->registerHook('actionAdminProductsControllerSaveAfter');",
+      "public function hookActionAdminProductsControllerActivateBefore($p) {}"],
+     ["$this->registerHook('actionAdminDeleteBefore');",
+      "$this->registerHook('actionAdminActivateAfter');",
+      "public function hookActionAdminSortBefore($p) {}",
+      "public function hookActionAdminDeactivateAfter($p) {}",
+      "$this->registerHook('actionAdminOrdersControllerSaveAfter');"]),
+    # R2 — tujuh nama yang ada di 1.7.8/8.1; SetMedia & displayAdminLogin tetap ada di 9.1.
+    ("hook-admin-login", V9, None,
+     [f"$this->registerHook('actionAdminLoginController{n}');"
+      for n in ("Before", "LoginBefore", "LoginAfter", "ForgotBefore", "ForgotAfter",
+                "ResetBefore", "ResetAfter")],
+     ["$this->registerHook('actionAdminLoginControllerSetMedia');",
+      "$this->registerHook('displayAdminLogin');",
+      "$this->registerHook('actionBackOfficeLoginForm');"]),
+    ("mth-translate-getadmintranslation", V9, None,
+     ["$t = Translate::getAdminTranslation('Teks', 'AdminFoo');"],
+     ["$t = $this->trans('Teks', [], 'Modules.Mymod.Admin');"]),
+    ("fn-ajaxdie", V9, None,
+     ["$this->ajaxDie(json_encode($data));"],
+     ["$this->ajaxRender(json_encode($data)); exit;"]),
+    # R7 — Inflector/Workflow ikut monolit symfony/symfony di 1.7.8 & 8.1: break khusus-9.
+    ("dep-symfony-components", VALL, None,
+     [r"use Symfony\Component\Uid\Uuid;",
+      r"use Symfony\Component\RateLimiter\RateLimiterFactory;",
+      "$pkg = 'symfony/notifier';"],
+     [r"use Symfony\Component\Workflow\Workflow;",
+      r"use Symfony\Component\Inflector\Inflector;",
+      "$pkg = 'symfony/workflow';"]),
+    ("dep-symfony-monolith-components", V9, None,
+     [r"use Symfony\Component\Workflow\Workflow;",
+      r"use Symfony\Component\Inflector\Inflector;",
+      r"use Symfony\Component\Debug\Debug;",
+      r"use Symfony\Component\Ldap\Ldap;",
+      "$pkg = 'symfony/inflector';"],
+     [r"use Symfony\Component\String\Inflector\EnglishInflector;",
+      r"use Symfony\Component\ErrorHandler\Debug;",
+      r"use Symfony\Component\Uid\Uuid;",
+      "$pkg = 'symfony/workflow-extra';"]),
+    # R8 — pengganti lewat nama metode: cabang 1.7.8 tak terbaca sbg panggilan langsung.
+    ("mth-validate-ispasswd", V89, None,
+     ["$ok = Validate::isPasswd($p);"],
+     [PASSWD_FN % "isPlaintextPassword", "$ok = Validate::$fn($p);",
+      "$ok = Validate::isHashedPassword($hash);"]),
+    ("mth-validate-isplaintextpassword", V9, None,
+     ["$ok = Validate::isPlaintextPassword($p);"],
+     [PASSWD_FN % "isPlaintextPassword", "$ok = Validate::$fn($p);"]),
+    ("mth-validate-ispasswdadmin", V9, None,
+     ["$ok = Validate::isPasswdAdmin($p);"],
+     [PASSWD_FN % "isPasswdAdmin", "$ok = Validate::$fn($p);"]),
+    # R9 — `ProductAttribute` tak ada di 1.7.8: pengganti yang dianjurkan memilih saat runtime.
+    ("cls-attribute", V89, None,
+     ["$a = new Attribute(1);", "$rows = Attribute::getAttributes($idLang);"],
+     ["$attrClass = class_exists('ProductAttribute') ? 'ProductAttribute' : 'Attribute';",
+      "$attr = new $attrClass($id);",
+      "$rows = $attrClass::getAttributes($idLang);",
+      r"$flags = \Attribute::TARGET_CLASS;"]),
+    # R10 — _PS_HOST_MODE_ hanya terdefinisi bersyarat di 1.7.8; pemakaiannya `defined()`.
+    ("const-smarty-dir", V89, None,
+     ["require_once _PS_PEAR_XML_PARSER_PATH_ . 'Parser.php';", "$d = _PS_TAASC_PATH_;",
+      "$s = _PS_SMARTY_DIR_;", "$t = _PS_TCPDF_PATH_;", "$w = _PS_SWIFT_DIR_;"],
+     ["$hosted = defined('_PS_HOST_MODE_');", "$d = _PS_TOOL_DIR_;"]),
+    # R11 — AdminSecurity masih dihormati 9.1 (warning); DemoRestricted/ModuleActivated hilang.
+    ("dep-psbundle-annotation", V9, None,
+     [r"use PrestaShopBundle\Security\Annotation\AdminSecurity;"],
+     [r"use PrestaShopBundle\Security\Annotation\DemoRestricted;",
+      r"use PrestaShopBundle\Security\Annotation\ModuleActivated;",
+      r"use PrestaShopBundle\Security\Attribute\AdminSecurity;"]),
+    ("dep-psbundle-annotation-removed", V9, None,
+     [r"use PrestaShopBundle\Security\Annotation\DemoRestricted;",
+      r"use PrestaShopBundle\Security\Annotation\ModuleActivated;"],
+     [r"use PrestaShopBundle\Security\Annotation\AdminSecurity;",
+      r"use PrestaShopBundle\Security\Attribute\DemoRestricted;"]),
+    # R12 — hanya TEMPLATE yang mencetak variabelnya; controller core 1.7.8/8.1/9.1 sendiri
+    # menulis `'HOOK_DISPLAYORDERDETAIL' => Hook::exec('displayOrderDetail', ...)`.
+    ("hook-orderdetail-var", V9, "views/templates/front/order-detail.tpl",
+     ["{$HOOK_DISPLAYORDERDETAIL nofilter}"],
+     ["{hook h='displayOrderDetail'}"]),
+    ("hook-orderdetail-var", V9, None,
+     [],
+     ["$vars = ['HOOK_DISPLAYORDERDETAIL' => Hook::exec('displayOrderDetail', ['order' => $order])];"]),
+    ("hook-displaysearch", V9, None,
+     ["$this->registerHook('displaySearch');", "public function hookDisplaySearch($params) {}"],
+     ["$this->registerHook('displaySearchResults');", "$this->registerHook('displayTop');"]),
+    # R16
+    ("dep-tactician", V9, None,
+     [r"use League\Tactician\CommandBus;"],
+     ["$bus = $this->get('prestashop.core.command_bus');", "$bus->handle($command);"]),
+    ("dep-tactician-handler-tag", V9, "config/services.yml",
+     [r"      - { name: tactician.handler, command: Vendor\Cmd }"],
+     [r"      - { name: messenger.message_handler, handles: Vendor\Cmd, method: handle }"]),
+    ("dep-tactician-handler-tag", V9, None,
+     [],
+     ["$tag = 'tactician.handler';"]),
+    ("dep-framework-extra", V9, None,
+     [r"use Sensio\Bundle\FrameworkExtraBundle\Configuration\Template;"],
+     ["return $this->render('@Modules/mymod/views/templates/admin/x.html.twig', []);"]),
+    ("cls-framework-admin-controller", V9, None,
+     ["class MyController extends FrameworkBundleAdminController {}"],
+     []),
+    ("dep-swiftmailer", V9, None,
+     ["$m = new Swift_Message('s');"],
+     ["Mail::send($idLang, 'tpl', 'Subjek', [], $to);"]),
+    ("cls-prestashopautoload", V9, None,
+     ["PrestaShopAutoload::getInstance()->generateIndex();"],
+     [r"$autoload = 'PrestaShop\\Autoload\\PrestashopAutoload';",
+      "$autoload::getInstance()->generateIndex();"]),
+    # R4 — Theme::getDefaultTheme() hanya ada di 9.1 (src/Core/Addon/Theme/Theme.php:42).
+    ("api-theme-getdefaulttheme", V178, None,
+     ["$theme = Theme::getDefaultTheme();"],
+     ["$theme = Context::getContext()->shop->theme_name;",
+      "$theme = method_exists(Theme::class, 'getDefaultTheme') ? Theme::getDefaultTheme() : _THEME_NAME_;",
+      "$theme = MyTheme::getDefaultTheme();"]),
+    ("smarty-hardcoded-theme", V9, None,
+     ["$css = '/themes/classic/assets/css/theme.css';"],
+     ["$css = _THEME_DIR_ . 'assets/css/theme.css';",
+      "$name = Context::getContext()->shop->theme_name;"]),
+    # --- Dihapus di 9 (ada di 1.7.8 & 8.1) ---
+    ("mth-tools-displayprice", V9, None,
+     ["echo Tools::displayPrice($price);", "echo Tools::displayNumber($n);"],
+     ["echo Tools::getContextLocale($this->context)->formatPrice($price, $currency->iso_code);",
+      "Tools::displayPriceSmarty($params, $smarty);",
+      "echo MyTools::displayPrice($price);",
+      "$cb = 'Tools::displayPrice';"]),
+    ("mth-tools-encrypt", V9, None,
+     ["$h = Tools::encrypt($pw);", "$h = Tools::encryptIV($data);"],
+     ["$h = Tools::hash($pw);", "$h = Tools::hashIV($data);", "$h = $this->encrypt($pw);"]),
+    ("mth-tools-removed-9", V9, None,
+     ["$u = Tools::link_rewrite($s);", "Tools::redirectLink($url);", "$b = Tools::getBytes(16);",
+      "$s = Tools::stripslashes($s);", "Tools::safePostVars();", "Tools::generateIndex();",
+      "$u = Tools::replaceByAbsoluteURL($m);", "$d = Tools::getDescriptionClean($d);",
+      "$a = Tools::arrayReplaceRecursive($a, $b);"],
+     ["$u = Tools::str2url($s);", "Tools::redirect($url);", "Tools::redirectAdmin($url);",
+      "$b = random_bytes(16);", "$s = stripslashes($s);",
+      "$a = array_replace_recursive($a, $b);",
+      # Bentuk terjaga yang dipakai module nyata (callable string + is_callable): bukan panggilan.
+      "$generator = 'Tools::generateIndex';",
+      "if (is_callable($generator)) { call_user_func($generator); }"]),
+    ("mth-order-getorderbycartid", V9, None,
+     ["$id = Order::getOrderByCartId((int) $cart->id);"],
+     ["$id = Order::getIdByCartId((int) $cart->id);"]),
+    # Cart::getDiscounts() ada di ketiga versi — hanya penerima bernama `order` yang kena.
+    ("mth-order-discounts", V9, None,
+     ["$rules = $order->getDiscounts();", "$this->order->addDiscount($id, 'x', 5.0);",
+      "$rules = $params['order']->getDiscounts();"],
+     ["$rules = $cart->getDiscounts();", "$rules = $this->context->cart->getDiscounts();",
+      "$rules = $order->getCartRules();", "$rows = $orderSubtotals->getDiscounts();",
+      "$order->addCartRule($id, 'x', ['tax_incl' => 5.0, 'tax_excl' => '0.00']);"]),
+    ("mth-cart-containsproduct", V9, None,
+     ["$in = $cart->containsProduct($idProduct);",
+      "$in = $this->context->cart->containsProduct($idProduct, $ipa);",
+      "$in = $params['cart']->containsProduct($idProduct);"],
+     ["$q = $cart->getProductQuantity($idProduct, $ipa);",
+      "$in = $bundle->containsProduct($idProduct);"]),
+    ("mth-currency-getconversationrate", V9, None,
+     ["$rate = $currency->getConversationRate();"],
+     ["$rate = $currency->getConversionRate();"]),
+    ("mth-controller-addjquery", V9, None,
+     ["$this->context->controller->addJquery();"],
+     ["$this->context->controller->addJqueryUI('ui.sortable');",
+      "$this->context->controller->addJqueryPlugin('fancybox');"]),
+    ("mth-module-removed-9", V9, None,
+     ["$m = Module::isEnabledForMobileDevices($this->name);",
+      "$html = $this->displayFlags($languages, $defaultLang, $ids, 'title', true);"],
+     ["$m = Module::isEnabled($this->name);",
+      "$ok = method_exists('Module', 'isEnabledForMobileDevices');"]),
+    ("const-removed-9", V9, None,
+     ["$dir = _PS_PROD_IMG_DIR_;", "$p = _PS_PRICE_COMPUTE_PRECISION_;",
+      "$p = _PS_PRICE_DISPLAY_PRECISION_;", "$v = _PS_JQUERY_VERSION_;",
+      "if (!defined('_CAN_LOAD_FILES_')) { exit; }"],
+     ["$dir = _PS_IMG_DIR_ . 'p/';", "$dir = _PS_PRODUCT_IMG_DIR_;",
+      "$p = Context::getContext()->getComputingPrecision();",
+      "if (!defined('_PS_VERSION_')) { exit; }"]),
+    ("const-ssl-enabled-everywhere", V9, None,
+     ["$ssl = Configuration::get('PS_SSL_ENABLED') && Configuration::get('PS_SSL_ENABLED_EVERYWHERE');"],
+     ["$ssl = (bool) Configuration::get('PS_SSL_ENABLED');", "$secure = Tools::usingSecureMode();"]),
+    # --- Dihapus di 8 (ada hanya di 1.7.8) ---
+    # ConfigurationKPI::getInt() ada di ketiga versi.
+    ("mth-configuration-getint", V89, None,
+     ["$v = Configuration::getInt('MYMOD_TITLE');"],
+     ["$v = ConfigurationKPI::getInt('MYMOD_KPI');",
+      "$v = Configuration::getConfigInMultipleLangs('MYMOD_TITLE');",
+      "$v = MyConfiguration::getInt('X');", "$v = (int) Configuration::get('X');"]),
+    ("mth-imagetype-getformatedname", V89, None,
+     ["$t = ImageType::getFormatedName('home');"],
+     ["$t = ImageType::getFormattedName('home');"]),
+    ("mth-tools-removed-8", V89, None,
+     ["$c = Tools::getCldr($this->context);", "Tools::display404Error();",
+      "$s = Tools::getSafeModeStatus();"],
+     ["$l = Tools::getContextLocale($this->context);",
+      "Tools::redirect('index.php?controller=pagenotfound');"]),
+    ("mth-media-getjquerypath", V89, None,
+     ["$js = Media::getJqueryPath();"],
+     ["Media::addJsDef(['mymod' => 1]);"]),
+    ("mth-product-combinaison", V89, None,
+     ["$c = $product->getAttributeCombinaisons($idLang);",
+      "$product->addAttributeCombinaison($ipa, $ids);"],
+     ["$c = $product->getAttributeCombinations($idLang);",
+      "(new Combination((int) $ipa))->setAttributes($ids);"]),
+    ("mth-orderpayment-getbyorderid", V89, None,
+     ["$p = OrderPayment::getByOrderId($idOrder);"],
+     ["$p = OrderPayment::getByOrderReference($order->reference);",
+      "$p = $order->getOrderPayments();"]),
+    ("mth-translate-getgenericadmintranslation", V89, None,
+     ["$t = Translate::getGenericAdminTranslation('Teks', $key, $lang);"],
+     ["$t = Translate::getModuleTranslation($this, 'Teks', 'mymod');"]),
+    # Customer::isLogged() / Employee::isLoggedBack() ada di ketiga versi.
+    ("mth-cookie-islogged", V89, None,
+     ["if ($this->context->cookie->isLogged()) {}", "if ($cookie->isLoggedBack()) {}"],
+     ["if ($this->context->customer->isLogged()) {}",
+      "if ($this->context->employee->isLoggedBack()) {}",
+      "if ($customer->isLogged(true)) {}"]),
+    ("mth-frontcontroller-addmedia", V89, None,
+     ["$this->context->controller->addMedia($uri);", "$controller->removeMedia($uri);"],
+     ["$this->context->controller->registerStylesheet('mymod-css', 'modules/mymod/views/css/x.css');",
+      "$gallery->addMedia($file);"]),
+]
+
+# Pengganti yang DIANJURKAN teks `fix`: tak boleh memicu aturan apa pun di versi mana pun —
+# fix yang menjatuhkan target lain (atau ditolak pindai ini sendiri) adalah bug ruleset.
+PORTABLE_FIXES = [
+    "$attrClass = class_exists('ProductAttribute') ? 'ProductAttribute' : 'Attribute'; $attr = new $attrClass($id);",
+    PASSWD_FN % "isPlaintextPassword" + " $ok = Validate::$fn($p);",
+    PASSWD_FN % "isPasswdAdmin" + " $ok = Validate::$fn($p);",
+    "$t = $this->trans('Teks', [], 'Modules.Mymod.Admin');",
+    "$this->ajaxRender(json_encode($data)); exit;",
+    "$theme = Context::getContext()->shop->theme_name; $dir = _PS_THEME_DIR_;",
+    "echo Tools::getContextLocale($this->context)->formatPrice($amount, $currency->iso_code);",
+    "$h = Tools::hash($pw); $i = Tools::hashIV($data);",
+    "$u = Tools::str2url($s); Tools::redirect($url); $b = random_bytes(16);",
+    "$id = Order::getIdByCartId((int) $cart->id);",
+    "$rules = $order->getCartRules(); $order->addCartRule($id, 'x', ['tax_incl' => 5.0, 'tax_excl' => '0.00']);",
+    "$q = $cart->getProductQuantity($idProduct, $ipa, $idCustomization); $inCart = !empty($q['quantity']);",
+    "$rate = $currency->getConversionRate();",
+    "$dir = _PS_IMG_DIR_ . 'p/'; $precision = Context::getContext()->getComputingPrecision();",
+    "$secure = Tools::usingSecureMode(); $base = $this->context->link->getBaseLink();",
+    "$v = Configuration::getConfigInMultipleLangs('MYMOD_TITLE'); $t = ImageType::getFormattedName('home');",
+    "$c = $product->getAttributeCombinations($idLang); (new Combination((int) $ipa))->setAttributes($ids);",
+    "$p = OrderPayment::getByOrderReference($order->reference);",
+    "$logged = $this->context->customer->isLogged(); $bo = $this->context->employee->isLoggedBack();",
+    "$this->context->controller->registerStylesheet('mymod-css', 'modules/mymod/views/css/x.css');",
+    "$bus = $this->get('prestashop.core.command_bus'); $bus->handle($command);",
+    "Mail::send($idLang, 'tpl', 'Subjek', [], $to);",
+    "$generator = 'Tools::generateIndex'; if (is_callable($generator)) { call_user_func($generator); }",
+    "$this->registerHook('actionProductUpdate'); $this->registerHook('actionObjectProductUpdateAfter');",
+]
+PORTABLE_FILE = "src/Fixes/Portable.php"
+
+
+def _case_path(index, rel):
+    return rel or f"src/Cases/Case{index:02d}.php"
+
+
+def _write_cases(mod_dir, column):
+    """Tulis baris kolom `column` (3 = positif, 4 = negatif) tiap kasus ke berkasnya sendiri."""
+    for i, case in enumerate(RULE_CASES):
+        lines = case[column]
+        if not lines:
+            continue
+        rel = _case_path(i, case[2])
+        f = mod_dir / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        head = "<?php\n" if rel.endswith(".php") else ""
+        f.write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _line_hits(report):
+    """{(versi, id aturan, file): [nomor baris]} dari satu laporan pindai."""
+    out = {}
+    for ver, v in report["versions"].items():
+        for f in v["findings"]:
+            for o in f["occurrences"]:
+                out.setdefault((ver, f["id"], o["file"]), []).append(o["line"])
+    return out
+
+
+def rule_case_results(tmp):
+    """Jalankan RULE_CASES: dua pindai (module positif, module negatif), satu vonis per kasus.
+
+    Return [(label, lolos, rincian)]. Positif: SEMUA baris dilaporkan di tiap versi yang
+    disebut dan TAK SATU PUN di versi lain. Negatif: tak satu baris pun dilaporkan aturan itu
+    di versi mana pun.
+    """
+    known = {r["id"] for grp, items in json.loads(_scan_mod.DEFAULT_RULES.read_text(encoding="utf-8")).items()
+             if grp != "_meta" for r in items}
+    pos = make_module(tmp, "posmod", GOOD_MAIN)
+    neg = make_module(tmp, "negmod", GOOD_MAIN)
+    _write_cases(pos, 3)
+    _write_cases(neg, 4)
+    fixes = neg / PORTABLE_FILE
+    fixes.parent.mkdir(parents=True, exist_ok=True)
+    fixes.write_text("<?php\n" + "\n".join(PORTABLE_FIXES) + "\n", encoding="utf-8")
+    pos_hits = _line_hits(run_scan(pos, CASE_VERSIONS)[0])
+    neg_hits = _line_hits(run_scan(neg, CASE_VERSIONS)[0])
+    out = []
+    for i, (rid, versions, rel, pos_lines, neg_lines) in enumerate(RULE_CASES):
+        rel = _case_path(i, rel)
+        if rid not in known:
+            out.append((f"{rid}: aturan ada di ruleset", False, "id tak dikenal — kasus basi"))
+            continue
+        if pos_lines:
+            first = 2 if rel.endswith(".php") else 1
+            want = list(range(first, first + len(pos_lines)))
+            got = {v: sorted(pos_hits.get((v, rid, rel), [])) for v in VALL}
+            good = all(got[v] == (want if v in versions else []) for v in VALL)
+            out.append((f"{rid}: {len(pos_lines)} baris kena di {'/'.join(versions)} saja",
+                        good, f"baris per versi {got}, mau {want}"))
+        if neg_lines:
+            got = {v: sorted(neg_hits.get((v, rid, rel), [])) for v in VALL}
+            out.append((f"{rid}: {len(neg_lines)} baris kode sah tak dilaporkan",
+                        not any(got.values()), f"baris terlapor {got}"))
+    leaked = sorted({(v, rid, tuple(lines)) for (v, rid, f), lines in neg_hits.items()
+                     if f == PORTABLE_FILE})
+    out.append((f"pengganti yang dianjurkan `fix` bersih di 1.7.8/8.1/9.1 ({len(PORTABLE_FIXES)} baris)",
+                not leaked, f"terlapor: {leaked}"))
+    return out
+
+
+def test_rule_cases_positive_and_negative(tmp_path):
+    """Tiap aturan yang diubah/baru: kasus positif di versi yang benar, kasus negatif bersih."""
+    bad = [f"{label} -> {detail}" for label, good, detail in rule_case_results(tmp_path) if not good]
+    assert not bad, "; ".join(bad)
+
+
+def test_ruleset_text_contract(tmp_path):
+    """Isi `message`/`fix` yang pernah keliru terhadap source core tak boleh kembali."""
+    doc = json.loads(_scan_mod.DEFAULT_RULES.read_text(encoding="utf-8"))
+    rules = [r for grp, items in doc.items() if grp != "_meta" for r in items]
+    ids = [r["id"] for r in rules]
+    assert len(ids) == len(set(ids)), sorted(i for i in set(ids) if ids.count(i) > 1)
+    by = {r["id"]: r for r in rules}
+    empty = sorted(r["id"] for r in rules if not r.get("message") or not r.get("fix"))
+    assert not empty, empty
+    # W18: Controller::ajaxDie() method protected, bukan fungsi global; ajaxRender() ada di ketiganya.
+    assert by["fn-ajaxdie"]["kind"] == "method", by["fn-ajaxdie"]["kind"]
+    assert "ajaxRender(" in by["fn-ajaxdie"]["fix"] and "Fungsi global" not in by["fn-ajaxdie"]["message"]
+    # W4: trans($id, array $parameters, $domain) — domain argumen KETIGA; transCount tak ada.
+    fix = by["mth-translate-getadmintranslation"]["fix"]
+    assert "$this->trans('Teks', [], 'Modules." in fix and "$this->trans('Teks', 'Domain" not in fix, fix
+    # W19: ProductAttribute tak ada di 1.7.8 — fix harus memilih saat runtime.
+    assert "class_exists('ProductAttribute')" in by["cls-attribute"]["fix"], by["cls-attribute"]["fix"]
+    # W12: Theme::getDefaultTheme() hanya 9.1 — tak boleh dianjurkan sebagai cara membaca theme.
+    fix = by["smarty-hardcoded-theme"]["fix"]
+    assert "shop->theme_name" in fix and "JANGAN pakai `Theme::getDefaultTheme()`" in fix, fix
+    assert by["api-theme-getdefaulttheme"]["affects"] == ["1.7", "8"], by["api-theme-getdefaulttheme"]
+    # W6: PasswordPolicyConfiguration/password_verify bukan validator plaintext.
+    for rid in ("mth-validate-ispasswd", "mth-validate-isplaintextpassword", "mth-validate-ispasswdadmin"):
+        assert "isAcceptablePasswordLength" in by[rid]["fix"], (rid, by[rid]["fix"])
+    # I13: PrestaShopAdminController hanya ada di 9.1 — bukan fix lintas versi.
+    assert "TETAP extends `FrameworkBundleAdminController`" in by["cls-framework-admin-controller"]["fix"]
+    # W10: nama yang tak pernah ada tak boleh kembali ke pola.
+    assert "ControllerAfter" not in by["hook-admin-login"]["pattern"], by["hook-admin-login"]["pattern"]
+    # I13: _PS_TCPDF_DIR_ tak pernah ada di versi mana pun.
+    assert "_PS_TCPDF_DIR_" not in by["const-smarty-dir"]["pattern"], by["const-smarty-dir"]["pattern"]
+    # I1: tak seragam "false diam-diam" — 8.1 melempar PrestaShopException (DbPDO::_query());
+    # 1.7.8 dan 9.1 diam, 9.1 hanya karena array_merge() di DbPDO::getPDO() menggeser ATTR_ERRMODE.
+    msg = by["db-getrow-with-limit"]["message"]
+    assert "PrestaShopException" in msg and "array_merge()" in msg, msg
 
 
 def test_scan_cache_blanks_each_file_once(tmp_path):

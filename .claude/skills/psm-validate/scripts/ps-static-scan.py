@@ -442,7 +442,7 @@ class ScanCache:
     """Memo SATU run pindai: daftar file per cakupan glob & teks (asli + tanpa komentar) per file.
 
     Tanpa memo, tiap aturan x tiap versi membaca ulang & mengosongkan komentar file yang
-    sama: iqitelementor (~330 file teks, ~38 aturan, 3 versi) memanggil blank_comments
+    sama: iqitelementor (~330 file teks, puluhan aturan, 3 versi) memanggil blank_comments
     17.503x untuk ~330 file unik. Isi file tak berubah selama satu run, jadi satu kali
     per file cukup. Satu instance per run — jangan dipakai lintas module/run.
     """
