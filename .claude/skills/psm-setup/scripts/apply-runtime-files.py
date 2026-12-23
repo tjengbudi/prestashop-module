@@ -5,9 +5,8 @@
 # ///
 """Provision the runtime files the psm skills expect but never create themselves.
 
-Every psm skill calls `{project-root}/_bmad/scripts/memlog.py` and
-`{project-root}/_bmad/scripts/resolve_customization.py`, and team overrides live in
-`{project-root}/_bmad/custom/`. In a project where only psm is installed those files
+psm-review-loop calls `{project-root}/_bmad/scripts/resolve_customization.py`, and team
+overrides live in `{project-root}/_bmad/custom/`. In a project where only psm is installed those files
 do not exist — they come from the BMAD installer. Verified on 2026-12-10 across six
 psm projects: `WhatsappChat/_bmad/scripts/` was missing entirely, `iqitelementor` had
 only memlog.py, and neither had `_bmad/custom/`. This script makes psm self-supporting
@@ -15,8 +14,10 @@ and idempotent: run it as often as you like, it only adds or refreshes what psm 
 
 What it writes (nothing else):
 
-1. `_bmad/scripts/<name>` — the shared runtime scripts psm vendors in `scripts/shared/`
-   (memlog.py, resolve_customization.py). A copy psm owns is refreshed when psm's copy
+1. `_bmad/scripts/<name>` — the shared runtime script psm vendors in `scripts/shared/`
+   (resolve_customization.py). `memlog.py` lives there too but is never copied: the psm
+   skills call it in place, because BMad v7's `bmad setup` deletes any file in
+   `_bmad/scripts/` it does not own and reports it as stale until it does. A copy psm owns is refreshed when psm's copy
    is newer content-wise; a foreign file (no managed marker) is left alone unless
    --force, so a BMAD-installed copy is never downgraded.
 2. `_bmad/custom/` plus `_bmad/custom/.gitignore` (`*.user.toml`) — the home of team
@@ -50,7 +51,7 @@ except ImportError:  # py < 3.11: registration check degrades, writes still work
     tomllib = None
 
 SHARED_DIR = Path(__file__).resolve().parent / "shared"
-SHARED_SCRIPTS = ("memlog.py", "resolve_customization.py")
+SHARED_SCRIPTS = ("resolve_customization.py",)
 # Wording that must stay inside every file psm writes (the vendored header says "is managed by
 # psm-setup"): it is how a copy in _bmad/scripts/ is recognised as psm's own, so a BMAD-installed
 # or hand-written file with the same name is never overwritten.

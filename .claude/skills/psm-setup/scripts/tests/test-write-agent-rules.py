@@ -90,7 +90,7 @@ def main():
                     all("Never commit, merge" in t and "push psm changes yourself" in t
                         and "/tmp/psm-installer" in t for t in (agents, rules)))
         overlaps = {"psm-ideate": ("bmad-brainstorming", "bmad-forge-idea"),
-                     "psm-review-loop": ("bmad-review-adversarial-general", "bmad-review-edge-case-hunter"),
+                     "psm-review-loop": ("bmad-review", "bmad-review-adversarial-general", "bmad-review-edge-case-hunter"),
                      "psm-validate": ("bmad-qa-generate-e2e-tests",)}
         ok &= check("pilihan skill: tiap tumpang-tindih menunjuk skill psm & menyebut skill generiknya (kedua bentuk)",
                     "## Skill choice" in agents and "Skill choice (psm-setup)" in rules

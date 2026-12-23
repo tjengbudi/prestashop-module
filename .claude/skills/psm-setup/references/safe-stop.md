@@ -33,7 +33,7 @@ Contoh permintaan: "simpan dan berhenti", "stop di titik aman".
 
 1. Jangan mulai langkah baru. Selesaikan langkah yang sedang jalan sampai syarat titik aman terpenuhi.
 2. Job Docker yang sedang jalan ditunggu sampai selesai. Bila user minta berhenti segera, hentikan hanya job milik run ini dengan `--stop-job <id>`. Hasil lapis yang terpotong tidak dihitung, dan sesi baru mengulangnya.
-3. Tulis status terkini ke artefak rencana, lalu satu baris memlog: `uv run {project-root}/_bmad/scripts/memlog.py append --path <module-path>/.memlog.md --type event --by <skill> --text "paused at <langkah>; resume: <perintah>"`.
+3. Tulis status terkini ke artefak rencana, lalu satu baris memlog: `uv run <skills-dir>/psm-setup/scripts/shared/memlog.py append --path <module-path>/.memlog.md --type event --by <skill> --text "paused at <langkah>; resume: <perintah>"`.
 4. Laporkan ke user tiga hal: yang tersimpan, yang belum selesai, dan perintah lanjut. Sarankan menutup sesi lalu membuka sesi baru (omp: `omp`, bukan `omp -c`). Lalu berhenti.
 
 Resume di sesi baru memakai jalur Resume yang sudah ada di tiap skill. Jalur itu merekonsiliasi rencana dengan kode dulu, jadi status tak dipercaya buta.

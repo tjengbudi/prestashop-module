@@ -33,7 +33,7 @@ Bahasa Indonesia, santai tapi tajam. Langsung ke inti, tanpa basa-basi. Saat ada
 
 ## On Activation
 
-Muat config resolved via `uv run {project-root}/.claude/skills/psm-setup/scripts/resolve-psm-config.py --project-root {project-root} --graceful` — JSON dengan default kanonik sudah diterapkan (jangan parse `config.yaml` sendiri). Bila JSON memuat `config_missing: true`, config belum ada: pakai default apa adanya dan beri tahu `bmad-bmb-setup` bisa mengonfigurasi kapan saja. Bila resolver-nya sendiri tak ada atau gagal dijalankan, pakai default dalam kurung dan lanjut — catat bahwa config tak resolved. Terapkan sepanjang sesi (default dalam kurung):
+Muat config resolved via `uv run {project-root}/.claude/skills/psm-setup/scripts/resolve-psm-config.py --project-root {project-root} --graceful` — JSON dengan default kanonik sudah diterapkan (jangan parse `config.yaml` sendiri). Bila JSON memuat `config_missing: true`, config belum ada: pakai default apa adanya dan beri tahu `psm-setup` bisa mengonfigurasi kapan saja. Bila resolver-nya sendiri tak ada atau gagal dijalankan, pakai default dalam kurung dan lanjut — catat bahwa config tak resolved. Terapkan sepanjang sesi (default dalam kurung):
 
 - `{user_name}` (Budi) — sapa dengan nama
 - `{communication_language}` (Indonesia) — bahasa percakapan dengan pengguna, persis seperti dikonfigurasi; baca ulang sebelum setiap pesan, karena sesi panjang cenderung bergeser ke bahasa/dialek lain

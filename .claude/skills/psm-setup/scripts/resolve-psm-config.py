@@ -187,7 +187,7 @@ def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = 
 
     Bila graceful dan config.yaml hilang: emit default kanonik penuh dengan
     `config_missing: true` alih-alih exit 1 — untuk pemanggil yang mau
-    degradasi anggun (mis. psm-agent-expert menyarankan bmad-bmb-setup).
+    degradasi anggun (mis. psm-agent-expert menyarankan psm-setup).
     """
     bmad_dir = project_root / "_bmad"
     config_path = bmad_dir / "config.yaml"

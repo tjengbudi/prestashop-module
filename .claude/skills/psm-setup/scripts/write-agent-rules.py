@@ -75,8 +75,8 @@ ROUTING = (
      " not `bmad-brainstorming` or `bmad-forge-idea`"),
     ("Reviewing a spec or plan", "psm-review-loop",
      "it already runs the adversarial and edge-case lenses until no high findings remain;"
-     " do not also run `bmad-review-adversarial-general` or `bmad-review-edge-case-hunter`"
-     " on the same document"),
+     " do not also run `bmad-review` (BMad v6: `bmad-review-adversarial-general` or"
+     " `bmad-review-edge-case-hunter`) on the same document"),
     ("Browser / E2E tests of a module", "psm-validate",
      "its E2E layer runs each configured PrestaShop version and browser;"
      " not `bmad-qa-generate-e2e-tests`"),
@@ -126,7 +126,8 @@ def build_block(comm, doc, compact=False):
             " -> `psm-ideate` (it borrows `bmad-brainstorming` techniques itself; not"
             " `bmad-brainstorming` or `bmad-forge-idea`); reviewing a spec or plan -> `psm-review-loop`"
             " (it already runs the adversarial and edge-case lenses; do not run"
-            " `bmad-review-adversarial-general` or `bmad-review-edge-case-hunter` on the same document);"
+            " `bmad-review`, or in BMad v6 `bmad-review-adversarial-general` or"
+            " `bmad-review-edge-case-hunter`, on the same document);"
             " browser or E2E tests of a module -> `psm-validate` (not `bmad-qa-generate-e2e-tests`).",
             END,
         ])

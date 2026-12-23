@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Vendored by psm-setup from the BMad installer's shared scripts (bmad-code-org/BMAD-METHOD, MIT).
-# psm copies this file to <project-root>/_bmad/scripts/<name> so the psm skills run in projects
-# where BMAD itself is not installed. The copy in _bmad/scripts/ is managed by psm-setup and is
-# refreshed on every setup run -- fix the source in psm-setup/scripts/shared/, not the copy.
+# The psm skills call this file in place (<skills-dir>/psm-setup/scripts/shared/memlog.py), so they
+# run in projects without BMAD and with any BMAD version: v7 no longer ships memlog.py, and its
+# `bmad setup` deletes a copy left in _bmad/scripts/. Earlier copies there were managed by psm-setup.
 # /// script
 # requires-python = ">=3.8"
 # ///

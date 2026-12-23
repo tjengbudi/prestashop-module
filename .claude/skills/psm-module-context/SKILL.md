@@ -42,7 +42,7 @@ Zona prosa — seksi konvensi (`psm:konvensi`) dan keputusan (`psm:keputusan`) �
 
 Bila sesuatu bisa dibuktikan dari inventaris (hook/tabel/class/file), tempatnya **Fakta**, bukan prosa — pakai `claim`. Skrip menolak `--kind konvensi` justru supaya drift tak pernah lahir dari klaim yang tak punya cara diselesaikan.
 
-Headless: infer konvensi dari inventaris + `git log` + `<module-path>/.psm-develop-plan.md` bila ada. Tiap inferensi dicatat sebagai asumsi ke memlog via `uv run {project-root}/_bmad/scripts/memlog.py append --path <module-path>/.memlog.md` (init dulu bila belum ada) — jangan tuliskan tebakan ke Konvensi/Keputusan seolah terkonfirmasi.
+Headless: infer konvensi dari inventaris + `git log` + `<module-path>/.psm-develop-plan.md` bila ada. Tiap inferensi dicatat sebagai asumsi ke memlog via `uv run <skills-dir>/psm-setup/scripts/shared/memlog.py append --path <module-path>/.memlog.md` (init dulu bila belum ada) — jangan tuliskan tebakan ke Konvensi/Keputusan seolah terkonfirmasi.
 
 ## Tutup sesi
 

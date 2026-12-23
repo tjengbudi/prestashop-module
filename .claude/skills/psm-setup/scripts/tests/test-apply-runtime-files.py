@@ -61,6 +61,14 @@ def custom_toml(root):
     return (root / "_bmad" / "custom" / "config.toml").read_text(encoding="utf-8")
 
 
+def memlog_callers_outside_psm():
+    """File instruksi psm yang masih memanggil memlog.py di _bmad/scripts/ (hilang di BMad v7)."""
+    skills = mod.SHARED_DIR.parents[2]
+    return [f.relative_to(skills).as_posix() for f in sorted(skills.glob("psm-*/**/*.md"))
+            if ".analysis" not in f.parts and f.name != ".memlog.md"
+            and "_bmad/scripts/memlog.py" in f.read_text(encoding="utf-8")]
+
+
 def main():
     ok = True
     print("\n[apply-runtime-files]")
@@ -70,8 +78,12 @@ def main():
         rc, res, _ = run(["--project-root", str(root)])
         scripts = {r["name"]: r["action"] for r in res["shared_scripts"]}
         ok &= check("skrip runtime disalin ke _bmad/scripts/",
-                    rc == 0 and scripts == {"memlog.py": "created", "resolve_customization.py": "created"}
-                    and (root / "_bmad" / "scripts" / "memlog.py").is_file())
+                    rc == 0 and scripts == {"resolve_customization.py": "created"}
+                    and (root / "_bmad" / "scripts" / "resolve_customization.py").is_file())
+        ok &= check("memlog.py tak disalin (bmad setup v7 menghapusnya)",
+                    not (root / "_bmad" / "scripts" / "memlog.py").exists())
+        ok &= check("skill psm memanggil memlog.py bawaan psm, bukan _bmad/scripts/",
+                    (mod.SHARED_DIR / "memlog.py").is_file() and memlog_callers_outside_psm() == [])
         ok &= check("_bmad/custom/ + .gitignore(*.user.toml) dibuat",
                     res["custom_layer"]["directory"] == "created"
                     and "*.user.toml" in (root / "_bmad" / "custom" / ".gitignore").read_text())
@@ -100,21 +112,21 @@ def main():
         root = project(td)
         scripts = root / "_bmad" / "scripts"
         scripts.mkdir(parents=True)
-        foreign = scripts / "memlog.py"
-        foreign.write_text("#!/usr/bin/env python3\n# BMAD v6 original\n", encoding="utf-8")
-        managed = scripts / "resolve_customization.py"
-        managed.write_text("# an old copy managed by psm-setup\n", encoding="utf-8")
+        script = scripts / "resolve_customization.py"
+        script.write_text("# an old copy managed by psm-setup\n", encoding="utf-8")
         rc, res, _ = run(["--project-root", str(root)])
-        acts = {r["name"]: r["action"] for r in res["shared_scripts"]}
-        ok &= check("file asing (tanpa penanda) tak ditimpa",
-                    acts["memlog.py"] == "skipped-foreign" and "BMAD v6 original" in foreign.read_text())
         ok &= check("salinan psm lama disegarkan",
-                    acts["resolve_customization.py"] == "refreshed"
-                    and mod.MANAGED_MARKER in managed.read_text())
+                    [r["action"] for r in res["shared_scripts"]] == ["refreshed"]
+                    and script.read_text() == (mod.SHARED_DIR / script.name).read_text())
+        script.write_text("#!/usr/bin/env python3\n# BMAD original\n", encoding="utf-8")
+        rc, res, _ = run(["--project-root", str(root)])
+        ok &= check("file asing (tanpa penanda) tak ditimpa",
+                    [r["action"] for r in res["shared_scripts"]] == ["skipped-foreign"]
+                    and "BMAD original" in script.read_text())
         rc, res, _ = run(["--project-root", str(root), "--force"])
         ok &= check("--force menimpa file asing",
-                    {r["action"] for r in res["shared_scripts"] if r["name"] == "memlog.py"} == {"refreshed"}
-                    and mod.MANAGED_MARKER in foreign.read_text())
+                    [r["action"] for r in res["shared_scripts"]] == ["refreshed"]
+                    and mod.MANAGED_MARKER in script.read_text())
 
     with tempfile.TemporaryDirectory() as td:
         root = project(td)

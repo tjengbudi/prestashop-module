@@ -160,7 +160,7 @@ def main():
                     and checks["custom_layer"]["state"] == "ok"
                     and checks["shared_scripts"]["state"] == "ok")
 
-        (root / "_bmad" / "scripts" / "memlog.py").write_text(
+        (root / "_bmad" / "scripts" / "resolve_customization.py").write_text(
             "# copy managed by psm-setup, older\n", encoding="utf-8")
         (root / "_bmad" / "config.yaml").write_text(
             CONFIG.replace("1.7.8,8.1,9.1", "8.1,9.1").replace("  version: 1.0.0", "  version: 0.9.0"),
