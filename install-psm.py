@@ -37,7 +37,8 @@ pengurasan cache harness Lapis 5) hilang, dan validasi merah berjam-jam karena h
   baru disalin, bibit lama yang tak disentuh diperbarui, file yang diubah di project dibiarkan
   dan dilaporkan. Ini dilakukan sesudah setup BMad, dan hanya bila `_bmad/` sudah ada: membuat
   `_bmad/` lebih dulu membuat BMad tak lagi mengenali project itu sebagai pasang pertama. Di
-  pasang pertama knowledge base diisi sesudah `/bmad setup psm`;
+  pasang pertama knowledge base terisi sendiri sesudah `/bmad setup psm`: skill psm mana pun
+  yang pertama dijalankan mengisinya (`resolve-psm-config.py`);
 - memeriksa BMad lebih dulu, karena psm 2.x membaca config dan skrip yang dipasang BMad v7:
   sudah v7 -> lanjut; belum ada BMad sama sekali -> memasang modul core-tools BMad v7 dulu
   (`npx skills add`, butuh Node.js dan internet; `--no-install-bmad` untuk menolak); project masih
@@ -241,6 +242,9 @@ def migrate_config(project, dry_run):
         print(f"  {key}: tetap {v['current']} (config v7 sudah diubah; nilai lama: {v['old']})")
     if rep["unknown"]:
         print(f"  tak dikenal psm 2.x, tak dipindahkan: {', '.join(rep['unknown'])}")
+    for key, value in rep.get("invalid", {}).items():
+        print(f"  {key}: nilai lama {value!r} tak dipahami, tak dipindahkan (default berlaku); setel ulang"
+              " di _bmad/config.toml bila perlu")
     if rep.get("backup"):
         print(f"  cadangan: {rep['backup']}")
     return True
@@ -255,7 +259,8 @@ def seed_kb(project, dry_run):
         return True
     if not (project / "_bmad").is_dir():
         if dry_run:
-            print("\nKnowledge base akan diisi dari bibit module sesudah /bmad setup psm (project belum punya _bmad/).")
+            print("\nKnowledge base akan terisi sendiri dari bibit module saat skill psm pertama dijalankan"
+                  " sesudah /bmad setup psm (project belum punya _bmad/).")
         return None
     rc, out, err = run_psm_script("seed-kb.py", project, *(["--dry-run"] if dry_run else []))
     if rc != 0:
@@ -462,8 +467,8 @@ def main(argv=None):
               "\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup"
               + ("." if bmad_installed else " psm."))
         if kb is None:
-            print("Knowledge base diisi sesudah setup itu: agen psm mengisinya dari bibit saat pertama dipakai,"
-                  " atau jalankan: uv run _bmad/psm/scripts/seed-kb.py --project-root .")
+            print("Knowledge base terisi sendiri sesudah setup itu, dari bibit module, saat skill psm mana"
+                  " pun pertama dijalankan.")
     return 0 if config_ok and kb is not False else 1
 
 

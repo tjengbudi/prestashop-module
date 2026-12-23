@@ -10,7 +10,7 @@ dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tan
 (9) BMad diperiksa dulu: tak ada -> dipasang (npx tiruan), v6 -> ditolak kecuali --upgrade-bmad; (10) dari psm 1.x: psm-setup dibuang seutuhnya
 (editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa;
 (12) knowledge base diisi dari bibit module sesudah setup: baru disalin, bibit lama diperbarui, editan
-project dibiarkan; tanpa `_bmad/` (pasang pertama) ditunda dan `_bmad/` tak dibuat; bibit basi tak menurunkan.
+project dibiarkan; tanpa `_bmad/` (pasang pertama) ditunda dan `_bmad/` tak dibuat, lalu terisi lewat resolver sesudah setup; bibit basi tak menurunkan.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
@@ -210,7 +210,8 @@ def upgrade_cases():
                        if (p / "_bmad" / "scripts" / "resolve_config.py").is_file())
         shutil.copytree(scripts, bmad / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
         (bmad / "config.toml").write_text('[core]\nproject_name = "x"\n')
-        (bmad / "config.yaml").write_text("document_output_language: Spanish\npsm:\n  psm_e2e_slots: 2\n")
+        (bmad / "config.yaml").write_text("document_output_language: Spanish\npsm:\n  psm_e2e_slots: 2\n"
+                                          "  psm_multistore_default: barangkali\n  psm_kuno: x\n")
         (bmad / "config.user.yaml").write_text("communication_language: French\n")
         (project / "AGENTS.md").write_text(
             "# P\n\n<!-- psm:agent-rules:start (managed by psm-setup) -->\nlama\n<!-- psm:agent-rules:end -->\n")
@@ -219,6 +220,9 @@ def upgrade_cases():
         ok &= check("dry-run upgrade: config & psm-setup dilaporkan, tak ada yang berubah",
                     rc == 0 and "psm_e2e_slots = 2" in out and "akan dicadangkan" in out
                     and (gone / "SKILL.md").exists() and "psm" not in (bmad / "config.toml").read_text())
+        ok &= check("dry-run upgrade: setelan lama yang tak terbawa disebut satu per satu",
+                    "tak dikenal psm 2.x, tak dipindahkan: psm_kuno" in out
+                    and "psm_multistore_default: nilai lama 'barangkali' tak dipahami" in out)
         kb, seed = bmad / "psm" / "memory", skills / "bmod-psm" / "scripts" / "kb-seed"
         ok &= check("dry-run: knowledge base dilaporkan akan diisi, belum ditulis",
                     "akan diisi dari bibit" in out and not kb.exists())
@@ -311,15 +315,51 @@ def upgrade_cases():
                     and (rkb / "tech/hooks.md").read_text().endswith("edit lokal\n")
                     and (rkb / "tech/persistence.md").read_text().endswith("temuan project\n"))
         # Pasang pertama: BMad ada, _bmad/ belum. Installer tak boleh membuat _bmad/ (BMad mengenali
-        # pasang pertama dari ketiadaannya); knowledge base diisi sesudah /bmad setup psm.
+        # pasang pertama dari ketiadaannya); knowledge base terisi saat skill psm pertama dijalankan.
         fresh = new_project(root, "fresh")
         rc, out, _ = run(repo, fresh, "--dry-run")
         ok &= check("pasang pertama, dry-run: knowledge base dilaporkan menunggu setup",
                     rc == 0 and "sesudah /bmad setup psm" in out and not (fresh / "_bmad").exists())
         rc, out, _ = run(repo, fresh)
-        ok &= check("pasang pertama: _bmad/ tak dibuat installer; cara mengisi knowledge base disebut",
+        ok &= check("pasang pertama: _bmad/ tak dibuat installer; knowledge base disebut terisi sendiri",
                     rc == 0 and not (fresh / "_bmad").exists() and "/bmad setup psm" in out
-                    and "seed-kb.py --project-root ." in out and "KNOWLEDGE BASE GAGAL" not in out)
+                    and "Knowledge base terisi sendiri" in out and "KNOWLEDGE BASE GAGAL" not in out)
+        # Sama, dengan BMad v7 asli sampai habis: setup -> resolver (yang dijalankan tiap skill psm).
+        first = root / "first"
+        for name in ("bmad", "bmod-core-tools"):
+            shutil.copytree(REPO / ".claude" / "skills" / name, first / ".claude" / "skills" / name,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        rc, out, _ = run(repo, first)
+        answers = root / "answers.toml"
+        answers.write_text('[modules."psm"]\n"communication_language" = "Indonesia"\n'
+                           '"document_output_language" = "English"\n')
+        fskills = first / ".claude" / "skills"
+        setup = subprocess.run(
+            ["uv", "run", "--quiet", "--no-cache", str(fskills / "bmad" / "scripts" / "setup.py"), "--project-root",
+             str(first), "--skill", str(fskills / "bmad"), "--module", "psm", "--root", str(fskills),
+             "--module-answers", str(answers)], capture_output=True, text=True)
+        status = json.loads(setup.stdout).get("status") if setup.returncode == 0 else setup.stderr
+        ok &= check("pasang pertama (BMad asli): installer tak membuat _bmad/, setup melihat pasang pertama",
+                    rc == 0 and status == "created")
+
+        def resolve():
+            cp = subprocess.run(["uv", "run", "--quiet", str(first / "_bmad/psm/scripts/resolve-psm-config.py"),
+                                 "--project-root", str(first)], capture_output=True, text=True)
+            return cp.returncode, json.loads(cp.stdout) if cp.stdout else {}
+
+        fkb = first / "_bmad" / "psm" / "memory"
+        seeds = [p for p in (skills / "bmod-psm" / "scripts" / "kb-seed").rglob("*.md")]
+        before = fkb.exists()
+        rc, cfg = resolve()
+        ok &= check("pasang pertama: resolve pertama mengisi knowledge base dari bibit yang ditaruh setup",
+                    not before and rc == 0 and cfg.get("kb_seed", {}).get("status") == "seeded"
+                    and cfg["kb_seed"]["added"] == len(seeds) and (fkb / "tech/hooks.md").is_file()
+                    and (fkb / ".seed-manifest.json").is_file())
+        rc, cfg = resolve()
+        ok &= check("pasang pertama: resolve berikutnya tak mengisi lagi", rc == 0 and "kb_seed" not in cfg)
+        rc, out, _ = run(repo, first)
+        ok &= check("installer sesudah itu: knowledge base sudah sama, tak ada yang dilaporkan",
+                    rc == 0 and "Knowledge base" not in out)
     retired = re.findall(r'"(psm-[a-z-]+)"', (RECORD / "retired.toml").read_text())
     ok &= check("RETIRED_SKILLS selaras retired.toml",
                 f"RETIRED_SKILLS = {set(retired)!r}".replace("'", '"') in SCRIPT.read_text())

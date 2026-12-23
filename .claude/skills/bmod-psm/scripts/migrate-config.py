@@ -20,8 +20,13 @@ Tujuan: `[modules.psm]` di `_bmad/config.toml` (tim) dan `_bmad/custom/config.us
 - Tanpa config lama: tak melakukan apa pun, jadi aman diulang.
 
 Pemakaian: uv run migrate-config.py --project-root /abs/path [--dry-run]
-Output: JSON {"status": "migrated"|"nothing-to-migrate", "moved", "kept", "unknown", "removed", "backup"}
-Exit: 0 selesai, 1 file tak bisa diubah dengan aman (tak ada yang ditulis), 2 input salah.
+Output: JSON {"status": "migrated"|"nothing-to-migrate", "moved", "kept", "unknown", "invalid",
+              "removed", "backup"}
+  unknown = key config lama (section psm atau file installer v6) yang tak dikenal psm 2.x;
+  invalid = {key: nilai lama} yang tak bisa dipahami dan karena itu tak dipindahkan (default
+            berlaku). Keduanya tetap ada di cadangan.
+Exit: 0 selesai; 1 file tak bisa dibaca atau diubah dengan aman (tak ada yang ditulis), atau
+penulisan terhenti di tengah (cadangan utuh, jalankan ulang untuk melanjutkan); 2 input salah.
 """
 import argparse
 import csv
@@ -59,7 +64,10 @@ def load_resolver():
 
 
 def read(path):
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as e:
+        raise Unsafe(f"{path}: tak terbaca: {e}") from None
 
 
 def load_yaml(path):
@@ -164,8 +172,13 @@ def plan(root, resolver):
     legacy.update({k: personal[k] for k in (*LANGUAGE_KEYS, "psm_language_guard_words")
                    if personal.get(k) is not None})
     legacy = {k: as_text(v) for k, v in legacy.items() if v is not None}
+    invalid = {}
     if "psm_multistore_default" in legacy:
-        legacy["psm_multistore_default"] = resolver.normalize_multistore(legacy["psm_multistore_default"])
+        parsed = resolver.parse_multistore(legacy["psm_multistore_default"])
+        if parsed is None:  # dilaporkan, bukan diam-diam dijadikan default
+            invalid["psm_multistore_default"] = legacy.pop("psm_multistore_default")
+        else:
+            legacy["psm_multistore_default"] = parsed
 
     texts = {team: read(team), user: read(user)}
     now = {path: psm_table(load_toml(text, path)) for path, text in texts.items()}
@@ -197,9 +210,12 @@ def plan(root, resolver):
     if v6.is_file():
         changes[v6] = None
         removed.append("_bmad/psm/config.yaml")
-    return changes, {
-        "status": "migrated", "moved": moved, "kept": kept, "removed": removed,
-        "unknown": sorted(k for k in (section or {}) if k not in resolver.DEFAULTS and k not in METADATA)}
+    # Kedua sumber dihitung: file installer v6 dihapus di bawah, jadi key-nya yang tak terbawa
+    # harus terlihat di laporan.
+    unknown = sorted(str(k) for k in {**v6_data, **(section or {})}
+                     if k not in resolver.DEFAULTS and k not in METADATA)
+    return changes, {"status": "migrated", "moved": moved, "kept": kept, "removed": removed,
+                     "unknown": unknown, "invalid": invalid}
 
 
 def main(argv=None):
@@ -217,30 +233,42 @@ def main(argv=None):
     except Unsafe as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    if changes and not a.dry_run:
-        backup = root / "_bmad" / f".psm-config-backup-{datetime.now():%Y%m%d-%H%M%S}"
-        backup.mkdir(parents=True)
-        (backup / ".gitignore").write_text("*\n", encoding="utf-8")
-        for path in changes:
-            if path.is_file():
-                dest = backup / path.relative_to(root / "_bmad")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, dest)
-        # Tujuan ditulis sebelum sumber dibuang: run yang terputus bisa diulang tanpa kehilangan nilai.
-        for path, text in changes.items():
-            if text is None:
-                path.unlink()
-            else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                private_new = path.name == "config.user.toml" and not path.exists()
-                # read() menormalkan akhiran baris; file CRLF ditulis kembali sebagai CRLF.
-                crlf = path.exists() and b"\r\n" in path.read_bytes()
-                path.write_text(text, encoding="utf-8", newline="\r\n" if crlf else "\n")
-                if private_new:
-                    path.chmod(0o600)
-        report["backup"] = backup.relative_to(root).as_posix()
-    print(json.dumps({**report, "dry_run": a.dry_run}, ensure_ascii=False, indent=2))
+    try:
+        if changes and not a.dry_run:
+            report["backup"] = apply(root, changes)
+    except OSError as e:
+        print(f"error: penulisan terhenti di tengah: {e}; file asal ada di _bmad/.psm-config-backup-*, "
+              "jalankan ulang untuk melanjutkan", file=sys.stderr)
+        return 1
+    # ensure_ascii: nilai config bisa memuat huruf yang tak dikenal encoding stdout (pipe Windows),
+    # dan gagal mencetak sesudah semua file ditulis akan terbaca sebagai migrasi yang gagal.
+    print(json.dumps({**report, "dry_run": a.dry_run}, indent=2))
     return 0
+
+
+def apply(root, changes):
+    """Cadangkan lalu tulis `changes`; mengembalikan path cadangan relatif ke root."""
+    backup = root / "_bmad" / f".psm-config-backup-{datetime.now():%Y%m%d-%H%M%S}"
+    backup.mkdir(parents=True)
+    (backup / ".gitignore").write_text("*\n", encoding="utf-8")
+    for path in changes:
+        if path.is_file():
+            dest = backup / path.relative_to(root / "_bmad")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dest)
+    # Tujuan ditulis sebelum sumber dibuang: run yang terputus bisa diulang tanpa kehilangan nilai.
+    for path, text in changes.items():
+        if text is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            private_new = path.name == "config.user.toml" and not path.exists()
+            # read() menormalkan akhiran baris; file CRLF ditulis kembali sebagai CRLF.
+            crlf = path.exists() and b"\r\n" in path.read_bytes()
+            path.write_text(text, encoding="utf-8", newline="\r\n" if crlf else "\n")
+            if private_new:
+                path.chmod(0o600)
+    return backup.relative_to(root).as_posix()
 
 
 if __name__ == "__main__":

@@ -46,7 +46,8 @@ Usage:
 Output: JSON {"status": "ok"|"error", "communication_language", "document_output_language",
               "files": [{"path", "action": created|updated|appended|unchanged|error, "error"?}],
               "language_guard": {"path", "words", "action": created|updated|unchanged|removed|absent|error, "error"?}}
-Exit: 0 ok, 1 a file had malformed markers or the guard could not be written, 2 input error.
+Exit: 0 ok, 1 a file had malformed markers or the guard could not be written, 2 input error or
+config not usable (BMad config missing or unreadable, old psm config not migrated yet): nothing written.
 """
 import argparse
 import importlib.util
@@ -278,8 +279,13 @@ def main(argv=None):
     resolver = load_resolver()
     try:
         cfg = resolver.resolve(root, warn_ms_default=False)
-    except resolver.ConfigMissing as e:
+    except resolver.ConfigError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    if cfg.get("legacy_config_pending"):
+        # The languages just resolved are defaults, not this project's settings: writing them would
+        # replace a correct rule block with the wrong languages. resolve() printed the migrate command.
+        print("error: old psm config is still pending migration; nothing written", file=sys.stderr)
         return 2
     comm, doc = cfg["communication_language"], cfg["document_output_language"]
     results, failed = [], False

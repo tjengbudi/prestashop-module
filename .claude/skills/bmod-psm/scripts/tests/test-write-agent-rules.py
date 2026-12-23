@@ -155,6 +155,24 @@ def main():
         rc, _, err = run(["--project-root", str(Path(td) / "nope")])
         ok &= check("tanpa config BMad -> exit 2", rc == 2 and "bmad setup" in err)
 
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td)
+        run(["--project-root", str(root)])
+        before = {p.name: p.read_bytes() for p in (root / "AGENTS.md", root / "CLAUDE.md", root / ".omp" / "RULES.md")}
+        # Config psm 1.x tertinggal: bahasa yang ter-resolve bukan setelan project yang sebenarnya.
+        (root / "_bmad" / "config.yaml").write_text("psm:\n  communication_language: Javanese\n", encoding="utf-8")
+        rc, res, err = run(["--project-root", str(root)])
+        after = {p.name: p.read_bytes() for p in (root / "AGENTS.md", root / "CLAUDE.md", root / ".omp" / "RULES.md")}
+        ok &= check("config lama belum dipindah -> exit 2, perintah migrasi, blok aturan tak disentuh",
+                    rc == 2 and res == {} and "migrate-config.py" in err and "nothing written" in err
+                    and after == before)
+        (root / "_bmad" / "config.yaml").unlink()
+        (root / "_bmad" / "config.toml").write_text("[modules.psm\n", encoding="utf-8")
+        rc, res, err = run(["--project-root", str(root)])
+        ok &= check("config BMad rusak -> exit 2 dengan sebabnya, tak menulis default",
+                    rc == 2 and res == {} and "tak terbaca" in err
+                    and (root / "AGENTS.md").read_bytes() == before["AGENTS.md"])
+
     ok &= guard_tests()
     print("\nSEMUA TEST LOLOS" if ok else "\nADA TEST GAGAL")
     return 0 if ok else 1

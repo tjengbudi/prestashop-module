@@ -37,7 +37,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
    ```
    Setup menanyakan bahasa percakapan dan bahasa dokumen, mengisi setelan lain dengan default, dan memasang skrip bersama ke `_bmad/psm/scripts/`. Butuh BMad v7.
 
-2. **Knowledge base** — diisi dari bibit module (`_bmad/psm/memory/tech/` dan `ecommerce/`), jadi tak ada yang perlu dibangun lewat riset. Pada update `install-psm.py` mengisinya sendiri; pada pasang pertama isi sesudah setup (agen psm juga melakukannya saat pertama butuh):
+2. **Knowledge base** — diisi dari bibit module (`_bmad/psm/memory/tech/` dan `ecommerce/`), jadi tak ada yang perlu dibangun lewat riset. Tak ada yang perlu kamu jalankan: pada update `install-psm.py` mengisinya, dan pada pasang pertama skill psm mana pun yang pertama dijalankan sesudah setup mengisinya (lewat `resolve-psm-config.py`, yang melaporkannya di field `kb_seed`). Mengisi dengan tangan tetap bisa:
    ```
    uv run _bmad/psm/scripts/seed-kb.py --project-root .
    ```
@@ -184,7 +184,7 @@ Jalankan ulang skrip itu setelah mengubah bahasa; `install-psm.py` menjalankanny
 /bmad setup psm
 ```
 
-**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Knowledge base diisi dari bibit module (`seed-kb.py`); `/psm-agent-expert` sesudahnya untuk mulai berkonsultasi.
+**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Knowledge base terisi sendiri dari bibit module saat skill psm pertama dijalankan; `/psm-agent-expert` sesudahnya untuk mulai berkonsultasi.
 
 ---
 
@@ -556,7 +556,9 @@ _bmad/psm/memory/        # knowledge base bersama (diisi dari bibit module)
 ## Troubleshooting
 
 - **"Docker tidak tersedia"** saat validasi/optimasi → uji flashlight dilewati; validasi tetap jalan dengan aturan statis saja, tapi uji perilaku di core asli butuh Docker. Pasang Docker lalu ulangi.
-- **Knowledge base kosong** → `uv run _bmad/psm/scripts/seed-kb.py --project-root .` (atau jalankan ulang `install-psm.py`).
+- **Knowledge base kosong** → `uv run _bmad/psm/scripts/seed-kb.py --project-root .` (atau jalankan ulang `install-psm.py`). Pengisian otomatis hanya sekali per project, jadi file bibit yang dihapus sesudahnya diisi lewat perintah ini.
+- **Skill psm berhenti dengan "config BMad tak terbaca"** → `_bmad/config.toml` atau lapis `custom/`-nya rusak; perbaiki file yang disebut pesannya. Skill sengaja tak memakai default sebagai gantinya.
+- **JSON resolver memuat `legacy_config_pending`** → config psm 1.x belum dipindah dan belum berlaku; jalankan perintah `migrate-config.py` di `warnings`, atau ulangi `install-psm.py`.
 - **Image flashlight lama diunduh** → image besar (GB); unduhan pertama per tag versi makan waktu, setelahnya di-cache lokal.
 - **Mau ubah versi target** → tulis `psm_target_versions` di `[modules.psm]` pada `_bmad/custom/config.toml`.
 - **Mau melewati uji browser E2E** → tulis `psm_e2e_enabled = "false"` di `[modules.psm]` pada `_bmad/custom/config.toml` (atau batasi engine via `psm_e2e_browsers`).

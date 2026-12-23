@@ -107,3 +107,30 @@ Findings 1-18 were addressed in the working tree; findings 19-35 (pre-existing) 
 - 14: kept by design and documented: a seed file deleted in the project is copied again.
 
 Not done: `migrate-config.py:242` has the same stdout-encoding pattern as finding 16 (pre-existing script).
+
+## Status after the second pass (2026-12-23, pre-existing findings)
+
+First install: the config resolver now seeds the knowledge base once per project. `resolve-psm-config.py` runs `seed-kb.py` when `_bmad/psm/memory/.seed-manifest.json` is absent and reports the result as `kb_seed`; existing files are never overwritten, and a failed seed does not fail the resolve. The installer still does not create `_bmad/`.
+
+Addressed:
+
+- 20, 21: `customize.toml` keeps `name`, `title`, `icon` and says that only the roster reads it.
+- 22: a config that exists but cannot be read exits 1 with the reason, with or without `--graceful`; `config_missing` now means only that BMad is not set up.
+- 23: a pending 1.x config is `legacy_config_pending: true` in the JSON; `--key` exits 1; `write-agent-rules.py` writes nothing and exits 2.
+- 24: an unrecognized `psm_multistore_default` still resolves to `tidak` (kept by decision) and is listed in `warnings`; `migrate-config.py` reports it under `invalid` instead of dropping it.
+- 26: `safe-stop.md` names the script and skill that own the job flags.
+- 31: `unknown` covers the v6 installer file as well as the `psm` section.
+- 32: `test-memlog.py` added; `memlog.py` declares `>=3.11`.
+- 19 (partly): `<skills-dir>` is defined once, as the parent of the skill folder; the skill's own assets are read by bare path. Reads into sibling skills remain.
+- 33 (partly): activation and handoff paragraphs split by topic; directory tree replaced by one sentence; JS-library procedure kept only in `assets/js-libraries.md`.
+- 34 (partly): wikilinks converted to paths; hand-off names `references/maintain-knowledge.md`; `required_skills` lists the eight skills the agent routes to or reads; exit codes documented as implemented (`migrate-config.py` also catches unreadable files and write failures); Docker pre-check removed.
+- 35: enumerations removed; "no opener" stated once; hardcoded language and two persona repeats removed; shipping list renumbered; shipping detail in `ui-standards.md` §2 replaced by a pointer.
+- Carried over from the first pass: `migrate-config.py` prints ASCII-safe JSON.
+
+Left open:
+
+- 25: shared standards still live in `psm-agent-expert/assets/` (five sibling skills read them; a move is its own change).
+- 27, 28: no script field for the agent-rules marker, no ruleset lookup mode.
+- 29: the entry still carries defaults for a project without `_bmad/`.
+- 30: description unchanged and no `triggers.json`; needs a trigger eval.
+- 33: routing table unchanged (needs a variant eval); the append-only `multistore=` rule still has no stated reason (the owner's to give).

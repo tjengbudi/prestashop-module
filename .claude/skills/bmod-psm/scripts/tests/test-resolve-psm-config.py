@@ -148,15 +148,109 @@ def test_languages_separate():
 
 
 def test_legacy_section_warns():
-    """Config 1.x yang belum dipindahkan tak berlaku diam-diam: satu peringatan berisi perintahnya."""
+    """Config 1.x yang belum dipindahkan tak berlaku diam-diam: JSON menandainya, --key menolak."""
     proj = make_project(FULL_CONFIG)
     check("legacy: tanpa config.yaml tak ada peringatan", run(proj).stderr.strip() == "", run(proj).stderr)
     (proj / "_bmad" / "config.yaml").write_text("bmb:\n  a: 1\n", encoding="utf-8")
-    check("legacy: config.yaml milik modul lain diam", "Warning" not in run(proj).stderr, run(proj).stderr)
+    res = run(proj)
+    data = json.loads(res.stdout)
+    check("legacy: config.yaml milik modul lain diam, JSON tanpa field keadaan",
+          "Warning" not in res.stderr and not {"legacy_config_pending", "warnings", "kb_seed"} & set(data),
+          res.stderr + res.stdout)
     (proj / "_bmad" / "config.yaml").write_text("psm:\n  psm_e2e_slots: '2'\n", encoding="utf-8")
     res = run(proj)
+    data = json.loads(res.stdout)
     check("legacy: section psm tersisa -> peringatan + perintah migrasi",
           res.returncode == 0 and "migrate-config.py" in res.stderr, res.stderr)
+    check("legacy: JSON membawa legacy_config_pending dan perintah migrasi di warnings",
+          data.get("legacy_config_pending") is True
+          and any("migrate-config.py" in w for w in data.get("warnings", [])), res.stdout)
+    res = run(proj, "--key", "psm_target_versions")
+    check("legacy: --key -> exit 1, tanpa nilai di stdout, perintah migrasi di stderr",
+          res.returncode == 1 and res.stdout == "" and "migrate-config.py" in res.stderr,
+          res.stdout + res.stderr)
+
+
+def test_unreadable_config_never_defaults():
+    """Config yang ada tetapi rusak tak pernah diganti default, juga dengan --graceful."""
+    proj = make_project("[modules.psm\npsm_target_versions = ")
+    for extra in ((), ("--graceful",), ("--key", "psm_target_versions")):
+        res = run(proj, *extra)
+        check(f"rusak {extra}: exit 1, stdout kosong, sebabnya di stderr",
+              res.returncode == 1 and res.stdout == "" and "tak terbaca" in res.stderr
+              and "config.toml" in res.stderr, res.stdout + res.stderr)
+    check("rusak: knowledge base tak disentuh", not (proj / "_bmad" / "psm").exists())
+    (proj / "_bmad" / "config.toml").unlink()  # skrip BMad ada, config belum: belum disiapkan
+    res = run(proj, "--graceful")
+    check("config.toml absen + --graceful -> config_missing, bukan galat",
+          res.returncode == 0 and json.loads(res.stdout).get("config_missing") is True, res.stderr)
+    check("config.toml absen tanpa --graceful -> exit 1", run(proj).returncode == 1)
+
+
+def test_kb_seeded_once():
+    """Project yang belum punya catatan bibit diisi sekali; file yang ada tak ditimpa."""
+    seeds = sorted(p.relative_to(RESOLVER.parent / "kb-seed").as_posix()
+                   for p in (RESOLVER.parent / "kb-seed").rglob("*.md"))
+    proj = make_project(FULL_CONFIG)
+    memory = proj / "_bmad" / "psm" / "memory"
+    (memory / "tech").mkdir(parents=True)
+    (memory / "tech" / "hooks.md").write_text("catatan project\n", encoding="utf-8")
+    (memory / "projects").mkdir()
+    (memory / "projects" / "modul.md").write_text("profil\n", encoding="utf-8")
+    res = run(proj)
+    data = json.loads(res.stdout)
+    seed = data.get("kb_seed") or {}
+    check("kb: run pertama mengisi dan melaporkannya di JSON",
+          res.returncode == 0 and seed.get("status") == "seeded" and seed.get("added") == len(seeds) - 1
+          and seed.get("local") == ["tech/hooks.md"] and seed.get("memory") == str(memory),
+          res.stdout + res.stderr)
+    check("kb: semua file bibit ada, file project tak ditimpa, projects/ utuh",
+          all((memory / rel).is_file() for rel in seeds)
+          and (memory / "tech" / "hooks.md").read_text(encoding="utf-8") == "catatan project\n"
+          and (memory / "projects" / "modul.md").read_text(encoding="utf-8") == "profil\n")
+    check("kb: setelan tetap keluar utuh di run yang mengisi",
+          data["psm_target_versions"] == "1.7.8,8.1,9.1" and "warnings" not in data, res.stdout)
+    (memory / "tech" / "persistence.md").unlink()
+    res = run(proj)
+    check("kb: run berikutnya diam (sekali per project), file yang dihapus tak diisi ulang di sini",
+          res.returncode == 0 and "kb_seed" not in json.loads(res.stdout) and res.stderr == ""
+          and not (memory / "tech" / "persistence.md").exists(), res.stdout + res.stderr)
+
+    proj = make_project(FULL_CONFIG)
+    res = run(proj, "--key", "psm_target_versions")
+    check("kb: mode --key ikut mengisi; stdout tetap satu nilai, laporannya di stderr",
+          res.returncode == 0 and res.stdout.strip() == "1.7.8,8.1,9.1"
+          and "Knowledge base diisi" in res.stderr
+          and (proj / "_bmad" / "psm" / "memory" / ".seed-manifest.json").is_file(), res.stdout + res.stderr)
+
+    proj = make_project(FULL_CONFIG)
+    (proj / "_bmad" / "psm").mkdir()
+    (proj / "_bmad" / "psm" / "memory").write_text("bukan folder\n", encoding="utf-8")
+    res = run(proj)
+    seed = json.loads(res.stdout).get("kb_seed") or {}
+    check("kb: gagal mengisi tak menggagalkan resolve; sebab dan perintah ulang di JSON",
+          res.returncode == 0 and seed.get("status") == "failed" and seed.get("error")
+          and "seed-kb.py" in seed.get("retry", "") and "gagal diisi" in res.stderr
+          and json.loads(res.stdout)["psm_target_versions"] == "1.7.8,8.1,9.1", res.stdout + res.stderr)
+    res = run(proj, "--key", "psm_target_versions")
+    check("kb: gagal di mode --key -> nilai tetap keluar, peringatan di stderr",
+          res.returncode == 0 and res.stdout.strip() == "1.7.8,8.1,9.1" and "gagal diisi" in res.stderr,
+          res.stdout + res.stderr)
+
+    tmp = Path(tempfile.mkdtemp())  # tanpa _bmad/: tak ada yang dibuat
+    res = run(tmp, "--graceful")
+    check("kb: BMad belum disiapkan -> tak mengisi, tak membuat _bmad/",
+          res.returncode == 0 and "kb_seed" not in json.loads(res.stdout) and not (tmp / "_bmad").exists(),
+          res.stdout)
+
+    proj = make_project(FULL_CONFIG)  # resolver tanpa seed-kb.py di sebelahnya (salinan lama)
+    alone = Path(tempfile.mkdtemp()) / "resolve-psm-config.py"
+    shutil.copy2(RESOLVER, alone)
+    res = subprocess.run([sys.executable, str(alone), "--project-root", str(proj)],
+                         capture_output=True, text=True)
+    check("kb: tanpa seed-kb.py di sebelah resolver -> resolve biasa, tak ada yang ditulis",
+          res.returncode == 0 and "kb_seed" not in json.loads(res.stdout)
+          and not (proj / "_bmad" / "psm").exists(), res.stdout + res.stderr)
 
 
 def test_single_key():
@@ -258,6 +352,9 @@ def test_multistore_default_normalized():
         warn_lines = [ln for ln in res.stderr.splitlines() if "psm_multistore_default" in ln]
         check(f"multistore {raw}: peringatan stderr {'satu' if warns else 'tak ada'}",
               len(warn_lines) == (1 if warns else 0), res.stderr)
+        listed = [w for w in json.loads(res.stdout).get("warnings", []) if "psm_multistore_default" in w]
+        check(f"multistore {raw}: warnings di JSON {'memuatnya' if warns else 'tak ada'}",
+              len(listed) == (1 if warns else 0) and (not warns or "'maybe'" in listed[0]), res.stdout)
         res_key = run(proj, "--key", "psm_multistore_default")
         check(f"multistore {raw} via --key: exit 0", res_key.returncode == 0, res_key.stderr)
         check(f"multistore {raw} via --key -> {expected}",
@@ -294,6 +391,8 @@ def main():
         test_layers,
         test_languages_separate,
         test_legacy_section_warns,
+        test_unreadable_config_never_defaults,
+        test_kb_seeded_once,
         test_single_key,
         test_unknown_key_errors,
         test_missing_config_errors,

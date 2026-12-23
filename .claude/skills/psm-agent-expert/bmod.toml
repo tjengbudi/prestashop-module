@@ -1,7 +1,17 @@
 [skill]
 bmod = "bmod-psm"
 source = "github:tjengbudi/prestashop-module/.claude/skills"
-required_skills = ["psm-develop", "psm-validate"]
+# Yang dirutekan agen ini, plus yang file-nya dibaca saat menjawab.
+required_skills = [
+  "psm-cross-version",
+  "psm-develop",
+  "psm-ideate",
+  "psm-module-context",
+  "psm-optimize",
+  "psm-plan",
+  "psm-scaffold",
+  "psm-validate",
+]
 recommended_skills = [
   { skill = "bmad-advanced-elicitation", source = "github:bmad-code-org/BMAD-METHOD/skills/core-tools" },
 ]

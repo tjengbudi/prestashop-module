@@ -125,7 +125,7 @@ Setelah setup selesai:
 /psm-agent-expert
 ```
 
-Ini pintu masuk konsultasi. Knowledge base bersama (`_bmad/psm/memory/`) diisi dari bibit module, tanpa riset: pada pasang pertama agen ini mengisinya saat pertama butuh, atau jalankan `uv run _bmad/psm/scripts/seed-kb.py --project-root .` supaya workflow lain langsung bisa dipakai.
+Ini pintu masuk konsultasi. Knowledge base bersama (`_bmad/psm/memory/`) diisi dari bibit module, tanpa riset: pada pasang pertama skill psm mana pun yang pertama dijalankan mengisinya, jadi workflow lain pun langsung bisa dipakai.
 
 ---
 
@@ -216,7 +216,7 @@ _bmad/psm/memory/
   projects/       # <module>.md (profil per module)
 ```
 
-Yang mengisi adalah `seed-kb.py`. `install-psm.py` menjalankannya sesudah setup BMad, selama project sudah punya `_bmad/`; pada pasang pertama installer tak membuat `_bmad/` sendiri (BMad mengenali pasang pertama dari ketiadaannya), jadi knowledge base diisi sesudah `/bmad setup psm`. Per file bibit:
+Yang mengisi adalah `seed-kb.py`. `install-psm.py` menjalankannya sesudah setup BMad, selama project sudah punya `_bmad/`; pada pasang pertama installer tak membuat `_bmad/` sendiri (BMad mengenali pasang pertama dari ketiadaannya), jadi knowledge base diisi sesudah `/bmad setup psm`: `resolve-psm-config.py`, yang dijalankan setiap skill psm saat aktivasi, memanggil `seed-kb.py` sekali untuk project yang belum punya catatan bibit (`_bmad/psm/memory/.seed-manifest.json`) dan melaporkannya di field `kb_seed`. Per file bibit:
 
 | File di project | Yang terjadi |
 |---|---|

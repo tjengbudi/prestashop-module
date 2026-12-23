@@ -9,11 +9,24 @@ Membaca `[modules.psm]` yang sudah digabung `_bmad/scripts/resolve_config.py` (B
 fallback worktree dan workspace luar — lalu menerapkan default kanonik, menormalkan nilai, dan
 mengekspansi `{project-root}`. Skill cukup membaca JSON-nya, tak mem-parse file config sendiri.
 
+Di samping setelan, JSON memuat field berikut hanya saat ada yang perlu diketahui pemanggil:
+- `config_missing`         (dengan --graceful) BMad belum disiapkan; nilai = default;
+- `legacy_config_pending`  config psm 1.x masih di `_bmad/config.yaml` dan belum berlaku;
+- `warnings`               daftar kalimat: nilai yang dinormalkan paksa, config lama tertinggal;
+- `kb_seed`                knowledge base baru saja diisi dari bibit module (atau gagal diisi).
+
+Knowledge base: project yang belum punya catatan bibit (`_bmad/psm/memory/.seed-manifest.json`)
+diisi sekali lewat `seed-kb.py` di sebelah skrip ini. Resolver dipilih sebagai tempatnya karena
+setiap skill psm menjalankannya saat aktivasi; tanpa ini project yang baru dipasang bekerja tanpa
+knowledge base sampai seseorang ingat mengisinya. File yang sudah ada tak pernah ditimpa, dan
+kegagalan mengisi tak menggagalkan resolve.
+
 Pemakaian:
   uv run resolve-psm-config.py --project-root /abs/path/to/project
   uv run resolve-psm-config.py --project-root ... --key psm_target_versions
 
-Exit codes: 0=success, 1=config BMad tak ada atau key tak dikenal, 2=runtime error.
+Exit: 0 selesai; 1 config BMad tak ada (tanpa --graceful) atau tak terbaca, config psm lama
+belum dipindah (mode --key), atau key tak dikenal; 2 argumen salah.
 """
 
 import argparse
@@ -85,20 +98,34 @@ LANGUAGE_DEFAULTS = {
 DEFAULTS = {**PSM_DEFAULTS, **LANGUAGE_DEFAULTS}
 
 
-class ConfigMissing(Exception):
+class ConfigError(Exception):
+    """Config psm tak bisa di-resolve."""
+
+
+class ConfigMissing(ConfigError):
     """BMad v7 belum disiapkan di project ini."""
+
+
+class ConfigUnreadable(ConfigError):
+    """Config BMad ada tetapi tak terbaca. Tak pernah diganti default: setelan project yang
+    hilang diam-diam (versi target, bahasa) lebih mahal daripada berhenti."""
 
 
 def read_psm_table(project_root: Path) -> dict:
     """`[modules.psm]` gabungan semua lapis config. {} bila tabelnya belum ada."""
     script = project_root / "_bmad" / "scripts" / "resolve_config.py"
-    if not script.is_file():
-        raise ConfigMissing(f"config BMad tak ditemukan: {script} (jalankan `/bmad setup`)")
+    config = project_root / "_bmad" / "config.toml"
+    for needed in (script, config):
+        if not needed.is_file():
+            raise ConfigMissing(f"config BMad tak ditemukan: {needed} (jalankan `/bmad setup`)")
     cp = subprocess.run([sys.executable, str(script), "--project-root", str(project_root),
                          "--key", "modules.psm"], capture_output=True, text=True)
     if cp.returncode != 0:
-        raise ConfigMissing(f"config BMad tak terbaca: {cp.stderr.strip() or cp.stdout.strip()}")
-    table = json.loads(cp.stdout).get("modules.psm")
+        raise ConfigUnreadable(f"config BMad tak terbaca: {cp.stderr.strip() or cp.stdout.strip()}")
+    try:
+        table = json.loads(cp.stdout).get("modules.psm")
+    except (ValueError, AttributeError) as error:
+        raise ConfigUnreadable(f"keluaran {script} bukan JSON yang dikenal: {error}") from None
     return table if isinstance(table, dict) else {}
 
 
@@ -113,12 +140,11 @@ _MULTISTORE_YA = {"ya", "iya", "yes", "y", "true", "1"}
 _MULTISTORE_TIDAK = {"tidak", "nggak", "gak", "no", "n", "false", "0"}
 
 
-def normalize_multistore(value, warn: bool = True) -> str:
-    """Normalisasi psm_multistore_default ke `ya`/`tidak` (resolver = satu-satunya penjaga).
+def parse_multistore(value) -> str | None:
+    """psm_multistore_default -> `ya`/`tidak`, atau None bila nilainya tak dikenal.
 
     bool -> ya/tidak; int/string di-str-kan, di-trim, di-lowercase, tanda baca ujung dibuang, lalu
-    dipetakan (kosakata selaras aturan jawaban psm-develop); selain itu `tidak` + satu baris
-    peringatan stderr bila `warn` (exit tetap 0 — default aman, bukan kegagalan).
+    dipetakan (kosakata selaras aturan jawaban psm-develop).
     """
     if isinstance(value, bool):
         return "ya" if value else "tidak"
@@ -127,10 +153,23 @@ def normalize_multistore(value, warn: bool = True) -> str:
         return "ya"
     if text in _MULTISTORE_TIDAK:
         return "tidak"
-    if warn:
-        print(f"Warning: psm_multistore_default tak dikenal: {value!r} -> 'tidak' "
-              "(pakai ya/tidak)", file=sys.stderr)
-    return "tidak"
+    return None
+
+
+def multistore_warning(value) -> str:
+    return f"psm_multistore_default tak dikenal: {value!r} -> 'tidak' (pakai ya/tidak)"
+
+
+def normalize_multistore(value, warn: bool = True) -> str:
+    """Normalisasi psm_multistore_default ke `ya`/`tidak` (resolver = satu-satunya penjaga).
+
+    Nilai tak dikenal -> `tidak` + satu baris peringatan stderr bila `warn` (exit tetap 0:
+    default aman, bukan kegagalan).
+    """
+    parsed = parse_multistore(value)
+    if parsed is None and warn:
+        print(f"Warning: {multistore_warning(value)}", file=sys.stderr)
+    return parsed or "tidak"
 
 
 def expand_project_root(resolved: dict, project_root: Path) -> dict:
@@ -165,23 +204,28 @@ def absolutize_path_list(value, project_root: Path) -> str:
 
 
 def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = True) -> dict:
-    """Config psm dengan default diterapkan.
+    """Config psm dengan default diterapkan, plus field keadaan (lihat docstring modul).
 
-    graceful: config BMad hilang -> default penuh ber-`config_missing: true`, bukan ConfigMissing.
+    graceful: BMad belum disiapkan -> default penuh ber-`config_missing: true`, bukan
+    ConfigMissing. Config yang ada tetapi tak terbaca tetap ConfigUnreadable.
     """
-    config_missing = False
+    config_missing, warnings = False, []
     try:
         table = read_psm_table(project_root)
     except ConfigMissing:
         if not graceful:
             raise
         table, config_missing = {}, True
-    if legacy_section_left(project_root):
-        print("Warning: config psm lama masih di _bmad/config.yaml dan belum berlaku. Pindahkan: uv run "
-              f"{Path(__file__).resolve().parent / 'migrate-config.py'} --project-root {project_root}",
-              file=sys.stderr)
+    legacy = legacy_section_left(project_root)
+    if legacy:
+        warnings.append(
+            "config psm lama masih di _bmad/config.yaml dan belum berlaku. Pindahkan: uv run "
+            f"{Path(__file__).resolve().parent / 'migrate-config.py'} --project-root {project_root}")
+        print(f"Warning: {warnings[-1]}", file=sys.stderr)
 
     resolved = {key: table.get(key, default) for key, default in DEFAULTS.items()}
+    if parse_multistore(resolved["psm_multistore_default"]) is None:
+        warnings.append(multistore_warning(resolved["psm_multistore_default"]))
     resolved["psm_multistore_default"] = normalize_multistore(
         resolved["psm_multistore_default"], warn=warn_ms_default)
     resolved = expand_project_root(resolved, project_root)
@@ -189,7 +233,35 @@ def resolve(project_root: Path, graceful: bool = False, warn_ms_default: bool = 
         resolved["psm_e2e_extra_modules"], project_root)
     if graceful:
         resolved["config_missing"] = config_missing
+    if legacy:
+        resolved["legacy_config_pending"] = True
+    if warnings:
+        resolved["warnings"] = warnings
     return resolved
+
+
+def seed_kb_once(project_root: Path) -> dict | None:
+    """Isi knowledge base dari bibit bila project belum pernah menerimanya.
+
+    None = tak ada yang dilakukan (sudah pernah diisi, atau seed-kb.py/bibit tak ada di sebelah
+    skrip ini). Selain itu laporan ringkas; kegagalan dilaporkan, tak dilempar.
+    """
+    seeder = Path(__file__).resolve().parent / "seed-kb.py"
+    memory = project_root / "_bmad" / "psm" / "memory"
+    if (memory / ".seed-manifest.json").exists() or not seeder.is_file() \
+            or not (seeder.parent / "kb-seed").is_dir():
+        return None
+    cp = subprocess.run([sys.executable, str(seeder), "--project-root", str(project_root)],
+                        capture_output=True, text=True)
+    try:
+        if cp.returncode != 0:
+            raise ValueError(cp.stderr.strip() or f"seed-kb.py exit {cp.returncode}")
+        report = json.loads(cp.stdout)
+        return {"status": "seeded", "added": len(report["added"]), "local": report["local"],
+                "memory": report["memory"]}
+    except (ValueError, KeyError, TypeError) as error:
+        return {"status": "failed", "error": str(error),
+                "retry": f"uv run {seeder} --project-root {project_root}"}
 
 
 def main():
@@ -208,30 +280,46 @@ def main():
     parser.add_argument(
         "--graceful",
         action="store_true",
-        help="Bila config BMad hilang, emit default penuh + config_missing:true "
-        "(exit 0) alih-alih exit 1. Untuk pemanggil dengan degradasi anggun.",
+        help="Bila BMad belum disiapkan, emit default penuh + config_missing:true "
+        "(exit 0) alih-alih exit 1. Config yang ada tetapi tak terbaca tetap exit 1.",
     )
     args = parser.parse_args()
 
     # Peringatan nilai multistore hanya bila nilai itu memang diminta (bukan --key lain).
+    project_root = Path(args.project_root).resolve()
     try:
-        resolved = resolve(Path(args.project_root).resolve(), graceful=args.graceful,
+        resolved = resolve(project_root, graceful=args.graceful,
                            warn_ms_default=args.key in (None, "psm_multistore_default"))
-    except ConfigMissing as error:
+    except ConfigError as error:
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(1)
+    kb_seed = None if resolved.get("config_missing") else seed_kb_once(project_root)
+
+    if kb_seed and kb_seed["status"] == "failed":
+        # Juga ke stderr: pemanggil yang mengalihkan stdout ke file tak melihat field JSON-nya.
+        print(f"Warning: knowledge base gagal diisi dari bibit: {kb_seed['error']}", file=sys.stderr)
 
     if args.key:
-        if args.key not in resolved:
+        if kb_seed and kb_seed["status"] == "seeded":  # mode --key tak mencetak JSON
+            print("Knowledge base diisi dari bibit module.", file=sys.stderr)
+        if args.key not in resolved or args.key == "warnings":
             print(
                 f"Error: key tak dikenal: {args.key} "
-                f"(pilihan: {', '.join(resolved.keys())})",
+                f"(pilihan: {', '.join(k for k in resolved if k != 'warnings')})",
                 file=sys.stderr,
             )
+            sys.exit(1)
+        if resolved.get("legacy_config_pending"):
+            # Satu nilai tanpa JSON tak bisa membawa tanda "belum berlaku": pemanggil akan memakai
+            # default seolah itu setelan project. Peringatannya sudah dicetak resolve().
+            print(f"Error: --key {args.key} ditolak selama config psm lama belum dipindahkan.",
+                  file=sys.stderr)
             sys.exit(1)
         value = resolved[args.key]
         print("" if value is None else value)
     else:
+        if kb_seed:
+            resolved["kb_seed"] = kb_seed
         print(json.dumps(resolved, ensure_ascii=False, indent=2))
 
 

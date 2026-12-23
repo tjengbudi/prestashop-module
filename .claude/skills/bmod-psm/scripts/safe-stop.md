@@ -10,7 +10,7 @@ di **titik aman**.
 
 Semua syarat harus benar:
 - Tak ada edit file yang setengah jadi. Status item di artefak rencana (`.md` dan `.json`) sama dengan isi source.
-- Tak ada job Docker milik run ini yang masih jalan. Keeper warm sesi ini sudah dihentikan (`--list-jobs`, lalu `--stop-job <warm-id>`).
+- Tak ada job Docker milik run ini yang masih jalan. Keeper warm sesi ini sudah dihentikan. Flag job di file ini, `--list-jobs` dan `--stop-job <id>`, milik `ps-flashlight-run.py` di skill `psm-validate`.
 - Hasil yang sudah didapat tersimpan di file-nya: rencana ditulis, temuan Lapis 3 digabung, dan tak ada entri `<module>-visual-pending.json` bertanda sesi ini. Entri itu hanya digabung oleh wrap-up sesi yang sama.
 - Tidak sedang di tengah run psm-review-loop. Ronde-ronde satu run tak dilanjutkan lintas sesi, jadi titik amannya sesudah loop berhenti.
 

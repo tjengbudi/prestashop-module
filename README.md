@@ -9,7 +9,7 @@ Mulai cepat:
 0. Salin skill ke project — `install-psm.py`; BMad v7 ikut dipasang bila project belum punya BMad (perintah yang sama untuk update; **jangan** `cp -r`, lihat [Memperbarui skill](#memperbarui-skill))
 1. Sambungkan harness ke pohon skill — **Claude Code** & **opencode** nol konfigurasi; **pi** butuh satu baris di `.pi/settings.json` ([langkah 4](docs/psm/install.md#4-sambungkan-harness-ke-pohon-skill))
 2. `/bmad setup psm` — tanya bahasa percakapan & dokumen, pasang skrip bersama dan nilai default
-3. `/psm-agent-expert` — mulai berkonsultasi; knowledge base (9 file `tech/` + 3 `ecommerce/`) diisi dari bibit module, tanpa riset: oleh installer pada update, oleh agen ini pada pasang pertama
+3. `/psm-agent-expert` — mulai berkonsultasi; knowledge base (9 file `tech/` + 3 `ecommerce/`) diisi dari bibit module, tanpa riset: oleh installer pada update, dan pada pasang pertama oleh skill psm mana pun yang pertama dijalankan
 4. Pastikan Docker terpasang untuk uji di `prestashop-flashlight`
 
 > Sintaks perintah mengikuti harness: `/psm-develop` di Claude Code, `/skill:psm-develop` di pi.

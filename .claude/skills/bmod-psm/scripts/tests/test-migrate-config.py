@@ -193,13 +193,72 @@ def test_safe_failures():
             before = tree(root)
             rc, _, err = run(root)
             ok &= check(f"{name} -> exit 1, tak ada yang ditulis", rc == 1 and err and tree(root) == before)
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td, **{"config.yaml": OLD, "config.toml": TEAM})
+        (root / "_bmad" / "config.user.yaml").write_bytes(b"communication_language: \xff\xfe\n")
+        before = tree(root)
+        rc, _, err = run(root)
+        ok &= check("file config lama bukan UTF-8 -> exit 1, tak ada yang ditulis",
+                    rc == 1 and "tak terbaca" in err and tree(root) == before)
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td, **{"config.yaml": OLD, "config.toml": TEAM})
+        before = tree(root)
+        real = mod.shutil.copy2
+
+        def broken(*_a, **_k):
+            raise OSError("disk penuh")
+        mod.shutil.copy2 = broken
+        try:
+            rc, rep, err = run(root)
+        finally:
+            mod.shutil.copy2 = real
+        left = {k: v for k, v in tree(root).items() if "/.psm-config-backup-" not in k}
+        ok &= check("penulisan gagal -> exit 1 dengan sebab, tanpa laporan sukses, file asal utuh",
+                    rc == 1 and rep == {} and "disk penuh" in err and "jalankan ulang" in err and left == before)
     rc, _, _ = run("{project-root}")
     ok &= check("token {project-root} ditolak -> exit 2", rc == 2)
     return ok
 
 
+def test_nothing_dropped_silently():
+    """Key dan nilai yang tak terbawa selalu muncul di laporan: sumbernya dihapus sesudah migrasi."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td, **{
+            "config.yaml": "psm:\n  psm_kuno: x\n  psm_multistore_default: barangkali\n  psm_e2e_slots: 4\n",
+            "psm/config.yaml": "user_name: Budi\npsm_v6_lama: y\npsm_e2e_browsers: chromium\n",
+            "config.toml": TEAM})
+        rc, rep, err = run(root)
+        ok &= check("key tak dikenal dari section psm dan dari file installer v6 dilaporkan",
+                    rc == 0 and rep["unknown"] == ["psm_kuno", "psm_v6_lama"])
+        ok &= check("nilai multistore tak dikenal dilaporkan di invalid, tak dipindahkan sebagai default",
+                    rep["invalid"] == {"psm_multistore_default": "barangkali"}
+                    and "psm_multistore_default" not in rep["moved"]
+                    and "psm_multistore_default" not in psm(root))
+        ok &= check("setelan lain tetap pindah, sumber dibuang, cadangan memuat nilai aslinya",
+                    psm(root) == {"psm_e2e_slots": "4", "psm_e2e_browsers": "chromium"}
+                    and not (root / "_bmad/psm/config.yaml").exists()
+                    and "barangkali" in (root / rep["backup"] / "config.yaml").read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td, **{"config.yaml": OLD, "config.toml": TEAM})
+        rc, rep, _ = run(root)
+        ok &= check("nilai multistore yang dikenal: invalid kosong", rc == 0 and rep["invalid"] == {})
+    with tempfile.TemporaryDirectory() as td:
+        root = project(td, **{"config.yaml": "communication_language: Français, bref\npsm:\n  psm_e2e_slots: 2\n",
+                              "config.toml": TEAM})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = mod.main(["--project-root", str(root)])
+        ok &= check("laporan JSON ASCII murni (aman di stdout ber-encoding sempit), nilainya utuh",
+                    rc == 0 and out.getvalue().isascii()
+                    and json.loads(out.getvalue())["moved"]["communication_language"] == "Français, bref"
+                    and psm(root, "custom/config.user.toml")["communication_language"] == "Français, bref")
+    return ok
+
+
 def main():
-    results = [test_full(), test_precedence(), test_line_endings(), test_safe_failures()]
+    results = [test_full(), test_precedence(), test_line_endings(), test_safe_failures(),
+               test_nothing_dropped_silently()]
     print("\nSEMUA TEST LOLOS" if all(results) else "\nADA TEST GAGAL")
     return 0 if all(results) else 1
 

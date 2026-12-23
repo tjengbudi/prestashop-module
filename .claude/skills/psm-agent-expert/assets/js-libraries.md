@@ -1,6 +1,6 @@
 # Front-office JS libraries — curated recommendations
 
-Policy (stated by Budi 2026-12-16): a front-office JS component uses an established third-party library rather than a hand-written widget. This list is what psm suggests, per module need; the rules for shipping one live in [[ui-standards]] §2.
+Policy (stated by Budi 2026-12-16): a front-office JS component uses an established third-party library rather than a hand-written widget. This list is what psm suggests, per module need, and how a library is shipped; how a component is wired into a module (options, handlers, loading) is in `ui-standards.md` §2, beside this file.
 
 Only entries verified in a real module/shop belong here. A library nobody has verified yet goes to the project KB `tech/js-libraries.md` as a candidate (see "Collecting entries"), never straight into this list.
 
@@ -24,8 +24,8 @@ PrestaShop modules have no build step, so a library is shipped as its **prebuilt
 3. Fetch that version's prebuilt files once, by any of: `https://cdn.jsdelivr.net/npm/<package>@<resolved>/<file>`, the registry tarball `https://registry.npmjs.org/<package>/-/<package>-<resolved>.tgz`, or `npm pack <package>@<resolved>` where Node happens to exist (a download tool only). Check that the file list still contains the files named below; bundle names can change between majors.
 4. Put them under `views/lib/<library>/` with the module's usual `index.php`, under **version-less file names** as published (`swiper-bundle.min.js`, not `swiper-14.5.0.min.js`); keep the library's version/license header intact and do not edit the files. No library version appears in PHP, templates or the module's own JS — the header and `THIRD-PARTY.md` are the only places it lives, and asset cache-busting uses `$this->version`.
 5. Add the library, resolved version, license and source URL to `THIRD-PARTY.md`.
-4. Register them through `registerStylesheet`/`registerJavascript` from the module folder — never load a library from a CDN at runtime (third-party dependency, privacy and CSP).
-6. Upgrading = resolve the latest again (steps 1–3), replace the files, update `THIRD-PARTY.md`, re-run the E2E spec on Classic and Hummingbird.
+6. Register them through `registerStylesheet`/`registerJavascript` from the module folder — never load a library from a CDN at runtime (third-party dependency, privacy and CSP).
+7. Upgrading = resolve the latest again (steps 1–3), replace the files, update `THIRD-PARTY.md`, re-run the E2E spec on Classic and Hummingbird.
 
 ## Recommended, by need
 
@@ -66,4 +66,4 @@ The psm-agent-expert collects; this file is upstream truth and only changes in t
 
 1. When a module needs a JS component, suggest from "Recommended" first. With no entry, research candidates against the criteria above and present them to Budi with trade-offs.
 2. Record the chosen or evaluated library in the project KB `tech/js-libraries.md`: need, library, the version resolved on that date, license, source URL, date, and status (`candidate` → `verified in <module> <version>, PS <versions>, themes <…>` once its E2E passes).
-3. A `verified` entry is flagged "upstream to psm-agent-expert/assets/js-libraries.md" so Budi can move it into this list.
+3. A `verified` entry is flagged "upstream to psm-agent-expert/assets/js-libraries.md" and mentioned to Budi, so he can move it into this list.
