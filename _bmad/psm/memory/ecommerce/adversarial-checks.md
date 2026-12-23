@@ -20,7 +20,7 @@ Pertanyaan tajam untuk mengkritik module sebelum dianggap matang (teknik dari re
 
 ## E-commerce / UX
 - Fungsi menangani edge: cart kosong, stok 0, produk dihapus, customer tamu vs login?
-- Multicurrency: harga diformat via `Tools::displayPrice` / context currency?
+- Multicurrency: is every amount formatted through the context locale — PHP `Tools::getContextLocale($this->context)->formatPrice($amount, $currency->iso_code)`, assigned to the template as a ready string — and never through `Tools::displayPrice()` (removed in 9, fatal "undefined method") or, in a front template, `{displayPrice}` (that Smarty function is registered for back-office templates only, `config/smartyadmin.config.inc.php`, all three)? → [[orders-cart-pricing]]
 - Gagal anggun bila dependency/config belum diset?
 
 ## Kepatuhan & operasional
@@ -33,7 +33,7 @@ Pakai sebelum module dianggap selesai; temuan jadi backlog perbaikan.
 ## Verified additions 2026-11-18 `[core]`
 
 Extra domain checks earned on a real module; they add to the four lens groups above and never replace the `psm-validate` Lapis 3 contract. Finding ids keep the prefixes the aggregator enforces (`adv-sec-`, `adv-cart-`, `adv-xver-`, `adv-perf-`) and every finding needs a `file:line` the reviewer actually read.
-- **Anonymous AJAX / front controllers (sec):** `Controller::run()` calls `init()` **before** `checkAccess()`, so a legacy controller that bootstraps core itself answers anonymous callers even when its version branch is dead — BO AJAX endpoints need an explicit `isBoLogged` gate plus an `employee->id` check, and a token-compared cron endpoint must not echo configuration or personal rows.
+- **Anonymous AJAX / front controllers (sec):** `Controller::run()` calls `init()` **before** `checkAccess()`, so a legacy controller that bootstraps core itself answers anonymous callers even when its version branch is dead. BO AJAX endpoints need an explicit back-office login gate: `Context::getContext()->employee->isLoggedBack()` (`classes/Employee.php`, all three) plus an `employee->id` check, or `$this->access('edit')` inside an `AdminController` (core has no symbol named `isBoLogged` on any version → [[security]]). A token-compared cron endpoint must not echo configuration or personal rows.
 - **PII into client state (sec):** phone/e-mail serialized into JS for an anonymous widget — check whether the JSON endpoint requires a session and whether the page is cacheable; anything stored per customer must answer `actionExportGDPRData` / `actionDeleteGDPRCustomer`.
 - **State changes (cart):** notifications firing on cancelled/refunded/retour states or re-sending on a status regression; verify which `id_order_status` the handler acts on. Schedule windows must be checked against app timezone vs server clock, DST and overnight windows.
 - **Cross-shop data (cart):** amounts persisted without `id_currency`, or Configuration accessed without a shop context (only under an effective multistore value of `ya`, adversarial-lens.md > Multistore), leak across shops; render prices only through the context currency.
@@ -48,3 +48,5 @@ Checks for the default interface standard, `psm-agent-expert/assets/ui-standards
 - **Back office (xver):** hand-written admin HTML/CSS where `HelperForm`/`HelperList` or Symfony forms/grid exist on the target; admin URLs built by hand instead of `getAdminLink` with a token.
 - **Front-office JS (sec/xver/perf), added 2026-12-16:** a hand-written widget where an established library fits (carousel, lightbox, …) or a jQuery-only plugin; options in a `data-*` attribute not whitelisted/cast or not `htmlspecialchars(json_encode(...), ENT_QUOTES)` (sec); re-init without destroying the previous instance, or no re-init after PrestaShop AJAX updates; a call into the theme's Bootstrap/jQuery API (xver); assets registered on every page with no "can render" gate, a version literal in an asset URL instead of `$this->version` or a library version in PHP/template/module JS or in a library file name, a third-party library shipped without its CSS or without a `THIRD-PARTY.md` entry (perf).
 - **Front controllers (cart):** a page that renders outside the theme layout (standalone HTML) instead of through the theme's `page` template.
+
+Sources: corrections of 2026-12-23 checked against the 1.7.8.11 / 8.1.6 / 9.1.4 core source trees.

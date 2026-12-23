@@ -564,8 +564,11 @@ skills/reports/
   psm-module-validation.md            # laporan validasi module psm
 
 _bmad/psm/memory/        # knowledge base bersama (diisi dari bibit module)
-  tech/                  # breaking changes, hooks, services, persistence, dll
-  ecommerce/             # katalog fungsi, lensa elicitation, checklist adversarial
+  tech/                  # kb-index.md (peta: buka dulu), ringkasan breaking changes/hooks/persistence,
+                         # dan file pendalaman per topik (hook, FO/BO, pembayaran, pengiriman, keamanan, ...)
+  ecommerce/             # katalog fungsi, arketipe module, ekspektasi merchant, pasar Indonesia,
+                         # lensa elicitation, checklist adversarial
+  project-index.md       # daftar file pengetahuan khusus project ini (bukan bibit)
   projects/              # profil per module — diproduksi psm-module-context,
                          # bukan bagian bibit
 ```

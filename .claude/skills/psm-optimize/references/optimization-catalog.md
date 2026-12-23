@@ -13,11 +13,11 @@ optimasi spekulatif yang menambah kompleksitas tanpa bukti.
 
 ## Caching
 
-- **Configuration batch** — banyak `Configuration::get()` berturut → `Configuration::get()` sudah cache internal, tapi untuk update banyak nilai pakai batch agar hemat query. Deteksi: banyak get/update Configuration di satu alur.
+- **Configuration** — banyak `Configuration::get()` berturut → `Configuration::get()` sudah cache internal. `Configuration` has no batch write on any version (`getMultiple()` is read-only): every `updateValue()` is its own write, so update only the keys whose value changed. Deteksi: banyak get/update Configuration di satu alur.
 - **Cache::store / Cache::retrieve** untuk hasil query mahal yang dipanggil berulang dalam satu request. Invalidasi via `Cache::clean('key_pattern')` saat data berubah. Pola key: namespacing per module (mis. `mymodule_<id>`).
-- **ObjectModel lazy + cache bawaan** — ObjectModel sudah lazy-load & cache; `clearCache()` granular per objek/kelas saat add/update/delete. Jangan instansiasi ObjectModel dalam loop bila bisa batch query.
+- **ObjectModel loads eagerly** — the constructor calls `EntityMapper::load()` as soon as an `$id` is given; the only cache is the per-request `Cache::store`, which is wiped once it holds more than 1000 entries. `clearCache()` granular per objek/kelas saat add/update/delete. Jangan instansiasi ObjectModel dalam loop bila bisa batch query.
 - **Smarty template cache** — hindari logika berat di template; precompute di hook/controller. Cache fragmen via `$this->display()` bila statis.
-- **Hindari cache global yang invalidasi berlebihan** — `Cache::clean('*')` mahal; targetkan key spesifik.
+- **Hindari cache global yang invalidasi berlebihan** — `Cache::clean('*')` itself is cheap (a regex scan over a static array of at most ~1000 keys); the real cost is that it drops the core's own per-request caches. Targetkan key spesifik.
 
 ## Query / database
 

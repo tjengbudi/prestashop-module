@@ -30,7 +30,9 @@ Pertimbangan default: hook display/action + ObjectModel + Configuration (aman se
 
 Only genuine gaps are recorded here; the skill catalog stays canonical.
 - Three function families the `psm-develop` catalog does not cover, each anchored in core hooks:
-  - **Messaging / notifications** (chat, WhatsApp, e-mail/SMS alerts): `actionValidateOrder`, `actionOrderStatusUpdate`, `actionCartSave`, `actionObject*Update`, plus a tokened `ModuleFrontController` for cron/webhook entry; per-block schedule and display rules belong in module tables, global toggles in `Configuration`. `[all]`
-  - **Marketplace / multi-vendor**: order splitting and vendor scoping ride `actionCarrierProcess` + `OrderHistory::changeIdState`, uploads for proof/voucher, and BO grid actions; beware `displayAdminOrderMain` / `displayAdminOrderSide` vs `displayAdminOrder` (1.7.7+) → [[breaking-changes-9]].
+  - **Messaging / notifications** (chat, WhatsApp, e-mail/SMS alerts): `actionValidateOrder`, `actionOrderStatusUpdate`, `actionCartSave`, `actionObjectUpdateBefore/After` and `actionObject<ClassName>UpdateBefore/After`, plus a tokened `ModuleFrontController` for cron/webhook entry; per-block schedule and display rules belong in module tables, global toggles in `Configuration`. `[all]`
+  - **Marketplace / multi-vendor**: order splitting and vendor scoping ride `actionCarrierProcess` + `OrderHistory::changeIdOrderState($idState, $idOrder)` followed by `addWithemail()` (same signature on 1.7.8 / 8.1 / 9.1), uploads for proof/voucher, and BO grid actions; beware `displayAdminOrderMain` / `displayAdminOrderSide` vs `displayAdminOrder` (1.7.7+) → [[breaking-changes-9]].
   - **B2B / quote-to-order**: cart rules for negotiated prices (server-side only), `paymentOptions` for invoiced/offline payment, customer-group scoping via `Configuration` + group tables.
 - Adding any of these to an existing module still follows the rules at the end of this file: new hook registered in `install()` **and** in an upgrade script so already-installed shops pick it up.
+
+Sources: corrections of 2026-12-23 checked against the 1.7.8.11 / 8.1.6 / 9.1.4 core source trees. Deeper profiles per module kind → [[module-archetypes]]; orders and carts → [[orders-cart-pricing]].

@@ -296,8 +296,10 @@ def test_shipped_seed():
     ok &= check("bibit yang dikirim: tech/ dan ecommerce/ saja, tanpa projects/",
                 len(files) >= 12 and {rel.split("/")[0] for rel in files} == {"tech", "ecommerce"})
     text = "\n".join(p.read_text(encoding="utf-8") for p in files.values()).lower()
+    # `PS_OS_BANKWIRE` adalah kunci konfigurasi core (status "menunggu transfer bank"), bukan nama module.
+    named = text.replace("ps_os_bankwire", "")
     ok &= check("bibit tak menyebut orang atau module satu project",
-                not any(word in text for word in ("budi", "whatsappchat", "bankwire")))
+                not any(word in named for word in ("budi", "whatsappchat", "bankwire")))
     ok &= check("bibit tak memuat keadaan satu mesin atau path ke folder skill",
                 not any(word in text for word in ("status lokal", "local status", "images present locally",
                                                   ".claude/skills", "terpasang ✓")))

@@ -90,11 +90,11 @@ sudah ada — lihat **Lensa adjacency** di bawah.
 
 - **Konten per toko** (hanya bila multistore efektif `ya`) — simpan `id_shop` di ObjectModel; baca `Shop::getContextShopID()`.
 - **Terjemahan UI module** — `$this->trans(..., 'Modules.<Name>.<Domain>')`; file di `translations/` (PS8+ memindahkan path translation).
-- **Harga/format mata uang** — `Context::getContext()->currency`, `Tools::displayPrice` (cek signature lintas versi).
+- **Harga/format mata uang** — `Context::getContext()->currency`; format dengan `Tools::getContextLocale($context)->formatPrice($amount, $currency->iso_code)` (ada di 1.7.8/8.1/9.1). `Tools::displayPrice` dihapus di 9, dan `{displayPrice}` Smarty hanya terdaftar untuk back office: format di PHP lalu assign string-nya ke template FO (KB `tech/orders-cart-pricing.md`).
 
 ## GDPR / legal
 
-- **Consent banner & log** — integrasi modul GDPR resmi (`actionDeleteGDPRCustomer`, `actionExportGDPRData`, `registerGDPR`). Module yang menyimpan data pelanggan WAJIB mendukung export & hapus.
+- **Consent banner & log** — integrasi modul GDPR resmi (`actionDeleteGDPRCustomer`, `actionExportGDPRData`, `registerGDPRConsent`). Module yang menyimpan data pelanggan WAJIB mendukung export & hapus.
 - **Anonimisasi data** — saat hapus customer, bersihkan data module terkait.
 
 ## Lensa adjacency (memperdalam module dalam domainnya sendiri)

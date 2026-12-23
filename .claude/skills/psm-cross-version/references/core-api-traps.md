@@ -1,7 +1,7 @@
 # Core API traps (version-independent)
 
 Traps in PrestaShop core that hold on **1.7.8, 8.1 and 9.1 alike**, so no version branch fixes
-them — and every one fails silently: no exception, no red layer, a wrong result. They came out of
+them — and nearly every one fails silently: no exception, no red layer, a wrong result (§3a throws on 8.1). They came out of
 validating `mycarrier_rj` (pengiriman project, Nov 2026) and were re-checked against the
 `prestashop/prestashop-flashlight` images on 2026-12-11; §4–6 come from `whatsappchat` and were
 checked against the same images on 2026-12-17. The sibling
@@ -97,9 +97,15 @@ $q = (new DbQuery())->select('id_x')->from('x')->limit(1);
 Db::getInstance()->getRow($q);
 ```
 
-**How it hides.** Unless `_PS_DEBUG_SQL_` is on, the failed query returns `false` and nothing is
-thrown — the same `false` as "no row". Measured on 9.1: `getRow()` → `false`; the identical SQL via
-`executeS($sql, true, false)` returned the row. A "does the row exist?" check answers *no* forever.
+**How it hides.** The appended `LIMIT 1` is on all three versions; what the failed query then does is
+not. Re-measured on the flashlight images on 2026-12-23 (`getRow('SELECT 1 AS a LIMIT 1')`, debug
+mode off): 1.7.8.11 (PHP 7.4) and 9.1.4 (PHP 8.5) return `false` and throw nothing — the same
+`false` as "no row", so a "does the row exist?" check answers *no* forever; 8.1.6 (PHP 8.1) throws
+`PrestaShopException`. With debug mode on (`_PS_DEBUG_SQL_` follows `_PS_MODE_DEV_`) every version
+throws. The identical SQL via `executeS($sql, true, false)` returns the row. 9.1 is silent only by
+accident (its connection options are merged with `array_merge()`, which shifts PDO into silent error
+mode from 9.1.0 on; KB `tech/objectmodel-db.md`, "Failure behaviour"), so a later 9.x may throw like
+8.1: code must survive both a `false` and an exception.
 
 **Safe pattern.** Never put `LIMIT` in SQL (or `->limit()` on a `DbQuery`) passed to `getRow()` /
 `getValue()`. If you need `ORDER BY … LIMIT`, use `executeS($sql, true, false)` and take `[0]`.
@@ -147,8 +153,10 @@ script, or looking up its row with `Hook::getIdByName($name)` and getting the ca
 - `Hook::registerHook()` (1.7.8 `:606`, 8.1 `:573`, 9.1 `:624`) and `Hook::exec()` resolve the id
   with `Hook::getIdByName($hook_name, false)` — aliases **off** — while `getIdByName()` defaults to
   `$withAliases = true`. Looking up the alias row with the default returns the canonical hook's id.
-- `Module::unregisterHook($hook_id, …)` takes an id and does no name lookup, so it has no alias
-  question of its own.
+- `Module::unregisterHook($hook, …)` accepts a hook id or a hook name; a name is resolved with
+  `Hook::getIdByName($name, false)` — aliases off — so passing an alias name removes the alias
+  registration itself, and passing the canonical name does not touch a registration made on the
+  alias.
 
 **How it hides.** Nothing errors: the position simply renders nothing. Only an E2E assertion on the
 markup of that position notices.

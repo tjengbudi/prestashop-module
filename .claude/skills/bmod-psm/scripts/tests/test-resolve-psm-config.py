@@ -388,6 +388,21 @@ def test_defaults_sync_record():
     check("drift: config_questions == LANGUAGE_DEFAULTS", asked == mod.LANGUAGE_DEFAULTS, str(asked))
 
 
+def test_skills_state_language_rule():
+    """Setiap skill psm menyatakan aturan bahasa: percakapan dari `communication_language`,
+    dokumen dari `document_output_language`, dan pesan commit ikut bahasa dokumen. Skill yang
+    kehilangan kalimat itu diam-diam mengikuti bahasa SKILL.md-nya sendiri."""
+    skills = sorted(RECORD.parent.parent.glob("psm-*/SKILL.md"))
+    check("bahasa: skill psm ditemukan", len(skills) >= 10, str(len(skills)))
+    for skill in skills:
+        text = skill.read_text(encoding="utf-8")
+        name = skill.parent.name
+        check(f"bahasa: {name} memuat kedua setelan",
+              "communication_language" in text and "document_output_language" in text)
+        check(f"bahasa: {name} menyebut pesan commit",
+              "pesan commit" in text or "commit messages" in text)
+
+
 def main():
     for test in (
         test_full_config_all_keys,
@@ -406,6 +421,7 @@ def main():
         test_e2e_config_override,
         test_multistore_default_normalized,
         test_defaults_sync_record,
+        test_skills_state_language_rule,
     ):
         print(f"{test.__name__}:")
         test()
