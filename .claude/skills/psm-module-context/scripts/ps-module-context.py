@@ -20,7 +20,7 @@ drift selamanya.
 - seksi fakta (psm:fakta) — upsert by (kind,key) (claim/drop).
 Keduanya tata bahasa tertutup: drift datang dari kebebasan prosa, bukan mutasi.
 
-Enam mode:
+Tujuh mode:
 - init:       buat artefak berkerangka (rc=2 bila sudah ada).
 - note:       tambah satu entri Jurnal di akhir.
 - claim:      upsert satu Fakta by (kind,key) — terbaru menang.
@@ -28,6 +28,9 @@ Enam mode:
 - reconcile:  cocokkan Fakta dengan JSON inventaris (rc=1 bila drift).
 - multistore: baca keputusan multistore yang berlaku dari seksi keputusan (read-only;
               aturan bacanya di MULTISTORE_RULE / --help subcommand itu).
+- brief:      cetak artefak TANPA seksi jurnal dan ringkasan (read-only) — konvensi,
+              keputusan dan fakta saja, untuk pembaca yang harus berkonteks bersih (lensa
+              Lapis 3 psm-validate): jurnal memuat vonis dan temuan run sebelumnya.
 
 reconcile menerima JSON inventaris sebagai INPUT, tak memanggil
 ps-module-inventory.py sendiri: <skills-dir> adalah token yang di-resolve model
@@ -922,6 +925,23 @@ def cmd_merge(args) -> int:
     return 1 if report["multistore_conflict"] else 0
 
 
+def cmd_brief(args) -> int:
+    path = resolve(args)
+    if not path.exists():
+        print(f"error: {path} tak ada", file=sys.stderr)
+        return 2
+    head, sections, order = split_sections(path.read_text(encoding="utf-8", errors="replace"))
+    keep = {k: t for k, t in order.items() if k not in (SEC_JURNAL, SEC_RINGKASAN)}
+    text = render_doc(head, {k: sections[k] for k in keep}, keep)
+    if args.output:
+        write_atomic(Path(args.output), text)
+        print(json.dumps({"ok": True, "context": str(path), "output": args.output,
+                          "sections": list(keep)}, ensure_ascii=False))
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def add_target(sp) -> None:
     """Tiap subcommand mengalamati artefak sama: folder KB + nama module, atau path eksplisit."""
     g = sp.add_mutually_exclusive_group(required=True)
@@ -986,6 +1006,11 @@ def main() -> int:
     pm.add_argument("--all", action="store_true",
                     help="semua module di <memory-dir>/projects sekaligus (tanpa --module)")
     pm.set_defaults(func=cmd_multistore)
+
+    pb = sub.add_parser("brief", help="cetak artefak tanpa jurnal & ringkasan (read-only; rc=2 bila absen)")
+    add_target(pb)
+    pb.add_argument("-o", "--output", help="tulis ke file ini (default: stdout)")
+    pb.set_defaults(func=cmd_brief)
 
     ps = sub.add_parser("multistore-set", help="tambah satu baris keputusan multistore (auto-init)",
                         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=MULTISTORE_RULE)

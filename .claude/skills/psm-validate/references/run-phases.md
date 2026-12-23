@@ -416,7 +416,8 @@ sesudah `--`. `ps-wrap-up.py` (urutan & aturan: `--help`) menggabung kembalian l
 menggabung entri visual-pending sesi ini lalu menghapus file-nya, `--merge-only` Lapis 2/5 atas
 versi cakupan run (versi lain tak konklusif, `ready` jatuh) dan tampilan e2e, memakai ulang atau
 memindai Lapis 1 kanonik, lalu menjalankan agregat. Baris terakhir stdout-nya
-`{"verdict": "<path>", "aggregate_exit": <rc>}` — baca vonisnya dari path itu (SKILL.md > Vonis).
+`{"verdict": "<path>", "aggregate_exit": <rc>, "summary": {…}, "commit_scope": {…}}` — laporkan dari
+`summary`; buka vonis di path itu hanya untuk rincian lain (SKILL.md > Vonis dan output).
 Exit 2 = error input langkah yang disebut stderr: perbaiki, ulangi.
 
 File adversarial ditulis hanya oleh `ps-wrap-up.py`; satu-satunya tulisan tanganmu adalah

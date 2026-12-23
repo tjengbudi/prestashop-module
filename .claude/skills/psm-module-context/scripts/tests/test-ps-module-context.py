@@ -74,6 +74,28 @@ def main():
                     r.returncode == 0 and ack.get("journal") == 1
                     and (mem2 / "projects" / "ctxmod.md").exists())
 
+        # 3b — brief: tampilan tanpa jurnal & ringkasan untuk pembaca berkonteks bersih
+        memb = root / "memb"
+        addrb = ("--memory-dir", str(memb), "--module", "ctxmod", "--lang", "Indonesia")
+        run("note", *addrb, "--text", "vonis lama: pemblokir X", "--by", "psm-validate", "--type", "vonis")
+        run("claim", *addrb, "--kind", "file", "--key", "a.php", "--status", "live", "--by", "psm-develop")
+        profb = memb / "projects" / "ctxmod.md"
+        before = profb.read_text(encoding="utf-8")
+        r = run("brief", *addrb)
+        ok &= check("brief: jurnal & ringkasan tak ikut; konvensi, keputusan, fakta utuh; artefak tak berubah",
+                    r.returncode == 0 and "pemblokir X" not in r.stdout and "psm:jurnal" not in r.stdout
+                    and "psm:ringkasan" not in r.stdout and "key=a.php" in r.stdout
+                    and "psm:konvensi" in r.stdout and "psm:keputusan" in r.stdout
+                    and r.stdout.startswith("# Konteks module ctxmod")
+                    and profb.read_text(encoding="utf-8") == before)
+        r = run("brief", *addrb, "-o", str(root / "brief.md"))
+        ok &= check("brief -o: ditulis ke file, stdout = ack JSON",
+                    r.returncode == 0 and json.loads(r.stdout)["sections"] == ["konvensi", "keputusan", "fakta"]
+                    and "pemblokir X" not in (root / "brief.md").read_text(encoding="utf-8"))
+        ok &= check("brief: artefak absen rc=2 (read-only, tak auto-init)",
+                    run("brief", "--memory-dir", str(root / "tak-ada"), "--module", "x").returncode == 2
+                    and not (root / "tak-ada").exists())
+
         # 4 — entri mendarat di akhir, kronologis; --text multi-baris dikolapskan
         run("note", *addr, "--text", "entri A", "--by", "psm-plan", "--type", "decision")
         run("note", *addr, "--text", "baris satu\nbaris dua   spasi", "--by", "psm-validate")

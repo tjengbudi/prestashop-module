@@ -77,6 +77,6 @@ Hasil gabungan adalah isi baru yang belum pernah divonis. Dijalankan dari langka
 3. Nilai multistore efektif (`ps-module-context.py multistore`) dibandingkan dengan baris `Multistore:` rencana dan dengan nilai tempat tiap fungsi yang baru masuk dirancang. Beda → `references/multistore.md`.
 4. psm-validate atas hasil gabungan, lewat kontrak pemanggil yang sama (`<skills-dir>/psm-validate/references/caller-contract.md`). Bukti validate tak ikut pindah antar worktree; lapis mana yang diulang diputuskan psm-validate.
 5. Vonis `ready` → untuk tiap branch yang baru masuk: `uv run "{project-root}/_bmad/psm/scripts/memlog.py" append --path <module-path>/.memlog.md --type event --text "pasca-merge <branch>: ready"`. Baris itulah yang menutup `merged_unvalidated`; jangan ditulis sebelum vonisnya keluar, dan jangan ditulis untuk vonis selain `ready`.
-6. Vonis lain → rute kegagalan biasa di atas hasil gabungan. Merge yang belum di-commit tetap belum di-commit; jangan menyebut module lolos.
+6. Vonis lain → rute kegagalan biasa di atas hasil gabungan (warning tetap dicatat ke seksi `Warning validate` rencana; error yang sudah ada sebelum branch-branch itu = pra-eksisting, keputusan cakupan Budi). Merge yang belum di-commit tetap belum di-commit; jangan menyebut module lolos.
 
 Hanya vonis sesudah merge yang boleh ditulis sebagai status lolos module. Worktree dan branch yang sudah masuk dihapus Budi (`git worktree remove <folder>`, `git branch -d <branch>`), bukan oleh skill.

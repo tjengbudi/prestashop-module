@@ -32,7 +32,7 @@ Temuan `severity: warning` (Lapis 1, 2, 3) tidak dirute, tidak ditambal di jalur
 
 Yang dilakukan dengan warning:
 
-- Catat ke `<plan>` di seksi `Warning validate` (buat bila belum ada): satu baris per temuan — `id`, lokasi, satu kalimat isinya, sesi validate. Id yang sudah tercatat tak ditulis ulang; yang hilang dari vonis terbaru biarkan, tandai `(tak muncul lagi)`.
+- Catat ke `<plan>` di seksi `Warning validate` (buat bila belum ada): satu baris per temuan — `id`, lokasi, satu kalimat isinya, sesi validate. Id yang sudah tercatat tak ditulis ulang; yang hilang dari vonis terbaru biarkan, tandai `(tak muncul lagi)`. Seksi ini catatan hasil, bukan revisi rencana: ditulis juga pada rencana yang sudah disetujui dan diterapkan, dan sesudah merge kerja paralel (atas hasil gabungan). Hash persetujuan yang bergeser karenanya dicatat sebagai `carried over` (`<skills-dir>/psm-review-loop/references/callers.md` > Wording-only revisions), bukan diulang lewat review loop.
 - Sebutkan jumlah dan daftarnya di ringkasan ke Budi sebagai backlog, terpisah dari kegagalan.
 - Memperbaikinya adalah keputusan Budi: diambil sebagai item baru skill pemanggil (rencana, persetujuan), bukan tambalan jalur cepat. Headless: tak pernah ditambal; daftarnya ikut kembalian.
 

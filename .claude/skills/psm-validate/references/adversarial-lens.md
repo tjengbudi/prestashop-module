@@ -141,7 +141,12 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   dibandingkan. midtrans 2026-12-15 (ronde berikutnya): target 9.1 saja, lensa xver tetap
   membandingkan core 8.1 yang kebetulan ter-cache di `/tmp/psm-core` — 481 panggilan alat, 35 menit,
   memanjangkan ronde penuh ~15 menit;
-- `{project-root}/_bmad/psm/memory/projects/<module>.md` bila ada (konvensi module);
+- konvensi module, bila `{project-root}/_bmad/psm/memory/projects/<module>.md` ada: tempel keluaran
+  `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py brief --memory-dir
+  {project-root}/_bmad/psm/memory --module <module>` ke prompt — konvensi, keputusan dan fakta
+  saja. Jangan beri path file aslinya: jurnalnya memuat vonis dan pemblokir run sebelumnya, sama
+  mencemarinya dengan ringkasan lapis lain (bankwire 2026-12-23: kedua error ronde itu persis
+  pemblokir yang sudah tertulis di jurnal yang ikut diberikan);
 - baris nilai multistore efektif (SKILL.md > On Activation #3), persis berbentuk
   `multistore: <ya|tidak> (source: <keputusan|default>)` dengan `effective` dan `source` keluaran
   skripnya — fallback inline memakai baris yang sama;
