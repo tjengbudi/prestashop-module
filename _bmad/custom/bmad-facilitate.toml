@@ -1,0 +1,11 @@
+# Team override: run psm-review-loop on PRDs and architecture documents during Finalize, before
+# the user read, external handoffs and Close.
+# Hook: persistent_facts. finalize_reviewers is unsuitable (review-only lenses returning findings,
+# not a fix loop); on_complete fires after `status: final`. Ported from the v6 overrides of
+# bmad-prd and bmad-architecture, whose documents bmad-facilitate now writes.
+
+[workflow]
+
+persistent_facts = [
+  '''Review loop (team policy): only when the document's `template` is `prd`, `prd-program`, `prd-epic`, `arch-spine`, `arch-epic`, `arch-enterprise` or `solution-design`; every other document ignores this. On Create and Update (never Validate), in Finalize after step 6 (TOC & re-check) and before step 7 (User read), invoke skill `psm-review-loop` on `{doc}`. Name the producing skill as `bmad-facilitate`. Sources: every user-supplied input of this run (brief, research, notes) plus the parent documents and tickets it builds on. Companions: the files in its `companions:` frontmatter. Headless run: pass `--headless`; otherwise run it interactively. Always invoke it (it skips itself when the document is unchanged since its last clean pass). If it changed the document, run step 6 again. Outcome: `selesai` -> continue to step 7. `butuh intervensi` -> interactive: show its remaining escalations and settle them with the user before steps 8-9; headless: skip step 8, leave the document `status: draft`, return `"status": "partial"` with the escalations under `open_questions` and the loop's summary as `reason`, so nothing downstream proceeds. `gagal` -> report it (headless: as for `butuh intervensi`). Skip the loop only if the user says to skip the review loop, and say it was skipped.''',
+]

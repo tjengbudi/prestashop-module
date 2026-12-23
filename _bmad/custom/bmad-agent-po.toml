@@ -1,0 +1,12 @@
+# Team override: run psm-review-loop on a container ticket after SPEC's self-validate, and on a
+# refined story or bug before the user approves it.
+# Hook: persistent_facts (spec_after and refine_after run after the output or the approval).
+# Ported from the v6 overrides of bmad-spec and bmad-create-story, which Sofia replaces.
+
+[agent]
+
+persistent_facts = [
+  '''Review loop for requirements (team policy): when SPEC creates or updates a program, initiative or epic ticket, after Self-validate and before Output, invoke skill `psm-review-loop` on that ticket file. Not on validate-only or no-change runs. Name the producing skill as `bmad-agent-po`. Sources: the input files this run distilled plus frontmatter `sources:`. Companions: every path in frontmatter `companions:`. Its fixes are logged in the ticket folder's `.memlog.md`; treat them as decisions of record on later derives. Outcome: `selesai` -> continue to Output. `butuh intervensi` -> interactive: list its remaining escalations next to the assumptions and open questions in Output and say the ticket is not ready for slicing or building until they are resolved; headless: report blocked with the loop's reason and stop. `gagal` -> report it (headless: blocked).''',
+  '''Review loop for stories (team policy): when a story or bug is refined, after "Self-review before the user sees it" and before showing it for approval, invoke skill `psm-review-loop` on that ticket file. Name the producing skill as `bmad-agent-po`. Sources: its epic ticket, that epic's companions, and the PRD, architecture and UX documents the story cites. When one pass refines several stories, ask the user once which of them to run it on (headless: all of them). Outcome: `selesai` -> show the story for approval. `butuh intervensi` -> interactive: show its remaining escalations and settle them before approval; headless: leave `refined: false`, report blocked with the loop's reason. `gagal` -> report it.''',
+  '''Both review loops: pass `--headless` only when no person is present; otherwise run interactively. Always invoke them (the loop skips itself when the file is unchanged since its last clean pass). Skip one only if the user says to skip the review loop, and say it was skipped.''',
+]

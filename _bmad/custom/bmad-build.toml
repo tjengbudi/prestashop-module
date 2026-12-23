@@ -1,0 +1,9 @@
+# Team override: run psm-review-loop on the plan right before CHECKPOINT 1 (step-02).
+# Hook: persistent_facts. on_complete fires only after implementation and review, too late for a
+# pre-implementation plan review. Ported from the v6 override of bmad-quick-dev (now bmad-build).
+
+[workflow]
+
+persistent_facts = [
+  '''Review loop (team policy): only on route `full`, in step-02 once Open Questions is empty and before presenting CHECKPOINT 1, invoke skill `psm-review-loop` on `{plan_file}`. Never on route `oneshot`, when resuming straight into step-03/04, or after a plan revision the user asked for at the checkpoint unless they ask. Sources: the intent files or ticket ingested in step-01, its parent epic or initiative ticket, and the previous story's plan if loaded. Companions: the files in the plan `context:` frontmatter. Run interactively; pass `--headless` only when this run has no human operator (invoked by another skill or an unattended runner). Always invoke it (it skips itself when the plan is unchanged since its last clean pass). Outcome: `selesai` -> present CHECKPOINT 1. `butuh intervensi` -> interactive: show its remaining escalations in the CHECKPOINT 1 summary before the choices; headless: keep the plan `draft`, report blocked with the reason, do not go to step-03. `gagal` -> report it at CHECKPOINT 1 (headless: blocked). Skip the loop only if the user says to skip the review loop, and say so at the checkpoint.''',
+]
