@@ -156,7 +156,11 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
 - perintah: id temuan berawalan `adv-<lensa>-` (`sec`, `cart`, `xver`, `perf`) supaya tak
   bertabrakan, dan kembalikan **HANYA JSON** — jangan menulis file apa pun;
 - perintah: **hanya membaca source** — jangan jalankan uji Docker, skrip psm-validate,
-  `docker`, atau perintah hentikan/bersihkan apa pun (Aturan peninjau 4).
+  `docker`, atau perintah hentikan/bersihkan apa pun (Aturan peninjau 4);
+- perintah: file catatan psm di akar module — `.psm-*` (rencana, fakta rencana, arsip) dan
+  `.memlog.md` — **bukan source, jangan dibuka**: isinya rencana, temuan, dan vonis run
+  sebelumnya, pencemar yang sama dengan ringkasan lapis lain. Temuan yang `location`-nya
+  menunjuk file itu ditolak `lens_save` (exit 2): ulangi lensa itu.
 
 **Jangan** beri path `<psm_reports_dir>`, output skrip, ringkasan lapis lain, atau temuan
 lensa lain. Satu kalimat "Lapis 1 hijau" saja sudah mencemari konteks yang dibayar mahal.

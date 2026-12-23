@@ -650,6 +650,21 @@ def test_pure_rules():
     text, bad = mod.merge_plan_md(base, archived, changed, notes=notes)
     ok &= check("seksi dihapus satu sisi & diubah sisi lain: dipertahankan DAN disebut di catatan",
                 not bad and len(notes) == 1 and "Banner" in notes[0])
+    wbase = plan_md([("Banner", "diterapkan", "banner di home")])
+    wours = wbase + "\n## Warning validate\n<!-- psm:warning-validate verdict=a.json -->\n- `adv-sec-a` — - — milik ours (adversarial)\n"
+    wtheirs = wbase + "\n## Warning validate\n<!-- psm:warning-validate verdict=b.json -->\n- `adv-sec-b` — - — milik theirs (adversarial)\n"
+    notes = []
+    text, bad = mod.merge_plan_md(wbase, wours, wtheirs, notes=notes)
+    ok &= check("seksi 'Warning validate' berbeda di dua sisi: bukan konflik, versi ours, disebut di catatan",
+                not bad and "<<<<<<<" not in text and "milik ours" in text and "milik theirs" not in text
+                and text.count("## Warning validate") == 1 and any("Warning validate" in x for x in notes))
+    text, bad = mod.merge_plan_md(wbase, wbase, wtheirs)
+    ok &= check("seksi 'Warning validate' hanya di satu sisi: ikut seperti seksi lain",
+                not bad and "milik theirs" in text)
+    other = wbase + "\n## QR\nStatus: direncanakan\nversi ours\n"
+    text, bad = mod.merge_plan_md(wbase, other, other.replace("versi ours", "versi theirs"))
+    ok &= check("seksi lain yang berbeda di dua sisi tetap konflik (aturan khusus hanya untuk Warning validate)",
+                bad == ["seksi '## QR'"] and "<<<<<<<" in text)
     text, bad = mod.merge_plan_json(plan_json([BASE_ITEM], catatan="x"), plan_json([BASE_ITEM]),
                                     plan_json([BASE_ITEM], catatan="x"))
     ok &= check("json: kunci atas yang dihapus satu sisi dan tak diubah sisi lain tetap terhapus",

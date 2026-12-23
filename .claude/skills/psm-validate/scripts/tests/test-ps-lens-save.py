@@ -90,6 +90,18 @@ def test_cli():
                  json.dumps(payload("xver", "modules/pengiriman/pengiriman.php:9")))
         ok &= check("location module lain -> exit 2, tak ditulis",
                     r.returncode == 2 and "tak ada di module mymod" in r.stderr and not to.exists())
+        (mod / ".psm-develop-plan.md").write_text("# Rencana\n", encoding="utf-8")
+        (mod / ".memlog.md").write_text("- (event) x\n", encoding="utf-8")
+        for loc in (".psm-develop-plan.md:12", "mymod/.memlog.md:3"):
+            r = save(mod, cfg, "xver", to, json.dumps(payload("xver", loc)))
+            ok &= check(f"location di catatan psm ({loc}) -> exit 2, tak ditulis",
+                        r.returncode == 2 and "catatan psm, bukan source" in r.stderr and not to.exists())
+        (mod / ".psm-tools").mkdir()
+        (mod / ".psm-tools" / "x.php").write_text("<?php\n", encoding="utf-8")
+        r = save(mod, cfg, "xver", to, json.dumps(payload("xver", ".psm-tools/x.php:1")))
+        ok &= check("hanya FILE catatan di akar module yang ditolak; isi folder bernama serupa diterima",
+                    r.returncode == 0 and to.exists())
+        to.unlink(missing_ok=True)
         r = save(mod, cfg, "xver", to, json.dumps(payload("xver", versions=["PS8"])))
         ok &= check("versi di luar target -> exit 2 (validate_adversarial), tak ditulis",
                     r.returncode == 2 and not to.exists())

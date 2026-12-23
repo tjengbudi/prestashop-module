@@ -69,6 +69,8 @@ Tiga subperintah:
       Dijalankan di checkout tempat `git merge` (atau rebase satu commit / cherry-pick) berhenti
       karena konflik. Menyelesaikan dan men-`git add`:
       - .psm-develop-plan.md   : per seksi `## <judul>`; seksi kedua sisi dipertahankan;
+        seksi `## Warning validate` yang berbeda di kedua sisi = versi ours (diganti validate
+        sesudah merge);
         `verify_attempts: N` di pembuka = yang terbesar; baris `Multistore:` bernilai sama
         yang ditambahkan kedua sisi di letak berbeda = satu baris.
       - .psm-develop-plan.json : per item `function`; `verify_attempts` = yang terbesar.
@@ -135,6 +137,7 @@ CONFIG_VERSION_RE = re.compile(r"(<version>\s*(?:<!\[CDATA\[)?\s*)(" + VERSION
 UPGRADE_RE = re.compile(r"^upgrade-(" + VERSION + r")\.php$")
 H2_RE = re.compile(r"^## (.+?)\s*$")
 ATTEMPTS_RE = re.compile(r"^(\s*verify_attempts:\s*)(\d+)(\s*)$")
+WARNING_SECTION = "Warning validate"   # daftar warning vonis terakhir (ps-warning-notes.py)
 PLAN_MULTISTORE_RE = re.compile(r"^Multistore:\s*(ya|tidak)\b")
 GIT_MARKER_RE = re.compile(r"(?m)^<<<<<<< ")
 CONTEXT_SCRIPT = (Path(__file__).resolve().parents[2] / "psm-module-context" / "scripts"
@@ -679,12 +682,19 @@ def merge_plan_md(base, ours, theirs, labels=("", ""), notes=None):
     for key, val in merged.items():
         if lines and lines[-1].strip():
             lines.append("")
-        if isinstance(val, tuple):
+        if isinstance(val, tuple) and key == WARNING_SECTION:
+            # Daftar warning vonis terakhir tiap branch: bukan isi rencana, dan validate sesudah
+            # merge menggantinya utuh. Tak ada yang perlu diputuskan — versi ours dipakai dulu.
+            lines += val[1]
+            if notes is not None:
+                notes.append(f"{PLAN_MD}: seksi '## {WARNING_SECTION}' berbeda di kedua sisi — "
+                             "versi ours dipakai; validate sesudah merge menggantinya")
+        elif isinstance(val, tuple):
             # Judul sama di kedua sisi: penanda konflik hanya membungkus isi seksi itu.
             lines += [val[1][0], *conflict_block(val[1][1:], val[2][1:], labels)]
         else:
             lines += val
-    unresolved += [f"seksi '## {k}'" for k in clashes]
+    unresolved += [f"seksi '## {k}'" for k in clashes if k != WARNING_SECTION]
     if notes is not None:
         notes += [f"{PLAN_MD}: seksi '## {k}' dihapus satu sisi dan diubah sisi lain — versi yang "
                   "diubah dipertahankan" for k in kept]

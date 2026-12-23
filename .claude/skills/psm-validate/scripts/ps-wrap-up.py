@@ -117,9 +117,10 @@ def location_file(loc):
     return path if ("/" in path or "." in Path(path).name) and " " not in path else None
 
 
-def location_exists(path, module_dir, module_name):
-    """Path lokasi lensa ada di module? Bentuk yang lensa tulis: relatif module, berawalan
-    `<module>/`, `modules/<module>/…`, atau absolut — calon sama dgn pl.remap_location."""
+def location_rel(path, module_dir, module_name):
+    """Path lokasi lensa relatif akar module, atau None bila tak ada di module. Bentuk yang lensa
+    tulis: relatif module, berawalan `<module>/`, `modules/<module>/…`, atau absolut — calon
+    sama dgn pl.remap_location."""
     p = path[2:] if path.startswith("./") else path
     cands = [p]
     if p.startswith(f"{module_name}/"):
@@ -127,7 +128,18 @@ def location_exists(path, module_dir, module_name):
     marker = f"/{module_name}/"
     if marker in p:
         cands.append(p.rsplit(marker, 1)[1])
-    return any(c and not c.startswith("/") and (Path(module_dir) / c).exists() for c in cands)
+    return next((c for c in cands
+                 if c and not c.startswith("/") and (Path(module_dir) / c).exists()), None)
+
+
+def location_exists(path, module_dir, module_name):
+    return location_rel(path, module_dir, module_name) is not None
+
+
+def is_bookkeeping_location(rel):
+    """Lokasi menunjuk catatan psm di akar module (`.psm-*`, `.memlog.md`), bukan source."""
+    parts = Path(rel).parts
+    return len(parts) == 1 and (parts[0].startswith(".psm-") or parts[0] == ".memlog.md")
 
 
 def lens_identity_notes(data, lens, module_dir=None, module_name=None):
@@ -143,9 +155,16 @@ def lens_identity_notes(data, lens, module_dir=None, module_name=None):
         if not (isinstance(fid, str) and fid.startswith(f"adv-{lens}-")):
             notes.append(f"{fid!r}: id wajib berawalan 'adv-{lens}-' (kembalian lensa lain?)")
         path = location_file(f.get("location"))
-        if module_dir is not None and path and not location_exists(path, module_dir, module_name):
+        rel = location_rel(path, module_dir, module_name) if module_dir is not None and path else None
+        if module_dir is not None and path and rel is None:
             notes.append(f"{fid!r}: location {f.get('location')!r} tak ada di module "
                          f"{module_name} (kembalian module lain?)")
+        elif rel is not None and is_bookkeeping_location(rel):
+            # Rencana dan memlog memuat temuan & vonis run sebelumnya: lensa yang membukanya tak
+            # lagi berkonteks bersih (bankwire 2026-12-23), dan catatan itu bukan source.
+            notes.append(f"{fid!r}: location {f.get('location')!r} menunjuk catatan psm, bukan "
+                         "source — lensa itu membaca catatan run sebelumnya; ulangi lensanya "
+                         "dengan larangan membuka `.psm-*` dan `.memlog.md`")
     resolved = (data or {}).get("resolved")
     if resolved is not None:
         if not isinstance(resolved, list):
