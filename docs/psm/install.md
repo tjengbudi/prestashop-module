@@ -62,7 +62,7 @@ Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi 
 
 > Bila `.claude/skills/` belum ada: `mkdir -p /path/ke/project-kamu/.claude/skills/`
 
-**Memperbarui** memakai perintah yang sama, lalu buka session agen baru. Installer menjalankan sendiri setup BMad untuk psm (langkah 5) selama tak ada pertanyaan setup yang belum dijawab; bila ada, ia memintamu menjalankan `/bmad setup psm`. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang. Pada pasang pertama maupun update, installer juga mengisi [knowledge base](#knowledge-base) dari bibit module.
+**Memperbarui** memakai perintah yang sama, lalu buka session agen baru. Installer menjalankan sendiri setup BMad untuk psm (langkah 5) selama tak ada pertanyaan setup yang belum dijawab; bila ada, ia memintamu menjalankan `/bmad setup psm`. Dari psm 1.x, installer sekaligus memindahkan jawaban config lama ke config BMad v7 (cadangannya di `_bmad/.psm-config-backup-<waktu>/`), membuang `psm-setup`, dan menyegarkan aturan agen, jadi tak ada yang ditanyakan ulang. Installer juga mengisi [knowledge base](#knowledge-base) dari bibit module; pada pasang pertama itu terjadi sesudah `/bmad setup psm`.
 
 `/bmad` memberi tahu bila versi baru tersedia. Pasang lewat `install-psm.py`, bukan `npx skills update`: hanya installer ini yang melindungi editan lokal dan `.memlog.md`.
 
@@ -125,7 +125,7 @@ Setelah setup selesai:
 /psm-agent-expert
 ```
 
-Ini pintu masuk konsultasi. Knowledge base bersama (`_bmad/psm/memory/`) sudah diisi installer dari bibit module, jadi workflow lain bisa langsung dipakai.
+Ini pintu masuk konsultasi. Knowledge base bersama (`_bmad/psm/memory/`) diisi dari bibit module, tanpa riset: pada pasang pertama agen ini mengisinya saat pertama butuh, atau jalankan `uv run _bmad/psm/scripts/seed-kb.py --project-root .` supaya workflow lain langsung bisa dipakai.
 
 ---
 
@@ -204,7 +204,7 @@ Tabel ini sengaja ringkas. Deskripsi lengkap, kapan memanggil, contoh invokasi, 
 
 ## Knowledge base
 
-KB bersama hidup di `_bmad/psm/memory/`. `tech/` dan `ecommerce/` diisi `install-psm.py` dari bibit yang dikirim module (`bmod-psm/scripts/kb-seed/`), jadi tak ada project yang membangunnya ulang lewat riset:
+KB bersama hidup di `_bmad/psm/memory/`. `tech/` dan `ecommerce/` diisi dari bibit yang dikirim module (`bmod-psm/scripts/kb-seed/`), jadi tak ada project yang membangunnya ulang lewat riset:
 
 ```
 _bmad/psm/memory/
@@ -216,15 +216,16 @@ _bmad/psm/memory/
   projects/       # <module>.md (profil per module)
 ```
 
-Tiap kali `install-psm.py` jalan (pasang maupun update), per file bibit:
+Yang mengisi adalah `seed-kb.py`. `install-psm.py` menjalankannya sesudah setup BMad, selama project sudah punya `_bmad/`; pada pasang pertama installer tak membuat `_bmad/` sendiri (BMad mengenali pasang pertama dari ketiadaannya), jadi knowledge base diisi sesudah `/bmad setup psm`. Per file bibit:
 
 | File di project | Yang terjadi |
 |---|---|
 | Belum ada | Disalin |
 | Tak diubah sejak bibit terakhir | Diperbarui ke bibit baru |
 | Diubah di project (atau KB lama buatan agen) | Dibiarkan dan dilaporkan |
+| Bibit yang dipakai lebih lama dari yang sudah diterima project | Dibiarkan dan dilaporkan `stale`; pembaruan hanya maju |
 
-Supaya file yang dibiarkan ikut bibit lagi: `uv run _bmad/psm/scripts/seed-kb.py --project-root . --replace`. Versi project dicadangkan dulu ke `_bmad/.psm-kb-backup-<waktu>/`. Tanpa `--replace` perintah yang sama mengisi KB yang kosong; `--dry-run` hanya melapor.
+Supaya file yang dibiarkan ikut bibit lagi: `uv run _bmad/psm/scripts/seed-kb.py --project-root . --replace --only tech/<file>.md` (tanpa `--only`: semua file yang diubah). Versi project dicadangkan dulu ke `_bmad/.psm-kb-backup-<waktu>/`. Tanpa `--replace` perintah yang sama mengisi KB yang kosong; `--dry-run` hanya melapor. File bibit yang dihapus di project disalin lagi.
 
 Pengetahuan baru tidak mengalir otomatis antar project. Temuan yang berlaku umum ditandai expert "upstream ke bibit psm"; masukkan ke `bmod-psm/scripts/kb-seed/` di repo psm, lalu project lain menerimanya saat installer dijalankan lagi.
 

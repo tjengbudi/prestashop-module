@@ -9,7 +9,8 @@ dilaporkan, --prune mencadangkan lalu menghapus; (6) --dry-run tak menulis; (7) 
 dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tanpa --prune;
 (9) BMad diperiksa dulu: tak ada -> dipasang (npx tiruan), v6 -> ditolak kecuali --upgrade-bmad; (10) dari psm 1.x: psm-setup dibuang seutuhnya
 (editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa;
-(12) knowledge base diisi dari bibit module: baru disalin, bibit lama diperbarui, editan project dibiarkan.
+(12) knowledge base diisi dari bibit module sesudah setup: baru disalin, bibit lama diperbarui, editan
+project dibiarkan; tanpa `_bmad/` (pasang pertama) ditunda dan `_bmad/` tak dibuat; bibit basi tak menurunkan.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
@@ -286,8 +287,39 @@ def upgrade_cases():
         (rkb / "tech/flashlight.md").rmdir()
         (real / "_bmad" / "config.toml").write_text("")
         (real / "_bmad" / "custom" / "config.user.toml").write_text("")
+        with open(skills / "bmod-psm" / "scripts" / "kb-seed/tech/hooks.md", "a") as f:
+            f.write("versi ketiga\n")
         rc, out, _ = run(repo, real)
         ok &= check("pertanyaan setup belum dijawab -> user diminta /bmad setup psm", rc == 0 and "/bmad setup psm" in out)
+        ok &= check("setup tertunda: knowledge base tetap ikut bibit clone installer, salinan bibit di _bmad/ tertinggal",
+                    (rkb / "tech/hooks.md").read_text().endswith("versi ketiga\n")
+                    and not (placed / "kb-seed/tech/hooks.md").read_text().endswith("versi ketiga\n"))
+        def placed_seed(*extra):
+            cp = subprocess.run(["uv", "run", "--quiet", str(placed / "seed-kb.py"), "--project-root", str(real), *extra],
+                                capture_output=True, text=True)
+            return cp.returncode, json.loads(cp.stdout) if cp.stdout else {}
+
+        rc, rep = placed_seed()
+        ok &= check("bibit basi di _bmad/psm/scripts/ tak menurunkan knowledge base",
+                    rc == 0 and rep["stale"] == ["tech/hooks.md"] and rep["updated"] == []
+                    and (rkb / "tech/hooks.md").read_text().endswith("versi ketiga\n"))
+        with open(rkb / "tech/hooks.md", "a") as f:
+            f.write("edit lokal\n")
+        rc, rep = placed_seed("--replace", "--only", "tech/hooks.md")
+        ok &= check("bibit basi + --replace: editan project tak ditimpa bibit lama",
+                    rc == 0 and rep["stale"] == ["tech/hooks.md"] and rep["replaced"] == []
+                    and (rkb / "tech/hooks.md").read_text().endswith("edit lokal\n")
+                    and (rkb / "tech/persistence.md").read_text().endswith("temuan project\n"))
+        # Pasang pertama: BMad ada, _bmad/ belum. Installer tak boleh membuat _bmad/ (BMad mengenali
+        # pasang pertama dari ketiadaannya); knowledge base diisi sesudah /bmad setup psm.
+        fresh = new_project(root, "fresh")
+        rc, out, _ = run(repo, fresh, "--dry-run")
+        ok &= check("pasang pertama, dry-run: knowledge base dilaporkan menunggu setup",
+                    rc == 0 and "sesudah /bmad setup psm" in out and not (fresh / "_bmad").exists())
+        rc, out, _ = run(repo, fresh)
+        ok &= check("pasang pertama: _bmad/ tak dibuat installer; cara mengisi knowledge base disebut",
+                    rc == 0 and not (fresh / "_bmad").exists() and "/bmad setup psm" in out
+                    and "seed-kb.py --project-root ." in out and "KNOWLEDGE BASE GAGAL" not in out)
     retired = re.findall(r'"(psm-[a-z-]+)"', (RECORD / "retired.toml").read_text())
     ok &= check("RETIRED_SKILLS selaras retired.toml",
                 f"RETIRED_SKILLS = {set(retired)!r}".replace("'", '"') in SCRIPT.read_text())

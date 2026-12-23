@@ -1,6 +1,6 @@
 # Aturan Validator PrestaShop
 
-Ringkasan. Ruleset lengkap (regex per rule) ada di `{project-root}/.claude/skills/psm-validate/assets/ps-rules.json` — rujuk ke sana untuk deteksi, file ini untuk gambaran. Diseed 2026-06-29.
+Ringkasan. Ruleset lengkap (regex per rule) ada di `assets/ps-rules.json` milik skill `psm-validate` — rujuk ke sana untuk deteksi, file ini untuk gambaran. Diseed 2026-06-29.
 
 `affects` tiap rule menerima **major** (`1.7`/`8`/`9`) maupun **minor** (`9.1`, `8.2`) sejak 2026-07-30, jadi aturan khas-minor tak memblok minor tetangganya. Konsekuensi untuk pemanggil: sebut minor di `--versions` (`9.1`, bukan `9`) — target telanjang melewati aturan khas-minor dan Lapis 1 jadi tak konklusif (`minor_rules_skipped`).
 

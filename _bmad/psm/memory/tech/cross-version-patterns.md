@@ -1,7 +1,7 @@
 # Pola Cross-Version (1.7.x / 8.x / 9.x)
 
-Sumber lengkap: `{project-root}/.claude/skills/psm-cross-version/references/version-safe-patterns.md`.
-File ini = ringkasan + pointer. Untuk *perbaikan* detail, rujuk file itu.
+Sumber lengkap: katalog `references/version-safe-patterns.md` milik skill `psm-cross-version`.
+File ini = ringkasan + pointer. Untuk *perbaikan* detail, rujuk katalog itu.
 
 Prinsip inti: **deteksi versi saat runtime via `_PS_VERSION_` + `version_compare`, pilih jalur aman.** Jangan pakai API yang hilang di versi target tanpa cabang. Aturan pelanggaran konkret ada di [[validator-rules]].
 
@@ -33,7 +33,7 @@ Bungkus jadi helper privat (`isPs8Plus()`), jangan sebar cek versi.
 - **Diskon baru & multi-shipment** di balik feature flag (default OFF, masih WIP) + skema DB berubah (`9.1.0.sql`). Module yang menyentuh promo/carrier: jangan bangun di atasnya sekarang, tapi hindari asumsi "satu order = satu shipment".
 - PHP 8.5 didukung (8.1–8.4 tetap jalan) — `require.php` module tak wajib naik.
 
-**Catatan gerbang:** sejak 2026-07-30 static scan psm-validate mengenal **minor key** (`9.1`, `8.2`) di samping major (`1.7`/`8`/`9`), jadi aturan khas-9.1 bisa menyala di 9.1 tanpa memblok 9.0 — `hook-displaysearch`, `hook-orderdetail-var`, dan `smarty-hardcoded-theme` sudah berbentuk aturan, bukan cuma prosa di sini. Konsekuensinya: **sebut minor-nya di `--versions`** (`9.1`, bukan `9`); target telanjang tak menilai aturan khas-minor, dan itu dilaporkan sebagai `minor_rules_skipped` yang membuat Lapis 1 tak konklusif. Yang masih di luar jangkauan Lapis 1 — perilaku runtime Hummingbird, layout Bootstrap 5 — tetap dibuktikan di Lapis 2/4 (image `9.1.4-nginx`) atau review manual.
+**Catatan gerbang:** sejak 2026-07-30 static scan psm-validate mengenal **minor key** (`9.1`, `8.2`) di samping major (`1.7`/`8`/`9`), jadi aturan khas-9.1 bisa menyala di 9.1 tanpa memblok 9.0 — `hook-displaysearch`, `hook-orderdetail-var`, dan `smarty-hardcoded-theme` sudah berbentuk aturan, bukan cuma prosa di sini. Konsekuensinya: **sebut minor-nya di `--versions`** (`9.1`, bukan `9`); target telanjang tak menilai aturan khas-minor, dan itu dilaporkan sebagai `minor_rules_skipped` yang membuat Lapis 1 tak konklusif. Yang masih di luar jangkauan Lapis 1 — perilaku runtime Hummingbird, layout Bootstrap 5 — tetap dibuktikan di Lapis 2/4 (image flashlight 9.1) atau review manual.
 
 ## Checklist cross-version-safe
 - [ ] `ps_versions_compliancy` range benar

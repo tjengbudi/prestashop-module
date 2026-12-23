@@ -35,7 +35,9 @@ pengurasan cache harness Lapis 5) hilang, dan validasi merah berjam-jam karena h
 - mengisi knowledge base project (`_bmad/psm/memory/`) dari bibit module
   (`bmod-psm/scripts/seed-kb.py`), supaya tiap project tak membangunnya ulang lewat riset: file
   baru disalin, bibit lama yang tak disentuh diperbarui, file yang diubah di project dibiarkan
-  dan dilaporkan;
+  dan dilaporkan. Ini dilakukan sesudah setup BMad, dan hanya bila `_bmad/` sudah ada: membuat
+  `_bmad/` lebih dulu membuat BMad tak lagi mengenali project itu sebagai pasang pertama. Di
+  pasang pertama knowledge base diisi sesudah `/bmad setup psm`;
 - memeriksa BMad lebih dulu, karena psm 2.x membaca config dan skrip yang dipasang BMad v7:
   sudah v7 -> lanjut; belum ada BMad sama sekali -> memasang modul core-tools BMad v7 dulu
   (`npx skills add`, butuh Node.js dan internet; `--no-install-bmad` untuk menolak); project masih
@@ -245,9 +247,16 @@ def migrate_config(project, dry_run):
 
 
 def seed_kb(project, dry_run):
-    """Isi knowledge base project dari bibit module dan laporkan. False bila gagal."""
+    """Isi knowledge base project dari bibit module dan laporkan.
+
+    True selesai, False gagal, None ditunda: `_bmad/` belum ada, jadi setup BMad harus jalan dulu.
+    """
     if not (REPO_SKILLS / "bmod-psm" / "scripts" / "seed-kb.py").is_file():
         return True
+    if not (project / "_bmad").is_dir():
+        if dry_run:
+            print("\nKnowledge base akan diisi dari bibit module sesudah /bmad setup psm (project belum punya _bmad/).")
+        return None
     rc, out, err = run_psm_script("seed-kb.py", project, *(["--dry-run"] if dry_run else []))
     if rc != 0:
         print(f"\nKNOWLEDGE BASE GAGAL DIISI: {err.strip()}\n  File skill sudah terpasang; perbaiki sebabnya"
@@ -259,8 +268,14 @@ def seed_kb(project, dry_run):
               f" {len(rep['added'])} file baru, {len(rep['updated'])} diperbarui.")
     if rep["local"]:
         print(f"\nKnowledge base: {len(rep['local'])} file diubah di project, dibiarkan (tak ikut bibit baru):"
-              f" {', '.join(rep['local'])}\n  Supaya ikut bibit (versi project dicadangkan dulu):"
-              " uv run _bmad/psm/scripts/seed-kb.py --project-root . --replace")
+              f" {', '.join(rep['local'])}\n  Supaya ikut bibit (versi project dicadangkan dulu), per file:"
+              " uv run _bmad/psm/scripts/seed-kb.py --project-root . --replace --only <file>")
+    if rep["stale"]:
+        print(f"\nKnowledge base: {len(rep['stale'])} file di project berasal dari bibit yang lebih baru daripada"
+              f" clone installer ini, dibiarkan: {', '.join(rep['stale'])}\n  Pakai clone installer terbaru.")
+    if rep["orphaned"]:
+        print(f"\nKnowledge base: {len(rep['orphaned'])} file bibit lama tak lagi dikirim module, dibiarkan:"
+              f" {', '.join(rep['orphaned'])}")
     return True
 
 
@@ -433,11 +448,12 @@ def main(argv=None):
               " masuk repo psm; kalau belum, perubahan yang dicatatnya ikut tertimpa install ini"
               " (salinannya tetap ada di folder cadangan).")
     config_ok = migrate_config(project, a.dry_run)
-    kb_ok = seed_kb(project, a.dry_run)
     setup_ok = False
     if config_ok and not a.dry_run:
         setup_ok = run_bmad_setup(project, bmad)
         refresh_agent_rules(project)
+    # Sesudah setup: salinan bibit di _bmad/psm/scripts/ sudah baru, dan _bmad/ tak dibuat lebih dulu.
+    kb = seed_kb(project, a.dry_run)
     if modified and not a.dry_run:
         print(f"\nBawa editan yang masih perlu ke repo psm: {backup.relative_to(project)}/local-changes.patch")
     if config_ok and not a.dry_run:
@@ -445,7 +461,10 @@ def main(argv=None):
               " baru di project itu." if setup_ok else
               "\nLangkah terakhir: buka session agen baru di project itu, lalu jalankan /bmad setup"
               + ("." if bmad_installed else " psm."))
-    return 0 if config_ok and kb_ok else 1
+        if kb is None:
+            print("Knowledge base diisi sesudah setup itu: agen psm mengisinya dari bibit saat pertama dipakai,"
+                  " atau jalankan: uv run _bmad/psm/scripts/seed-kb.py --project-root .")
+    return 0 if config_ok and kb is not False else 1
 
 
 if __name__ == "__main__":

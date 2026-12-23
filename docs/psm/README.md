@@ -37,7 +37,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
    ```
    Setup menanyakan bahasa percakapan dan bahasa dokumen, mengisi setelan lain dengan default, dan memasang skrip bersama ke `_bmad/psm/scripts/`. Butuh BMad v7.
 
-2. **Knowledge base** — sudah diisi `install-psm.py` dari bibit module (`_bmad/psm/memory/tech/` dan `ecommerce/`), jadi tak ada yang perlu dibangun. Bila kosong, isi sendiri:
+2. **Knowledge base** — diisi dari bibit module (`_bmad/psm/memory/tech/` dan `ecommerce/`), jadi tak ada yang perlu dibangun lewat riset. Pada update `install-psm.py` mengisinya sendiri; pada pasang pertama isi sesudah setup (agen psm juga melakukannya saat pertama butuh):
    ```
    uv run _bmad/psm/scripts/seed-kb.py --project-root .
    ```
@@ -184,7 +184,7 @@ Jalankan ulang skrip itu setelah mengubah bahasa; `install-psm.py` menjalankanny
 /bmad setup psm
 ```
 
-**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Knowledge base diisi `install-psm.py` dari bibit module; `/psm-agent-expert` sesudahnya untuk mulai berkonsultasi.
+**Hasil:** `[modules.psm]` di `_bmad/config.toml` + `_bmad/psm/scripts/`. Knowledge base diisi dari bibit module (`seed-kb.py`); `/psm-agent-expert` sesudahnya untuk mulai berkonsultasi.
 
 ---
 
@@ -544,7 +544,7 @@ skills/reports/
   prestashop-module-builder-plan.md   # rencana & riset lengkap (asal-usul bibit knowledge base)
   psm-module-validation.md            # laporan validasi module psm
 
-_bmad/psm/memory/        # knowledge base bersama (diisi installer dari bibit module)
+_bmad/psm/memory/        # knowledge base bersama (diisi dari bibit module)
   tech/                  # breaking changes, hooks, services, persistence, dll
   ecommerce/             # katalog fungsi, lensa elicitation, checklist adversarial
   projects/              # profil per module — diproduksi psm-module-context,

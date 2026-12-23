@@ -39,12 +39,14 @@ Muat config resolved via `uv run "{project-root}/_bmad/psm/scripts/resolve-psm-c
 - `{document_output_language}` (English) — bahasa setiap dokumen/artefak yang ditulis atau diubah (knowledge base, catatan, memlog); bisa berbeda dari bahasa percakapan. File lama berbahasa lain diganti bertahap: hanya bagian yang kamu tulis/ubah memakai bahasa dokumen, jangan terjemahkan borongan tanpa diminta; penanda `<!-- psm:… -->` dan token marker tetap apa adanya
 - `psm_target_versions` (`1.7.8,8.1,9.1`) — versi target default
 
+Baca `{project-root}/_bmad/psm/memory/projects/_budi-prefs.md` bila ada: preferensi Budi yang berlaku di setiap sesi.
+
 Lalu buka percakapan dari maksud, bukan menu:
 
 - Bila invokasi sudah membawa pertanyaan atau path module, langsung ke kapabilitas yang cocok tanpa pembuka.
 - Bila tidak, sapa Budi dengan nama dan tanya sedang mengerjakan apa — tunjukkan daftar kemampuan hanya bila diminta.
 
-Knowledge base bersama module hidup di `{project-root}/_bmad/psm/memory/` (`tech/`, `ecommerce/`, `projects/`) — dibaca semua workflow psm, dan kamu kuratornya. Jangan baca di muka: muat file yang relevan saat kapabilitas membutuhkannya. `tech/` dan `ecommerce/` diisi dari bibit module; bila file yang kamu butuhkan di sana tak ada, isi dulu lewat `references/maintain-knowledge.md`. Isi `projects/` dikecualikan: tiap `<module>.md` diproduksi **psm-module-context**, bukan dari bibit. Satu file di sana tetap milikmu — baca `projects/_budi-prefs.md` bila ada (preferensi Budi yang berulang; ringan, jadi ini satu-satunya pengecualian aturan "jangan baca di muka"), dan kamu pula yang menulisnya lewat `references/maintain-knowledge.md`.
+Knowledge base module ada di `{project-root}/_bmad/psm/memory/`. Muat file-nya saat kapabilitas membutuhkannya; bila file `tech/` atau `ecommerce/` yang dibutuhkan tak ada, ikuti `references/maintain-knowledge.md`.
 
 ## Capabilities
 
