@@ -42,6 +42,12 @@ why = "psm-develop melanjutkan rencana yang ditulis psm-plan."
 
 [[routes]]
 kind = "intent"
+when = "Satu module dikerjakan beberapa sesi sekaligus, atau menggabung branch fungsi module"
+recommend = "psm-develop"
+why = "Satu worktree per fungsi; psm-develop membuat worktree, mengecek tumpang-tindih, dan menggabung file rencana, konteks, dan nomor versi saat merge."
+
+[[routes]]
+kind = "intent"
 when = "Uji browser, E2E, atau cek kompatibilitas module"
 recommend = "psm-validate"
 why = "Menguji tiap versi dan browser terkonfigurasi; bukan bmad-qa-generate-e2e-tests."

@@ -386,6 +386,7 @@ def multistore_cases():
                     "multistore=<ya|tidak>: <alasan>" in run("multistore", "--help").stdout)
     ok &= multistore_effective_cases()
     ok &= multistore_all_and_set_cases()
+    ok &= merge_cases()
     return ok
 
 
@@ -466,6 +467,92 @@ def multistore_all_and_set_cases():
         r = run("multistore-set", "--memory-dir", str(mem), "--module", "lama", "--value", "ya", "--reason", "x",
                 "--today", "15-06-2026")
         ok &= check("multistore-set: --today tak sah -> rc=2", r.returncode == 2)
+    return ok
+
+
+def merge_cases():
+    """Gabung tiga arah artefak konteks dua branch (kerja paralel)."""
+    ok = True
+
+    def doc(keputusan=(), fakta=(), jurnal=(), konvensi=("_petunjuk_",)):
+        return ("# Konteks module ms\n\nDiseed 2026-01-01 dari x.\n\n"
+                "## Konvensi module <!-- psm:konvensi -->\n" + "\n".join(konvensi) + "\n\n"
+                "## Keputusan <!-- psm:keputusan -->\n" + "\n".join(keputusan) + "\n\n"
+                "## Fakta terkonsiliasi <!-- psm:fakta -->\n" + "\n".join(fakta) + "\n\n"
+                "## Jurnal <!-- psm:jurnal -->\n" + "\n".join(jurnal) + "\n")
+
+    def fact(key, status="live", sejak="2026-01-01", oleh="psm-develop"):
+        return f"- Fakta: kind=file key={key} status={status} sejak={sejak} oleh={oleh}"
+
+    def merge(td, base, ours, theirs):
+        paths = {}
+        for name, text in (("base", base), ("ours", ours), ("theirs", theirs)):
+            if text is not None:
+                paths[name] = Path(td) / f"{name}.md"
+                paths[name].write_text(text, encoding="utf-8")
+        out = Path(td) / "out.md"
+        r = run("merge", "--base", str(paths["base"]) if "base" in paths else "-",
+                "--ours", str(paths["ours"]), "--theirs", str(paths["theirs"]), "-o", str(out))
+        return r.returncode, (json.loads(r.stdout) if r.stdout.strip() else {}), \
+            (out.read_text(encoding="utf-8") if out.exists() else ""), r.stderr
+
+    d1 = "- 2026-01-05 \u2014 pakai tabel log: audit"
+    with tempfile.TemporaryDirectory() as td:
+        base = doc(keputusan=[d1], fakta=[fact("a.php"), fact("lama.php")], jurnal=["- (note) awal"])
+        ours = doc(keputusan=[d1, "- 2026-02-01 \u2014 QR di sisi klien: nol dependensi"],
+                   fakta=[fact("a.php"), fact("lama.php"), fact("qr.php", sejak="2026-02-01")],
+                   jurnal=["- (note) awal", "- (event by psm-develop) QR selesai"])
+        theirs = doc(keputusan=[d1, "- 2026-02-02 \u2014 pengingat lewat cron: tanpa antrean"],
+                     fakta=[fact("a.php", status="retired", sejak="2026-02-02"), fact("cron.php", sejak="2026-02-02")],
+                     jurnal=["- (note) awal", "- (event by psm-develop) pengingat selesai"])
+        code, rep, text, _ = merge(td, base, ours, theirs)
+        ok &= check("merge: jurnal dan keputusan kedua sisi dipertahankan, sisi kita dulu",
+                    code == 0 and rep["ok"] and text.index("QR selesai") < text.index("pengingat selesai")
+                    and text.count("- (note) awal") == 1 and "QR di sisi klien" in text
+                    and "pengingat lewat cron" in text and text.count(d1) == 1)
+        ok &= check("merge: fakta per kunci — baru di tiap sisi masuk, ubahan satu sisi dipakai, "
+                    "yang dihapus satu sisi hilang",
+                    fact("qr.php", sejak="2026-02-01") in text and fact("cron.php", sejak="2026-02-02") in text
+                    and fact("a.php", status="retired", sejak="2026-02-02") in text
+                    and "key=a.php status=live" not in text and "lama.php" not in text
+                    and rep["fact_conflicts"] == [])
+        r = run("reconcile", "--path", str(Path(td) / "out.md"), "--inventory", "-",
+                stdin=json.dumps({"files": ["a.php", "qr.php", "cron.php"]}))
+        ok &= check("merge: hasilnya tetap artefak yang terbaca skrip (reconcile jalan)", r.returncode in (0, 1)
+                    and r.stdout.strip().startswith("{"))
+
+        ours2 = doc(fakta=[fact("x.php", status="planned", sejak="2026-02-01")])
+        theirs2 = doc(fakta=[fact("x.php", status="live", sejak="2026-02-03")])
+        code, rep, text, _ = merge(td, doc(), ours2, theirs2)
+        ok &= check("merge: fakta sama diubah beda di dua sisi -> 'sejak' terbaru menang dan dilaporkan",
+                    code == 0 and len(rep["fact_conflicts"]) == 1 and "status=live sejak=2026-02-03" in text
+                    and "status=planned" not in text)
+
+        ya = "- 2026-02-01 \u2014 multistore=ya: toko kedua"
+        tidak = "- 2026-02-01 \u2014 multistore=tidak: satu toko saja"
+        code, rep, text, _ = merge(td, doc(), doc(keputusan=[ya]), doc(keputusan=[tidak]))
+        ok &= check("merge: dua sisi menulis nilai multistore berbeda -> rc=1, kedua baris tetap ada",
+                    code == 1 and rep["multistore_conflict"] is True and ya in text and tidak in text)
+        code, rep, text, _ = merge(td, doc(), doc(keputusan=[ya]), doc(keputusan=[ya]))
+        ok &= check("merge: dua sisi menulis baris multistore yang sama -> bersih, satu baris",
+                    code == 0 and rep["multistore_conflict"] is False and text.count(ya) == 1)
+        code, rep, text, _ = merge(td, doc(keputusan=[ya]), doc(keputusan=[ya]), doc(keputusan=[ya, tidak]))
+        ok &= check("merge: hanya satu sisi mengubah nilai multistore -> bersih, nilai itu berlaku",
+                    code == 0 and rep["multistore"] == "tidak")
+
+        code, rep, text, _ = merge(td, doc(), doc(konvensi=["_petunjuk_", "Prefix tabel: bw_"]),
+                                   doc(konvensi=["_petunjuk_", "Namespace: Bw\\Module"]))
+        ok &= check("merge: prosa diubah dua sisi -> kedua baris ada, seksinya dilaporkan",
+                    code == 0 and "Prefix tabel: bw_" in text and "Namespace: Bw" in text
+                    and rep["prose_merged"] == ["konvensi"])
+        code, rep, text, _ = merge(td, None, doc(jurnal=["- (note) kita"]), doc(jurnal=["- (note) mereka"]))
+        ok &= check("merge: tanpa dasar (file dibuat di dua branch) -> gabungan keduanya",
+                    code == 0 and "- (note) kita" in text and "- (note) mereka" in text)
+        (Path(td) / "bukan.md").write_text("bukan artefak\n", encoding="utf-8")
+        r = run("merge", "--base", "-", "--ours", str(Path(td) / "bukan.md"),
+                "--theirs", str(Path(td) / "theirs.md"), "-o", str(Path(td) / "o2.md"))
+        ok &= check("merge: masukan bukan artefak -> rc=2, tak menulis",
+                    r.returncode == 2 and not (Path(td) / "o2.md").exists())
     return ok
 
 

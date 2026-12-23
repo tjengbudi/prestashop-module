@@ -738,6 +738,134 @@ def cmd_multistore_set(args) -> int:
     return 0
 
 
+# --- gabung tiga arah (kerja paralel) ---------------------------------------
+
+MERGE_RULE = """\
+Gabung tiga arah artefak konteks module sesudah dua branch menulisnya (kerja paralel:
+psm-develop/references/parallel.md). Dipanggil ps-parallel-merge.py; bisa juga langsung:
+  merge --base <file|-> --ours <file> --theirs <file> -o <hasil>     ('-' = tak ada dasar)
+- Jurnal dan seksi prosa: baris kedua sisi dipertahankan (sisi kita dulu, lalu baris baru sisi
+  mereka); baris yang dihapus satu sisi dan tak diubah sisi lain ikut terhapus.
+- Fakta: per (kind,key). Berubah di satu sisi -> sisi itu. Berubah di dua sisi dengan isi
+  berbeda -> 'sejak' terbaru menang (sama: sisi mereka), dilaporkan di 'fact_conflicts'.
+- Keputusan: baris kedua sisi dipertahankan. Kedua sisi menambah baris multistore dengan nilai
+  berbeda -> 'multistore_conflict': true dan rc=1 — nilai mana yang berlaku keputusan pengguna
+  (tulis lewat multistore-set), bukan urutan merge.
+Keluaran: {"ok", "output", "fact_conflicts": [...], "multistore_conflict": bool,
+"prose_merged": [seksi]}. rc=0 bersih; rc=1 ada multistore_conflict; rc=2 input salah.
+"""
+
+
+def merge_lines(base, ours, theirs):
+    """Gabung tiga arah daftar baris yang urutannya kronologis/longgar (jurnal, prosa)."""
+    base_set, ours_set, theirs_set = set(base), set(ours), set(theirs)
+    out = [ln for ln in ours if not (ln in base_set and ln not in theirs_set and ln.strip())]
+    seen = set(out)
+    for ln in theirs:
+        if not ln.strip():
+            continue
+        if ln in seen or (ln in base_set and ln not in ours_set):  # sudah ada / dihapus sisi kita
+            continue
+        out.append(ln)
+        seen.add(ln)
+    return out
+
+
+def merge_fakta(base, ours, theirs):
+    """Gabung seksi fakta per (kind,key) -> (baris, konflik)."""
+    def index(section):
+        facts, other = {}, []
+        for ln in section:
+            f = parse_fakta(ln)
+            if f:
+                facts[(f["kind"], f["key"])] = (f, ln)
+            else:
+                other.append(ln)
+        return facts, other
+
+    (bf, bo), (of, oo), (tf, to) = index(base), index(ours), index(theirs)
+    conflicts, merged = [], {}
+    for key in list(of) + [k for k in tf if k not in of]:
+        b, o, t = bf.get(key), of.get(key), tf.get(key)
+        if o and t:
+            if o[1] == t[1] or (b and t[1] == b[1]):
+                merged[key] = o
+            elif b and o[1] == b[1]:
+                merged[key] = t
+            else:  # dua sisi mengubah/menambah dengan isi berbeda
+                pick = o if (o[0].get("sejak") or "") > (t[0].get("sejak") or "") else t
+                merged[key] = pick
+                conflicts.append({"kind": key[0], "key": key[1], "ours": o[1].strip(),
+                                  "theirs": t[1].strip(), "kept": pick[1].strip()})
+        elif o:
+            if not (b and b[1] == o[1]):  # dihapus sisi mereka dan tak kita ubah -> hilang
+                merged[key] = o
+        elif t:
+            if not (b and b[1] == t[1]):
+                merged[key] = t
+    lines = [ln for ln in merge_lines(bo, oo, to) if ln.strip()]
+    return lines + [ln for _f, ln in merged.values()], conflicts
+
+
+def merge_context(base_text, ours_text, theirs_text, today_iso):
+    """-> (teks gabungan, laporan). Aturan: MERGE_RULE."""
+    bh, bs, _bo = split_sections(base_text) if base_text else ([], {}, {})
+    oh, osec, oorder = split_sections(ours_text)
+    th, tsec, torder = split_sections(theirs_text)
+    head = th if (oh == bh and th != bh) else oh
+    order = dict(oorder)
+    for key, title in torder.items():
+        order.setdefault(key, title)
+    sections, conflicts, prose = {}, [], []
+    for key in order:
+        b, o, t = bs.get(key, []), osec.get(key, []), tsec.get(key, [])
+        if key == SEC_FAKTA:
+            sections[key], conflicts = merge_fakta(b, o, t)
+        elif o == t or t == b:
+            sections[key] = o
+        elif o == b:
+            sections[key] = t
+        else:
+            sections[key] = merge_lines(b, o, t)
+            if key not in (SEC_JURNAL, SEC_KEPUTUSAN):
+                prose.append(key)
+    text = render_doc(head, sections, order)
+
+    def new_values(side_text):
+        """Nilai multistore dari baris sah yang ditambahkan sisi ini (tak ada di dasar)."""
+        base_lines = set(bs.get(SEC_KEPUTUSAN, []))
+        _h, sec, _o = split_sections(side_text)
+        return {m.group(2) for ln in sec.get(SEC_KEPUTUSAN, []) if ln not in base_lines
+                for m in [MULTISTORE_RE.match(ln)] if m}
+
+    ours_new, theirs_new = new_values(ours_text), new_values(theirs_text)
+    clash = bool(ours_new and theirs_new and ours_new != theirs_new)
+    return text, {"fact_conflicts": conflicts, "multistore_conflict": clash, "prose_merged": prose,
+                  "multistore": read_multistore(text, today_iso)["value"]}
+
+
+def cmd_merge(args) -> int:
+    def read(path, optional=False):
+        if optional and path == "-":
+            return ""
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    try:
+        base, ours, theirs = read(args.base, True), read(args.ours), read(args.theirs)
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    for name, text in (("--ours", ours), ("--theirs", theirs)):
+        if not text.lstrip().startswith("#"):
+            print(f"error: {name} tak punya H1 — bukan artefak konteks module", file=sys.stderr)
+            return 2
+    text, report = merge_context(base, ours, theirs, today())
+    out = Path(args.output)
+    write_atomic(out, text)
+    print(json.dumps({"ok": not report["multistore_conflict"], "output": str(out), **report},
+                     ensure_ascii=False))
+    return 1 if report["multistore_conflict"] else 0
+
+
 def add_target(sp) -> None:
     """Tiap subcommand mengalamati artefak sama: folder KB + nama module, atau path eksplisit."""
     g = sp.add_mutually_exclusive_group(required=True)
@@ -813,6 +941,14 @@ def main() -> int:
                     help="tulis juga bila nilainya sama dengan keputusan terbaru (alasan baru)")
     ps.add_argument("--today", help="tanggal baris YYYY-MM-DD (default: hari ini)")
     ps.set_defaults(func=cmd_multistore_set)
+
+    pg = sub.add_parser("merge", help="gabung tiga arah artefak konteks dua branch (kerja paralel)",
+                        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=MERGE_RULE)
+    pg.add_argument("--base", required=True, help="versi leluhur bersama ('-' = tak ada)")
+    pg.add_argument("--ours", required=True)
+    pg.add_argument("--theirs", required=True)
+    pg.add_argument("-o", "--output", required=True, help="file hasil gabungan")
+    pg.set_defaults(func=cmd_merge, memory_dir=None, module=None, path=None)
 
     args = p.parse_args()
     if args.memory_dir and not args.module and not getattr(args, "all", False):
