@@ -207,7 +207,7 @@ def test_start():
                     rc == 0 and git(root, "config", "branch.psm/mymod/pdf.psm-function").stdout.strip() == "Ekspor PDF")
         rc, out, _ = run("start", root / REL, "--name", "keempat", "--allow-dirty")
         ok &= check("start: worktree keempat untuk module yang sama -> exit 1 (limit), tak dibuat",
-                    rc == 1 and out["status"] == "limit" and len(out["sessions"]) == 3
+                    rc == 1 and out["status"] == "limit" and len(out["sessions"]) == 3 and len(out["active"]) == 3
                     and not (Path(td) / "shop-mymod-keempat").exists())
         rc, out, _ = run("start", root / REL, "--name", "keempat", "--allow-dirty", "--over-limit")
         ok &= check("start --over-limit: tetap dibuat", rc == 0 and out["status"] == "created")
@@ -364,6 +364,12 @@ def test_check():
         ok &= check("check: worktree yang branch-nya sudah masuk -> merged, tak dihitung tumpang-tindih",
                     got["psm/mymod/qr"]["merged"] is True and got["psm/mymod/qr"]["overlaps"] == []
                     and out["merged_unvalidated"] == ["psm/mymod/qr"])
+        ok &= check("check: active = sesi lain yang masih berjalan saja; sessions tetap memuat semuanya",
+                    out["active"] == ["psm/mymod/cron"]
+                    and sorted(out["sessions"]) == ["psm/mymod/cron", "psm/mymod/qr"])
+        rc_b, out_b, _ = run("check", b / REL)
+        ok &= check("check: dari worktree sendiri, active tak memuat diri sendiri",
+                    out_b["active"] == ["psm/mymod/qr"] and out_b["own"]["function"] == "Pengingat")
         ok &= check("check: worktree lain yang belum masuk tetap dihitung terhadap fungsi yang baru masuk",
                     rc == 1 and got["psm/mymod/cron"]["merged"] is False
                     and any(o["key"] == "shared.php" and o["ours"] == "QR" for o in got["psm/mymod/cron"]["overlaps"]))
@@ -375,6 +381,12 @@ def test_check():
                     rc == 0 and out["merging"] is True and not out["overlap"]
                     and got["psm/mymod/cron"]["merged"] is True)
         git(root, "commit", "-q", "--no-edit")
+        rc, out, _ = run("check", root / REL)
+        ok &= check("check: semua branch sudah masuk -> active kosong walau worktree belum dihapus",
+                    out["active"] == [] and len(out["sessions"]) == 2)
+        rc, out, _ = run("start", root / REL, "--name", "baru", "--dry-run")
+        ok &= check("start: worktree yang sudah masuk tak dihitung ke batas",
+                    rc == 0 and out["active"] == [] and len(out["sessions"]) == 2)
         qr2 = ("QR", "diterapkan", {"insert_files": ["mymod.php", "shared.php", "lagi.php"]})
         write(a, {f"{REL}/.psm-develop-plan.json": plan_json([BASE_ITEM, qr2])})
         rc, out, _ = run("check", root / REL)

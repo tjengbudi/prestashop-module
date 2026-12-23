@@ -25,13 +25,14 @@ Tiga subperintah:
       Berhenti (exit 1) dengan `status`:
         dirty              module atau konteks module punya perubahan belum di-commit (worktree
                            baru lahir dari isi ter-commit). --allow-dirty melewatinya.
-        limit              sudah ada tiga worktree paralel untuk module ini. --over-limit
+        limit              sudah ada tiga worktree paralel yang masih berjalan untuk module ini
+                           (`active`; yang branch-nya sudah masuk tak dihitung). --over-limit
                            melewatinya.
         on_parallel_branch dijalankan dari branch paralel tanpa --base: worktree baru akan
                            mewarisi kerja setengah jadi. Jalankan dari checkout garis utama atau
                            beri --base.
       Keluaran: {"status": "created"|"dry-run"|..., "worktree", "branch", "base", "module_path",
-      "function", "function_in_plan", "open_items_at_base", "sessions", "dirty", "copied",
+      "function", "function_in_plan", "open_items_at_base", "sessions", "active", "dirty", "copied",
       "ignored_not_copied", "next"}
       `open_items_at_base`: item rencana lain yang masih terbuka saat cabang — bukan milik sesi
       baru. `ignored_not_copied`: isi ter-gitignore (mis. vendor/) yang tak ada di worktree baru.
@@ -46,11 +47,14 @@ Tiga subperintah:
       selalu disentuh semua fungsi dan diselesaikan saat merge: dilaporkan `routine: true` dan
       tak menaikkan `overlap`.
       Keluaran: {"git", "module", "worktree", "branch", "own": {"function", "base"}|null,
-      "sessions", "merging", "merged_unvalidated": [branch], "unplanned": [branch],
+      "sessions", "active", "merging", "merged_unvalidated": [branch], "unplanned": [branch],
       "version_check": {"upgrade", "main", "config", "ok", "problems", "warnings"}, "plan_found",
       "plan_unreadable", "in_flight", "others": [{"worktree", "branch", "function", "planned",
       "plan_found", "plan_unreadable", "merged", "in_flight", "overlaps": [{"kind", "key", "ours", "theirs",
       "routine"}]}], "overlap", "routine_overlap"}
+      `sessions`: semua worktree buatan `start` untuk module ini (termasuk yang ini).
+      `active`: worktree LAIN buatan `start` yang masih berjalan — yang branch-nya sudah masuk
+      ke sini dan tak punya kerja baru (`others[].merged`) tak termasuk.
       `unplanned`: worktree lain yang fungsinya belum punya item rencana — tumpang-tindih
       terhadapnya belum bisa dinilai; cek diulang sebelum commit branch.
       `version_check`: `$this->version` vs skrip upgrade tertinggi vs config.xml.
@@ -265,6 +269,18 @@ def status_z(root, *args):
     return out
 
 
+def landed(root, wt, rel, context_rel, into):
+    """Worktree buatan `start` yang commit-nya sudah masuk ke salah satu `into` dan tak punya
+    kerja baru: isinya sudah milik garis itu, bukan lagi kerja sesi lain."""
+    branch = wt_branch(wt)
+    if not branch or "HEAD" not in wt or wt["HEAD"] == branch_cfg(root, branch, "base"):
+        return False  # belum punya commit sendiri: sesi yang baru mulai
+    if not any(git(root, "merge-base", "--is-ancestor", wt["HEAD"], ref, ok=None).returncode == 0
+               for ref in into if ref):
+        return False
+    return not status_z(Path(wt["worktree"]), "--", rel, context_rel)
+
+
 # --- start -------------------------------------------------------------------
 
 def cmd_start(args):
@@ -297,6 +313,9 @@ def cmd_start(args):
     copied = [p.relative_to(root).as_posix() for p in personal]
     base_plan = plan_items(git(root, "show", f"{base_sha}:{prefix}{PLAN_JSON}", ok=None).stdout)[0]
     sessions = [wt_branch(wt) for wt in sessions_of(root, name)]
+    # Batas menghitung sesi yang masih berjalan; worktree yang sudah masuk tinggal dihapus.
+    active = [wt_branch(wt) for wt in sessions_of(root, name)
+              if not landed(root, wt, rel, context_rel, (base_sha,))]
     here = current_branch(root)
     out = {"worktree": str(target), "branch": branch, "base": base,
            "module_path": str(target / rel) if rel != "." else str(target),
@@ -305,7 +324,7 @@ def cmd_start(args):
            "open_items_at_base": sorted(fn for fn, it in base_plan.items()
                                         if norm_fn(fn) != norm_fn(function)
                                         and it.get("status") not in ("diterapkan", "batal")),
-           "sessions": sessions, "dirty": dirty, "copied": copied,
+           "sessions": sessions, "active": active, "dirty": dirty, "copied": copied,
            "ignored_not_copied": [p for p in ignored if p not in copied][:20],
            "next": f"buka sesi baru di {target}, lalu jalankan psm-develop atas "
                    f"{rel if rel != '.' else 'module di sana'} untuk fungsi '{function}'"}
@@ -318,10 +337,10 @@ def cmd_start(args):
         return stop("on_parallel_branch",
                     f"checkout ini ada di branch paralel {here}; worktree baru akan mewarisi kerja "
                     "setengah jadi. Jalankan dari checkout garis utama atau beri --base <garis utama>")
-    if len(sessions) >= MAX_SESSIONS and not args.over_limit:
-        return stop("limit", f"sudah ada {len(sessions)} worktree paralel untuk module ini (batas "
-                             f"{MAX_SESSIONS}): gabungkan satu dulu, atau --over-limit atas "
-                             "keputusan pengguna")
+    if len(active) >= MAX_SESSIONS and not args.over_limit:
+        return stop("limit", f"sudah ada {len(active)} worktree paralel yang masih berjalan untuk "
+                             f"module ini (batas {MAX_SESSIONS}): gabungkan satu dulu, atau "
+                             "--over-limit atas keputusan pengguna")
     if dirty and not args.allow_dirty:
         return stop("dirty", "module atau konteks module punya perubahan belum di-commit; worktree "
                              "baru lahir dari isi ter-commit, jadi perubahan itu (termasuk rencana "
@@ -337,7 +356,7 @@ def cmd_start(args):
         if not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-    emit({"status": "created", **out, "sessions": sessions + [branch]})
+    emit({"status": "created", **out, "sessions": sessions + [branch], "active": active + [branch]})
     return 0
 
 
@@ -425,7 +444,7 @@ def cmd_check(args):
         root, rel, name, prefix = locate(args.module_path)
     except NotGit:
         emit({"git": False, "module": Path(args.module_path).resolve().name, "own": None,
-              "sessions": [], "merging": False, "merged_unvalidated": [], "unplanned": [], "others": [],
+              "sessions": [], "active": [], "merging": False, "merged_unvalidated": [], "unplanned": [], "others": [],
               "overlap": False, "routine_overlap": False})
         return 0
     head_cp = git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=None)
@@ -444,7 +463,7 @@ def cmd_check(args):
     merging = incoming or any(p.startswith(prefix) or p == context_rel for p in unmerged_paths(root))
     plan_path = root / rel / PLAN_JSON
     ours_now, ours_ok = plan_items(read_file(plan_path) if plan_path.is_file() else "")
-    others, ours_flight_all = [], {}
+    others, ours_flight_all, active = [], {}, []
     for wt in worktrees(root):
         wt_root = Path(wt["worktree"]).resolve()
         if wt_root == root or "HEAD" not in wt or not wt_root.is_dir():
@@ -460,13 +479,14 @@ def cmd_check(args):
                  "merged": False, "in_flight": [], "overlaps": []}
         # Branch buatan `start` yang commit-nya sudah masuk ke sini (atau sedang digabungkan) dan
         # worktree-nya tak punya kerja baru: isinya sudah milik checkout ini, bukan kerja sesi lain.
-        if (owned and head and wt["HEAD"] != branch_cfg(root, their_branch, "base")
-                and any(git(root, "merge-base", "--is-ancestor", wt["HEAD"], into, ok=None).returncode == 0
-                        for into in (head, op_theirs if op_kind == "merge" else None) if into)
-                and not status_z(wt_root, "--", rel, context_rel)):
+        is_session = bool(their_branch and branch_cfg(root, their_branch, "module") == name)
+        if (is_session and head
+                and landed(root, wt, rel, context_rel, (head, op_theirs if op_kind == "merge" else None))):
             entry["merged"] = True
             others.append(entry)
             continue
+        if is_session:
+            active.append(their_branch)
         base = {}
         if head:
             mb = git(root, "merge-base", head, wt["HEAD"], ok=None)
@@ -509,6 +529,7 @@ def cmd_check(args):
     unreadable = (not ours_ok and not merging) or any(e["plan_unreadable"] for e in others)
     emit({"git": True, "module": name, "worktree": str(root), "branch": branch or "detached",
           "own": own, "sessions": [wt_branch(wt) for wt in sessions_of(root, name)],
+          "active": sorted(active),
           "merging": merging, "merged_unvalidated": merged,
           "unplanned": [e["branch"] for e in others if e["planned"] is False and not e["merged"]],
           "version_check": version_check(root, rel, name),
