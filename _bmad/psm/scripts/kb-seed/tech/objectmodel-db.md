@@ -341,8 +341,9 @@ Why 9.1 is silent although its `_query()` has the same `try/catch` as 8.1: since
 `DbPDO::getPDO()` builds the connection options with `array_merge($options, [...])`
 (`classes/db/DbPDO.php`). `array_merge()` renumbers integer keys, so the option values land on attributes
 0–3 instead of the intended ones: the `false` meant for `MYSQL_ATTR_MULTI_STATEMENTS` becomes
-`PDO::ATTR_ERRMODE` (attribute 3) = silent. The same code is in 9.1.0–9.1.5 and in the 9.2 branch at the
-time of writing; 9.0.x builds the options without `array_merge` `[core-gh]`. A later release may fix this,
+`PDO::ATTR_ERRMODE` (attribute 3) = silent. The same code is in every release from 9.1.0 to 9.2.2 and in the development branch (release tags read on
+2026-12-24; the 9.1.5 file is byte-identical to 9.1.4); 9.0.x builds the options without `array_merge`
+`[core-gh]`. Only 9.1.4 was executed — the other releases were read, not run. A later release may fix this,
 and then 9.x will behave like 8.1 — do not depend on either behaviour.
 
 A second measured consequence: on 9.1.4 the legacy connection **accepts stacked statements**

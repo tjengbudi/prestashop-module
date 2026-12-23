@@ -234,7 +234,8 @@ not stop — SQL injection: `UNION SELECT` and blind extraction still work.
 fails with a syntax error on 8.1.6 and **returns `true` on 9.1.4** with the constant still `false`.
 Cause: since 9.1.0 `DbPDO` merges the connection options with `array_merge()`, which renumbers the
 integer attribute keys, so the multi-statement switch never reaches PDO (details and the second effect —
-silent error mode — in [[objectmodel-db]], "Failure behaviour"). The code is the same in 9.1.0–9.1.5.
+silent error mode — in [[objectmodel-db]], "Failure behaviour"). The code is the same in every release from 9.1.0 to 9.2.2 (tags read on 2026-12-24; only 9.1.4 was
+executed), so upgrading within 9.1 or to 9.2 does not restore the protection.
 Consequence: on 9.1 an SQL injection in a module can stack `UPDATE`/`DELETE`/`INSERT` statements, so
 the "limited to reading" assumption does not hold there. Treat every injection finding as full
 read-write compromise on 9.1 and never weigh a fix as less urgent because "stacked queries are off".

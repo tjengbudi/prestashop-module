@@ -56,11 +56,12 @@
    ]
   },
   "tech/breaking-changes-9.md": {
-   "copied": "f616f1a39e63bb732ecf16028cf23cd0d9f7af85fe999c5cbb840a8d04c2a244",
+   "copied": "215055902babda66b0d76bfe40524b5a315280d34f575a4975e6cfcd55f617c1",
    "seen": [
     "ac472fc0ec2781a504e5f7ceedf216864b33b371b2b78796712f7cf74b692506",
     "3e7c93ede1f8fe0fb8e0fe9a2e944f6e4afbb77e2cc584abb5919cc4fb143f94",
-    "f616f1a39e63bb732ecf16028cf23cd0d9f7af85fe999c5cbb840a8d04c2a244"
+    "f616f1a39e63bb732ecf16028cf23cd0d9f7af85fe999c5cbb840a8d04c2a244",
+    "215055902babda66b0d76bfe40524b5a315280d34f575a4975e6cfcd55f617c1"
    ]
   },
   "tech/carrier-modules.md": {
@@ -155,9 +156,10 @@
    ]
   },
   "tech/objectmodel-db.md": {
-   "copied": "dd057e8044d0f045207fab1e21753d56f843588f463423b37952fae8822029f7",
+   "copied": "870bf61f4348fa4bff726f56f461c5788ff9e7c4f5fe23874f94ae29ff178b94",
    "seen": [
-    "dd057e8044d0f045207fab1e21753d56f843588f463423b37952fae8822029f7"
+    "dd057e8044d0f045207fab1e21753d56f843588f463423b37952fae8822029f7",
+    "870bf61f4348fa4bff726f56f461c5788ff9e7c4f5fe23874f94ae29ff178b94"
    ]
   },
   "tech/orders-cart-pricing.md": {
@@ -187,9 +189,10 @@
    ]
   },
   "tech/security.md": {
-   "copied": "06439b9ddb17ca8478f24e50d8e42adaff0ce54a5d6e3332856de7f85ab2c356",
+   "copied": "5f5c2d89aafa683b35b347084749bf38d1daf99bf8efdac9fd0971d211bd4dba",
    "seen": [
-    "06439b9ddb17ca8478f24e50d8e42adaff0ce54a5d6e3332856de7f85ab2c356"
+    "06439b9ddb17ca8478f24e50d8e42adaff0ce54a5d6e3332856de7f85ab2c356",
+    "5f5c2d89aafa683b35b347084749bf38d1daf99bf8efdac9fd0971d211bd4dba"
    ]
   },
   "tech/services-di.md": {
