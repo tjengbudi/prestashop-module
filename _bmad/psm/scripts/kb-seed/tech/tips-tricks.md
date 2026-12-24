@@ -514,9 +514,15 @@ longer afterwards; attribute-based naming appears only in 9.1. `[core] src/Prest
 → [[cron-cli-integrations]]
 
 **X10 — `Tools::displayDate()` with one argument is the portable call.** The signature is
-`($date, $id_lang = null, $full = false, $separator = null)` on 1.7.8 and `($date, $full = false)` on 8.1/9.1: an
-old three-argument call passes the language id as `$full`. `[core] classes/Tools.php`, `[native] ps_facetedsearch`
-→ [[cross-version-patterns]]
+`($date, $id_lang = null, $full = false, $separator = null)` on 1.7.8, `($date, $full = false)` on 8.1 and
+`($date, bool $full = false)` on 9.1: an old three-argument call passes its second argument as `$full`. With
+`null` there (`displayDate($d, null, true)`, the 1.7 idiom for "with time") 8.1 silently prints the short format
+and 9.1 throws a `TypeError` `[derived]` (non-nullable `bool`). The one-argument call shows the date **without
+the time**; for date and time on all three use
+`version_compare(_PS_VERSION_, '8.0.0', '>=') ? Tools::displayDate($d, true) : Tools::displayDate($d, null, true)`,
+and in a template `{dateFormat date=$d full=1}`, which core adapts itself on all three
+`[core] classes/Tools.php (dateFormat), config/smarty.config.inc.php`. `[core] classes/Tools.php`,
+`[native] ps_facetedsearch` → [[breaking-changes-8]], [[configuration-context]]
 
 **X11 — `Mail::Send()` is the stable mail API.** Same parameter list on the three versions (9.1 only changes the
 default of `$replyToName`). Swift classes exist up to 8.1 only, so never touch the transport directly.
@@ -881,7 +887,7 @@ show. "Removed in 8.1 / 9.1" means absent from that tree and later ones.
 | W15 | Building messages with `Swift_Message` / `Swift_Attachment` | Swift classes are referenced by the core only up to 8.1 `[core] classes/Mail.php` | `Mail::Send()` (X11) |
 | W16 | "Cache `Configuration::get()` results, it queries the database each time" | all configuration is loaded once per request `[core] classes/Configuration.php` | call it directly (P2) |
 | W17 | "Delete `cache/class_index.php` after adding a class to your module" | the index lives in `var/cache/<env>/class_index.php` and never covers module classes `[core] config/autoload.php` | Composer autoload + `dump-autoload` (S8, S9) |
-| W18 | `Tools::displayDate($date, $id_lang, true)` | second parameter is `$full` on 8.1/9.1 `[core] classes/Tools.php` | one-argument call, or a version switch (X10) |
+| W18 | `Tools::displayDate($date, $id_lang, true)` | second parameter is `$full` on 8.1/9.1: `null` there loses the time on 8.1 and is a `TypeError` on 9.1; a language id other than 0 or 1 throws `Invalid date` on 8.1 (`Validate::isBool`) and is coerced to `true` on 9.1 `[core] classes/Tools.php, classes/Validate.php` | one-argument call (date only), or the version switch for date and time (X10) |
 | W19 | `$cookie->isLogged()` / `$this->context->cookie->isLogged()` | `Cookie::isLogged()` and `isLoggedBack()` removed in 8.1 `[core] classes/Cookie.php` | `$this->context->customer->isLogged()` |
 | W20 | `Order::getOrderByCartId()`, `Cart::containsProduct()` | removed in 9.1 `[core] classes/order/Order.php, classes/Cart.php` | `Order::getIdByCartId()`, `Cart::getProductQuantity()` (X14) |
 | W21 | "`pSQL()` makes any value safe" | no quotes added, numeric strings untouched, tags and line breaks removed `[core] classes/db/Db.php` | quotes + `pSQL`, `(int)`, `bqSQL` (D2, D3) |
