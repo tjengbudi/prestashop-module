@@ -1,0 +1,13 @@
+# Fixture: the _bmad/config.toml of a client project that installed psm.
+[core]
+project_name = "toko-module"
+output_folder = "{project-root}/_bmad-output"
+
+[modules.psm]
+communication_language = "Indonesian, brief, simple, to the point"
+document_output_language = "English"
+psm_target_versions = "1.7.8,8.1,9.1"
+psm_flashlight_tag_map = "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx"
+psm_multistore_default = "tidak"
+psm_modules_dir = "{project-root}/modules"
+psm_reports_dir = "{project-root}/_bmad-output/psm-validate"
