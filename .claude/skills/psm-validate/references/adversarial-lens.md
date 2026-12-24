@@ -113,6 +113,9 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   sikap, lensa itu, "Multistore (shop scoping)", "Aturan peninjau", dan "Bentuk kembalian";
 - `{project-root}/_bmad/psm/memory/ecommerce/adversarial-checks.md` bila ada, sebagai
   pertanyaan tambahan — bagian yang relevan dengan lensanya;
+- `{project-root}/_bmad/psm/memory/project-index.md` bila ada: daftar pengetahuan khusus project
+  (sistem luar yang dihubungkan module, fakta toko live). Peninjau membuka file yang topiknya
+  menyentuh module dan lensanya, dan menilai module terhadapnya juga;
 - path **indeks lensanya** `adversarial.lens_index_files[<lensa>]` (dibuat `next_commands.lens_index`)
   dan perintah: mulai dari indeks itu — peta file, outline, dan titik panas lensa, semuanya
   `file:line` — lalu buka source di baris yang ditunjuk alih-alih menjelajah module dari nol;

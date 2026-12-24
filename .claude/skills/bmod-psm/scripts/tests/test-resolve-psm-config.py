@@ -403,6 +403,18 @@ def test_skills_state_language_rule():
               "pesan commit" in text or "commit messages" in text)
 
 
+def test_skills_read_project_index():
+    """Pengetahuan khusus project hanya ditemukan lewat `project-index.md`. Skill psm yang merancang,
+    mengubah, atau menilai module harus membacanya; psm-module-context hanya mencatat konteks module."""
+    for skill in sorted(RECORD.parent.parent.glob("psm-*/SKILL.md")):
+        name = skill.parent.name
+        if name == "psm-module-context":
+            continue
+        texts = [skill.read_text(encoding="utf-8")]
+        texts += [f.read_text(encoding="utf-8") for f in sorted((skill.parent / "references").glob("*.md"))]
+        check(f"indeks project: {name} membaca project-index.md", any("project-index.md" in t for t in texts))
+
+
 def main():
     for test in (
         test_full_config_all_keys,
@@ -422,6 +434,7 @@ def main():
         test_multistore_default_normalized,
         test_defaults_sync_record,
         test_skills_state_language_rule,
+        test_skills_read_project_index,
     ):
         print(f"{test.__name__}:")
         test()
