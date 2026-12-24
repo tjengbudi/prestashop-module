@@ -79,9 +79,10 @@
    ]
   },
   "tech/configuration-context.md": {
-   "copied": "48e36c8fbe4e4b14a739ac7178758fd9778617b3fbeefea33199f1ccf081424b",
+   "copied": "cd3b692e3938105fe6896534e7f5ddb96bba8725dc3d627b12f8499b71ec9a4e",
    "seen": [
-    "48e36c8fbe4e4b14a739ac7178758fd9778617b3fbeefea33199f1ccf081424b"
+    "48e36c8fbe4e4b14a739ac7178758fd9778617b3fbeefea33199f1ccf081424b",
+    "cd3b692e3938105fe6896534e7f5ddb96bba8725dc3d627b12f8499b71ec9a4e"
    ]
   },
   "tech/cron-cli-integrations.md": {

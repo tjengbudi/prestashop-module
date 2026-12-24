@@ -30,8 +30,14 @@ Evidence: everything tagged `[core]` was read in `classes/`, `config/`, `src/` o
 
 Return-value rules, identical on all three:
 
-- **Everything is a string.** `Configuration::get('PS_SHOP_ENABLE')` is `'1'`, not `1` or `true`. Cast at the
-  read site: `(int)`, `(bool)`, `(float)`.
+- **Everything loaded from the database is a string.** `Configuration::get('PS_SHOP_ENABLE')` is `'1'`, not
+  `1` or `true`. Cast at the read site: `(int)`, `(bool)`, `(float)`.
+- **In the request that wrote it, the value keeps the PHP type it was written with.** `updateValue()` ends
+  with `Configuration::set()`, which puts the value into the request cache as passed, so after
+  `updateValue('X', 0)` the same request reads `int 0`, and the next request reads `'0'`. A strict
+  comparison with a string (`=== '0'`) is therefore wrong in the writing request; the cast above covers
+  both. Read in `classes/Configuration.php` of 1.7.8.11, 8.1.6 and 9.1.4, and measured on 9.1.4
+  (2026-12-25).
 - **Missing key → the `$default` argument, which is `false`** — not `null`, not `''`. A stored SQL `NULL` is
   loaded as `''` (`loadConfiguration()` converts it), so `false` means "no row", `''` means "row with empty
   value". Test existence with `=== false`.

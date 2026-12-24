@@ -38,8 +38,12 @@ Isinya, empat bagian:
    core, order state, template mail/theme, hook yang juga dipakai module lain) dan perilakunya di
    bawah baris `Multistore:`. Bahan untuk lensa Lapis 3 dan skenario Lapis 5.
 4. **Tak teruji browser** — perilaku yang sengaja tak diuji Lapis 4 (mis. cron, webhook, batas
-   konkurensi), masing-masing dengan cara membuktikannya (Lapis 5, static, review) atau alasan
-   tak diuji. Tanpa daftar ini E2E smoke-only lolos diam-diam.
+   konkurensi), masing-masing dengan cara membuktikannya (Lapis 5, static, review, cek server)
+   atau alasan tak diuji. Tanpa daftar ini E2E smoke-only lolos diam-diam.
+   **Cek server** = perilaku tanpa hasil terlihat dan bukan keadaan DB (mis. nilai kembalian
+   sebuah method): langkah `php` di spec `tests/e2e/` yang keluar ≠ 0 bila hasilnya salah.
+   Kegagalannya vonis, tetapi runner tak menghitungnya assertion: spec itu tetap memuat satu
+   assertion terlihat, dan perilakunya didaftar di sini dengan nama spec-nya.
 
 **Kemampuan browser yang belum terbukti di runner.** *Then* yang baru muncul bila sebuah kemampuan
 browser berhasil di runner headless (clipboard, izin, unduhan, geolokasi, notifikasi) tak boleh

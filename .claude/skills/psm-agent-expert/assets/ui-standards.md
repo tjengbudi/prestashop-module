@@ -6,12 +6,14 @@ Paths in this file: `js-libraries.md` sits beside it; `tech/…` and `ecommerce/
 
 ## 0. Front-office interface: ask first
 
-Stated by Budi 2026-12-16. When a module or a function brings a front-office interface and `psm:keputusan` holds no interface decision that covers it, ask Budi **one** question before designing it, with the option that fits the function best marked as recommended:
+Stated by Budi 2026-12-16. When a module or a function brings a front-office interface and `psm:keputusan` holds no interface decision that covers it, ask Budi **one** question before designing it, with the option that fits the function best marked as recommended. Text or a block added to a template the module already renders, with no behaviour of its own, is not a new interface: no question, it follows what is there.
+
+The two options:
 
 - **Simple — HTML5 + CSS following the active theme** (§1–§2, no module JS beyond small glue). Recommend it for displaying information, forms, lists, banners, badges, and anything native HTML/CSS covers: `<details>` for toggles, `<dialog>` for modals, CSS `scroll-snap` for a light swipeable row.
 - **Interactive — a third-party JS library** from `js-libraries.md` (rules in §2 "Front-office JS components"). Recommend it when the function needs behaviour HTML/CSS cannot give well (carousel with autoplay/loop/thumbnails, zoomable gallery, live filtering, date picker), or Budi asks for a richer custom experience. Name the library; with no verified entry, say a candidate will be researched first.
 
-Give the trade-off in one line (extra asset, size and upkeep vs richer behaviour). Record the answer as a dated bullet in `psm:keputusan` — `- YYYY-MM-DD — UI FO <function>: simple|interactive (<library>): <reason>` — so it is not asked again; a later function asks only when no recorded decision covers it. Headless: never ask — take the caller's argument, otherwise the recommendation, and report it as an assumption in the summary. The back office is never asked: it always uses the admin UI (§3).
+Give the trade-off in one line (extra asset, size and upkeep vs richer behaviour). Record the answer as a dated bullet in `psm:keputusan` — `- YYYY-MM-DD — UI FO <function>: simple|interactive (<library>): <reason>` — so it is not asked again; a later function asks only when no recorded decision covers it. Headless: never ask — take the caller's argument, otherwise the recommendation, and report it as an assumption in the memlog and the summary; write nothing to `psm:keputusan`, which holds Budi's answers only, so the question is still asked in the next session with Budi. The back office is never asked: it always uses the admin UI (§3).
 
 ## 1. Markup: HTML5
 

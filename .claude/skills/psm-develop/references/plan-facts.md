@@ -35,7 +35,7 @@ uv run <skills-dir>/psm-validate/scripts/ps-fact-probe.py <module-path> \
   --config <cfg> -o <psm_reports_dir>/<module>-facts.json
 ```
 
-`--check` dulu kalau ragu bentuknya (tanpa Docker, exit 2 bila cacat). Semua fakta murni tentang core (tak butuh module terpasang) → tambah `--no-install`. Biaya: ±1 menit per versi (boot + install), detik per fakta. Image belum ada lokal = vonis `error` per fakta; tarik image hanya dengan izin (`--allow-image-pull`), sama aturannya dengan Lapis 2.
+`--check` dulu kalau ragu bentuknya (tanpa Docker, exit 2 bila cacat). Semua fakta murni tentang core (tak butuh module terpasang) → tambah `--no-install`. Biaya: ±2 menit per versi (boot + install; diukur 2026-12-25), detik per fakta. Image belum ada lokal = vonis `error` per fakta; tarik image hanya dengan izin (`--allow-image-pull`), sama aturannya dengan Lapis 2.
 
 ## Membaca vonis
 
