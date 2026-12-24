@@ -90,6 +90,15 @@ def main():
         ok &= check("arsip memuat seksi pindahan urut, berlabel",
                     "release 1.0.32" in archive and archive.index("## fitur-a") < archive.index("## Verifikasi")
                     < archive.index("## fitur-b") and "aturan tetap" not in archive)
+        first = [ln for ln in PREAMBLE.splitlines() if ln.strip()][0]
+        ok &= check("arsip dibuka salinan pembuka rencana (kutipan), sebelum seksi pindahan",
+                    res["preamble_copied"] is True and "### Plan opener at archive time" in archive
+                    and "> " + first in archive
+                    and archive.index("### Plan opener at archive time") < archive.index("## fitur-a")
+                    and arc.POINTER_MARK not in archive)
+        ok &= check("kutipan pembuka bukan seksi/penanda status baru di arsip",
+                    not any(ln.startswith("## ") and "opener" in ln.lower() for ln in archive.splitlines())
+                    and arc.quoted_preamble(["\n", "x " + arc.POINTER_MARK + "\n"]) == "")
         pj = json.loads((m / ".psm-develop-plan.json").read_text())
         aj = json.loads((m / ".psm-develop-plan.archive.json").read_text())
         ok &= check("companion .json: item pindah, verify_attempts tetap",

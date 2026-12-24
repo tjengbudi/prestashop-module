@@ -25,13 +25,19 @@ Archive files: <plan stem>.archive.md (appended, one block per run, opened by
 ({"archives": [{"date", "label", "plan", "items"}]}). The active plan gets one pointer line
 ending in '<!-- psm:plan-archive -->' at the end of its preamble.
 
+The preamble stays in the active plan (it holds the machine lines `verify_attempts:` and
+`Multistore:`), but its title and decisions describe the cycle that just closed. Each archive
+block therefore opens with a quoted copy of the preamble as it was ('Plan opener at archive
+time'), so the caller can rewrite the opener for the new cycle without losing the old one
+(`preamble_copied` in the output).
+
 Usage:
   uv run ps-plan-archive.py --plan <module-path>/.psm-develop-plan.md [--keep "<heading prefix>"]...
                             [--label "release 1.0.33"] [--whole] [--dry-run]
 
 Output JSON: {"status": archived|nothing_to_archive|open_items|no_markers, "dry_run", "plan",
   "archive", "moved_sections", "kept_sections", "moved_items", "open_items", "unknown_status",
-  "bytes_before", "bytes_after"}
+  "preamble_copied", "bytes_before", "bytes_after"}
 Exit: 0 archived or nothing to archive, 1 refused (open items / no markers without --whole),
 2 input error.
 """
@@ -83,6 +89,18 @@ def with_pointer(preamble, archive_name):
     return (body + "\n\n" if body else "") + pointer + "\n"
 
 
+def quoted_preamble(preamble):
+    """The plan opener as a blockquote for the archive block ('' when it holds nothing but the pointer)."""
+    lines = [ln.rstrip("\n") for ln in preamble if POINTER_MARK not in ln]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return ""
+    return "### Plan opener at archive time\n\n" + "\n".join(("> " + ln).rstrip() for ln in lines) + "\n\n"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Archive the closed part of a psm plan.", epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -110,7 +128,8 @@ def main(argv=None):
     kept = [(h, lines) for h, lines in sections if keep(h)]
     out = {"status": None, "dry_run": a.dry_run, "plan": str(plan), "archive": str(archive_md),
            "moved_sections": len(moved), "kept_sections": [h for h, _ in kept], "moved_items": 0,
-           "open_items": open_items, "unknown_status": unknown, "bytes_before": len(text.encode()),
+           "open_items": open_items, "unknown_status": unknown, "preamble_copied": False,
+           "bytes_before": len(text.encode()),
            "bytes_after": len(text.encode())}
 
     def emit(code):
@@ -146,9 +165,11 @@ def main(argv=None):
     out["moved_items"] = len(json_items_moved)
 
     now = datetime.now()
+    opener = quoted_preamble(preamble)
+    out["preamble_copied"] = bool(opener)
     new_text = with_pointer(preamble, archive_md.name) + "".join("".join(lines) for _, lines in kept)
     block = (f"<!-- psm:plan-archive date={now:%Y-%m-%dT%H:%M} label=\"{a.label}\" from={plan.name} -->\n"
-             f"# Archived {now:%Y-%m-%d} — {a.label}\n\n" + "".join("".join(lines) for _, lines in moved))
+             f"# Archived {now:%Y-%m-%d} — {a.label}\n\n" + opener + "".join("".join(lines) for _, lines in moved))
     old_archive = archive_md.read_text(encoding="utf-8") if archive_md.is_file() else ""
     archive_text = (old_archive.rstrip("\n") + "\n\n" if old_archive.strip() else "") + block.rstrip("\n") + "\n"
     out.update(status="archived", bytes_after=len(new_text.encode()))
