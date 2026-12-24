@@ -41,6 +41,18 @@ Isinya, empat bagian:
    konkurensi), masing-masing dengan cara membuktikannya (Lapis 5, static, review) atau alasan
    tak diuji. Tanpa daftar ini E2E smoke-only lolos diam-diam.
 
+**Kemampuan browser yang belum terbukti di runner.** *Then* yang baru muncul bila sebuah kemampuan
+browser berhasil di runner headless (clipboard, izin, unduhan, geolokasi, notifikasi) tak boleh
+bersandar pada asumsi `(belum terverifikasi)`: langkah itu bisa merah pada kode yang benar, lalu
+dirute sebagai cacat padahal bukan. Pilih satu dan tulis di skenarionya:
+- *Then* dinyatakan atas hal yang terlihat tanpa kemampuan itu (mis. tombol ada dan membawa nilai
+  yang akan disalin di penanda milik module);
+- skenario menjalankan jalur cadangan yang tak butuh kemampuan itu, dan menyebut cara
+  memaksanya dengan aksi yang ada di `ps-e2e-run.py --help`;
+- perilakunya pindah ke **Tak teruji browser**, beserta cara membuktikannya.
+Asumsi selector core (butir 2.3) tetap boleh: itu salah alamat yang ketahuan di percobaan pertama,
+bukan kemampuan yang tak ada.
+
 Skenario menyatakan **apa** yang dicek (*Then*); spec JSON memegang **cara** mengeceknya. Patokan
 ini yang dipakai `<skills-dir>/psm-validate/references/failure-routing.md` untuk membedakan
 perbaikan `spec` (cara) dari `desain` (apa).
