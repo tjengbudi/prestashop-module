@@ -50,6 +50,10 @@ dirute sebagai cacat padahal bukan. Pilih satu dan tulis di skenarionya:
 - skenario menjalankan jalur cadangan yang tak butuh kemampuan itu, dan menyebut cara
   memaksanya dengan aksi yang ada di `ps-e2e-run.py --help`;
 - perilakunya pindah ke **Tak teruji browser**, beserta cara membuktikannya.
+Apa pun pilihannya, bila perilaku itu dijalankan skrip, sisakan satu *Then* yang merah bila
+skripnya tak termuat atau handler-nya tak jalan: nyatakan atas penanda milik module yang dipasang
+skrip pada hasil mana pun (mis. sesudah klik, atribut `data-<module>-copy-state` terpasang, apa
+pun isinya). Tanpa itu skenario tetap hijau pada module yang skripnya tak pernah termuat.
 Asumsi selector core (butir 2.3) tetap boleh: itu salah alamat yang ketahuan di percobaan pertama,
 bukan kemampuan yang tak ada.
 
