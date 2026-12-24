@@ -824,6 +824,10 @@ class CleanSvc {
                    test_zipignore_scans_all_without_zipignore,
                    test_zipignore_filters_index_php_check_in_dev_dirs,
                    test_legacy_bo_controller_methods_not_called_on_9,
+                   test_guarded_occurrences_become_warnings,
+                   test_guard_only_file_passes_and_trap_rules_ignore_symbol_guards,
+                   test_admin_controller_l_is_fatal_on_9,
+                   test_guard_helpers,
                    test_ruleset_text_contract,
                    test_scan_cache_blanks_each_file_once,
                    test_blank_comments_quote_edges):
@@ -899,6 +903,263 @@ def test_zipignore_filters_index_php_check_in_dev_dirs(tmp_path):
 
 
 BO_SRC = "<?php\nclass %s extends %s {\n%s}\n"
+
+
+
+# --- Penjaga versi/fitur: kemunculan yang terbukti tak jalan di versi target ------------------
+# Tiap baris: (kode, harapan di 9.1) — "error", "guarded", atau None (tak dilaporkan aturan ini).
+GUARD_LINES = [
+    ("class GuardCases {", None),
+    ("  public function ok($c) {", None),
+    ("    if (method_exists($c, 'addJquery')) {", None),
+    ("      $c->addJquery();", "guarded"),
+    ("    }", None),
+    ("    if (method_exists('Tools', 'displayPrice'))", None),
+    ("      echo Tools::displayPrice(1);", "guarded"),
+    ("    echo method_exists('Tools', 'displayPrice') ? Tools::displayPrice(2) : 'x';", "guarded"),
+    ("    $ok = method_exists('Tools', 'displayPrice') && Tools::displayPrice(3);", "guarded"),
+    ("    if (!method_exists('Tools', 'displayPrice')) {", None),
+    ("      echo 'new';", None),
+    ("    } else {", None),
+    ("      echo Tools::displayPrice(4);", "guarded"),
+    ("    }", None),
+    ("    if (version_compare(_PS_VERSION_, '9.0.0', '<')) { echo Tools::displayPrice(5); }", "guarded"),
+    ("    if (version_compare(_PS_VERSION_, '9.0.0') < 0) { echo Tools::displayPrice(6); }", "guarded"),
+    ("    if (version_compare('9.0.0', _PS_VERSION_, '>')) { echo Tools::displayPrice(7); }", "guarded"),
+    ("    if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {", None),
+    ("      echo 'new';", None),
+    ("    } elseif (true) {", None),
+    ("      echo Tools::displayPrice(8);", "guarded"),
+    ("    }", None),
+    ("    if (!version_compare(_PS_VERSION_, '9.0.0', '>=')) { echo Tools::displayPrice(20); }", "guarded"),
+    ("    echo !method_exists('Tools', 'displayPrice') ? 'new' : Tools::displayPrice(24);", "guarded"),
+    ("  }", None),
+    ("  public function bad() {", None),
+    ("    if (version_compare(_PS_VERSION_, '9.0.0', '>=')) { echo Tools::displayPrice(9); }", "error"),
+    ("    if (!method_exists('Tools', 'displayPrice')) { echo Tools::displayPrice(10); }", "error"),
+    ("    if (method_exists('Tools', 'displayPrice') || true) { echo Tools::displayPrice(11); }", "error"),
+    ("    if (method_exists('Tools', 'encrypt')) { echo Tools::displayPrice(12); }", "error"),
+    ("    if (method_exists('Tools', 'displayPrice') === false) { echo Tools::displayPrice(13); }", "error"),
+    ("    if (!(version_compare(_PS_VERSION_, '9.0.0', '<'))) { echo Tools::displayPrice(14); }", "error"),
+    ("    if (version_compare(_PS_VERSION_, '9.1.3', '<')) { echo Tools::displayPrice(15); }", "error"),
+    ("    echo method_exists('Tools', 'getContextLocale') ? 'y' : Tools::displayPrice(16);", "error"),
+    ("    if (method_exists('Tools', 'displayPrice')) { $a = 1; }", None),
+    ("    echo Tools::displayPrice(17);", "error"),
+    ("    $s = \"if (method_exists('Tools', 'displayPrice')) {\";", None),
+    ("    echo Tools::displayPrice(18);", "error"),
+    ("    if (version_compare(_PS_VERSION_, '9.0.0', '<')) { return; }", None),
+    ("    echo Tools::displayPrice(19);", "error"),
+    ("    $x = [method_exists('Tools', 'displayPrice'), Tools::displayPrice(21)];", "error"),
+    ("    echo method_exists('Tools', 'displayPrice') ? 'y' : Tools::displayPrice(22);", "error"),
+    ("    if (!Tools::displayPrice(23) && method_exists('Tools', 'displayPrice')) { $a = 2; }", "error"),
+    ("  }", None),
+    ("}", None),
+]
+
+
+def _by_kind(report, rid, ver, file):
+    """({baris error}, {baris dijaga}) satu aturan di satu versi & file."""
+    plain, guarded = set(), set()
+    for f in report["versions"][ver]["findings"]:
+        if f["id"] != rid:
+            continue
+        for o in f["occurrences"]:
+            if o["file"] == file:
+                (guarded if f.get("guarded") else plain).add(o["line"])
+    return plain, guarded
+
+
+def test_guarded_occurrences_become_warnings(tmp_path):
+    """Panggilan di balik cek versi/fitur yang BENAR arahnya turun ke warning; yang meragukan tetap error.
+
+    Kasus nyata: `if (method_exists($c, 'addJquery')) { $c->addJquery(); }` dilaporkan error untuk
+    target 9 dan menjatuhkan `ready`, padahal baris itu tak dieksekusi di 9.
+    """
+    d = make_module(tmp_path, "guardmod", GOOD_MAIN)
+    rel = "src/GuardCases.php"
+    (d / "src").mkdir()
+    (d / "src" / "index.php").write_text("<?php")
+    (d / rel).write_text("<?php\n" + "\n".join(code for code, _ in GUARD_LINES) + "\n", encoding="utf-8")
+    report, rc = run_scan(d, CASE_VERSIONS)
+    want_err = {i for i, (_, w) in enumerate(GUARD_LINES, 2) if w == "error"}
+    want_grd = {i for i, (_, w) in enumerate(GUARD_LINES, 2) if w == "guarded"}
+    got_err, got_grd = set(), set()
+    for rid in ("mth-tools-displayprice", "mth-controller-addjquery"):
+        e, g = _by_kind(report, rid, "9.1", rel)
+        got_err |= e
+        got_grd |= g
+    assert got_err == want_err, f"error: lebih {sorted(got_err - want_err)}, kurang {sorted(want_err - got_err)}"
+    assert got_grd == want_grd, f"dijaga: lebih {sorted(got_grd - want_grd)}, kurang {sorted(want_grd - got_grd)}"
+    v = report["versions"]["9.1"]
+    guarded_entries = [f for f in v["findings"] if f.get("guarded")]
+    assert guarded_entries and all(f["severity"] == "warning" and f["rule_severity"] == "error"
+                                   and all("guard" in o for o in f["occurrences"]) for f in guarded_entries)
+    assert v["errors"] == sum(1 for f in v["findings"] if f["severity"] == "error") and rc == 1
+    for ver in ("1.7.8", "8.1"):
+        assert _by_kind(report, "mth-tools-displayprice", ver, rel) == (set(), set()), ver
+
+
+def test_guard_only_file_passes_and_trap_rules_ignore_symbol_guards(tmp_path):
+    """Module yang semua panggilan lamanya dijaga lolos (0 error); jebakan lintas versi tetap error.
+
+    `Db::getRow()` ada di semua versi, jadi `method_exists('Db', 'getRow')` tak membuktikan apa pun
+    untuk `db-getrow-with-limit`; penjaga VERSI tetap berlaku di sana (kode memang tak jalan).
+    Aturan yang menilai versi LAMA (`api-theme-getdefaulttheme`: 1.7/8) dijaga ke arah sebaliknya.
+    """
+    d = make_module(tmp_path, "guardok", GOOD_MAIN)
+    (d / "src").mkdir()
+    (d / "src" / "index.php").write_text("<?php")
+    (d / "src" / "Ok.php").write_text("\n".join([
+        "<?php",
+        "class Ok {",
+        "  public function a($c) {",
+        "    if (method_exists($c, 'addJquery')) { $c->addJquery(); }",
+        "    if (version_compare(_PS_VERSION_, '9.1.0', '>=')) {",
+        "      return \\PrestaShop\\PrestaShop\\Core\\Addon\\Theme\\Theme::getDefaultTheme();",
+        "    }",
+        "    $hooks = ['displayHeader'];",
+        "    if (version_compare(_PS_VERSION_, '9.0.0', '<')) {",
+        "      $hooks[] = 'actionAdminLoginControllerLoginAfter';",
+        "    }",
+        "    return $hooks;",
+        "  }",
+        "  public function hookActionAdminLoginControllerLoginAfter($params) {}",
+        "}", ""]), encoding="utf-8")
+    report, rc = run_scan(d, CASE_VERSIONS)
+    assert rc == 0 and all(v["errors"] == 0 for v in report["versions"].values()), \
+        {k: [(f["id"], f["severity"]) for f in v["findings"]] for k, v in report["versions"].items()}
+    assert _by_kind(report, "hook-admin-login", "9.1", "src/Ok.php") == (set(), {10, 14})
+    assert _by_kind(report, "api-theme-getdefaulttheme", "1.7.8", "src/Ok.php") == (set(), {6})
+    assert _by_kind(report, "api-theme-getdefaulttheme", "9.1", "src/Ok.php") == (set(), set())
+
+    # Hook yang registrasinya TAK semuanya dijaga: definisi method tetap error.
+    (d / "src" / "Ok.php").write_text("\n".join([
+        "<?php",
+        "class Ok {",
+        "  public function a() {",
+        "    return ['actionAdminLoginControllerLoginAfter'];",
+        "  }",
+        "  public function hookActionAdminLoginControllerLoginAfter($params) {}",
+        "}", ""]), encoding="utf-8")
+    report, rc = run_scan(d, CASE_VERSIONS)
+    assert rc == 1 and _by_kind(report, "hook-admin-login", "9.1", "src/Ok.php") == ({4, 6}, set())
+
+    # Satu registrasi dijaga, satu tidak: definisi method tetap error (semua harus dijaga).
+    (d / "src" / "Ok.php").write_text("\n".join([
+        "<?php",
+        "class Ok {",
+        "  public function a() {",
+        "    $h = ['actionAdminLoginControllerLoginAfter'];",
+        "    if (version_compare(_PS_VERSION_, '9.0.0', '<')) { $h[] = 'actionAdminLoginControllerLoginAfter'; }",
+        "    return $h;",
+        "  }",
+        "  public function hookActionAdminLoginControllerLoginAfter($params) {}",
+        "}", ""]), encoding="utf-8")
+    report, rc = run_scan(d, CASE_VERSIONS)
+    assert rc == 1 and _by_kind(report, "hook-admin-login", "9.1", "src/Ok.php") == ({4, 8}, {5})
+
+    (d / "src" / "Ok.php").write_text("\n".join([
+        "<?php",
+        "class Ok {",
+        "  public function a() {",
+        "    if (method_exists('Db', 'getRow')) {",
+        "      return Db::getInstance()->getRow('SELECT 1 AS a LIMIT 1');",
+        "    }",
+        "    if (version_compare(_PS_VERSION_, '8.0.0', '<')) {",
+        "      return Db::getInstance()->getRow('SELECT 1 AS a LIMIT 1');",
+        "    }",
+        "  }",
+        "}", ""]), encoding="utf-8")
+    report, rc = run_scan(d, CASE_VERSIONS)
+    assert rc == 1
+    assert _by_kind(report, "db-getrow-with-limit", "9.1", "src/Ok.php") == ({5}, {8})
+    assert _by_kind(report, "db-getrow-with-limit", "1.7.8", "src/Ok.php") == ({5, 8}, set())
+
+    # `symbol_guard: false` (atau kind smarty) mematikan penjaga simbol satu aturan; selain itu ia berlaku.
+    (d / "src" / "Ok.php").write_text("\n".join([
+        "<?php",
+        "class Ok {",
+        "  public function a() {",
+        "    if (method_exists('Foo', 'gone')) { return Foo::gone(); }",
+        "    if (method_exists('Foo', 'trap')) { return Foo::trap(); }",
+        "    if (method_exists('Foo', 'tplish')) { return Foo::tplish(); }",
+        "    if (method_exists('\\\\PrestaShop\\\\PrestaShop\\\\Core\\\\Addon\\\\Theme\\\\Theme', 'getDefaultTheme')) {",
+        "      return \\PrestaShop\\PrestaShop\\Core\\Addon\\Theme\\Theme::getDefaultTheme();",
+        "    }",
+        "  }",
+        "}", ""]), encoding="utf-8")
+    extra = tmp_path / "extra.json"
+    extra.write_text(json.dumps({"removed_classes_methods": [
+        {"id": "x-gone", "severity": "error", "affects": ["9"], "kind": "method",
+         "pattern": "\\bFoo::gone\\s*\\(", "message": "m", "fix": "f"},
+        {"id": "x-trap", "severity": "error", "affects": ["9"], "kind": "method", "symbol_guard": False,
+         "pattern": "\\bFoo::trap\\s*\\(", "message": "m", "fix": "f"}],
+        "smarty": [
+        {"id": "x-kind", "severity": "error", "affects": ["9"], "kind": "smarty", "files": ["*.php"],
+         "pattern": "\\bFoo::tplish\\s*\\(", "message": "m", "fix": "f"}]}), encoding="utf-8")
+    report, rc = run_scan(d, CASE_VERSIONS, ["--extra-rules", str(extra)])
+    assert _by_kind(report, "x-gone", "9.1", "src/Ok.php") == (set(), {4})
+    assert _by_kind(report, "x-trap", "9.1", "src/Ok.php") == ({5}, set())
+    assert _by_kind(report, "x-kind", "9.1", "src/Ok.php") == ({6}, set())   # kind smarty: tanpa penjaga simbol
+    assert _by_kind(report, "api-theme-getdefaulttheme", "8.1", "src/Ok.php") == (set(), {8})
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"removed_classes_methods": [
+        {"id": "x-bad", "severity": "error", "affects": ["9"], "kind": "method", "symbol_guard": "no",
+         "pattern": "x", "message": "m"}]}), encoding="utf-8")
+    p = subprocess.run(["uv", "run", str(SCAN), str(d), "--versions", "9.1", "--extra-rules", str(bad)],
+                       capture_output=True, text=True)
+    assert p.returncode == 2 and "symbol_guard" in p.stderr
+
+
+def test_admin_controller_l_is_fatal_on_9(tmp_path):
+    """mth-admincontroller-l: `$this->l()` di controller admin yang tak punya `l()` sendiri.
+
+    Source: `AdminController::l()` ada di 1.7.8.11 & 8.1.6, tak ada di 9.1.4;
+    `ModuleAdminController::l()` hanya di 8.1.6; `ModuleFrontController::l()` ada di ketiganya.
+    """
+    d = make_module(tmp_path, "lmod", GOOD_MAIN)
+    admin = d / "controllers" / "admin"
+    front = d / "controllers" / "front"
+    for folder in (d / "controllers", admin, front):
+        folder.mkdir()
+        (folder / "index.php").write_text("<?php")
+    body = "{\n  public function initContent() { $this->content = $this->l('Hello'); }\n%s}\n"
+    own = "  protected function l($string, $class = null) { return $this->module->l($string, get_class($this)); }\n"
+    (admin / "AdminLmodPlainController.php").write_text(
+        "<?php\nclass AdminLmodPlainController extends ModuleAdminController\n" + body % "")
+    (admin / "AdminLmodOwnController.php").write_text(
+        "<?php\nclass AdminLmodOwnController extends ModuleAdminController\n" + body % own)
+    (admin / "AdminLmodChildController.php").write_text(
+        "<?php\nclass AdminLmodChildController extends LmodBaseAdmin\n" + body % "")
+    (front / "show.php").write_text(
+        "<?php\nclass LmodShowModuleFrontController extends ModuleFrontController\n" + body % "")
+    report, rc = run_scan(d, CASE_VERSIONS)
+    assert _occ_files(report, "mth-admincontroller-l", "9.1") == ["controllers/admin/AdminLmodPlainController.php"]
+    assert rc == 1 and report["versions"]["9.1"]["errors"] == 1
+    for ver in ("1.7.8", "8.1"):
+        assert _occ_files(report, "mth-admincontroller-l", ver) == [], ver
+
+
+def test_guard_helpers(tmp_path):
+    """Batas versi target, arah `version_compare`, dan pengosongan string (panjang tetap)."""
+    m = _scan_mod
+    assert m.target_bounds("9.1") == ((9, 1, 0, 0), (9, 1, 99999, 99999))
+    assert m.target_bounds("1.7.8") == ((1, 7, 8, 0), (1, 7, 8, 99999))
+
+    def truth(expr, target):
+        return m._version_truth(m._VERSION_GUARD.search(expr), m.target_bounds(target))
+    assert truth("version_compare(_PS_VERSION_, '9.0.0', '<')", "9.1") is False
+    assert truth("version_compare(_PS_VERSION_, '9.0.0', '<')", "8.1") is True
+    assert truth("version_compare(_PS_VERSION_, '8.0.0', 'ge')", "1.7.8") is False
+    assert truth("version_compare('9.0.0', _PS_VERSION_, '<=')", "9.1") is True
+    assert truth("version_compare(_PS_VERSION_, '9.0.0') >= 0", "9.1") is True
+    assert truth("version_compare(_PS_VERSION_, '9.1.3', '<')", "9.1") is None      # patch tak diketahui
+    assert truth("version_compare(_PS_VERSION_, '9.1.3', '<')", "8.1") is True
+    assert truth("version_compare('1.0', '2.0', '<')", "9.1") is None               # bukan soal versi PS
+    src = "$a = 'x { y'; $b = \"} ; \\\" {\"; if (1) { }"
+    blank = m.blank_strings(src)
+    assert len(blank) == len(src) and blank.count("{") == 1 and blank.count("}") == 1
+    assert m.blank_strings("no strings {}") == "no strings {}"
 
 
 def _methods(*names):

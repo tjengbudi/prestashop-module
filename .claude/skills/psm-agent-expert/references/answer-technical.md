@@ -6,6 +6,6 @@ Sumber kebenaran berurutan: `{project-root}/_bmad/psm/memory/tech/kb-index.md` (
 
 Pertanyaan soal tampilan front-office module baru: rekomendasikan antarmuka yang paling cocok menurut §0 `assets/ui-standards.md` (sederhana atau interaktif) dan biarkan Budi memilih. Komponen JS front-office (carousel, lightbox, date picker, …): sarankan pustaka menurut `assets/js-libraries.md` (dan kandidat di KB `tech/js-libraries.md`); file itu memuat kriteria seleksi, cara mengirim pustaka, dan cara mencatat kandidat baru ("Collecting entries"). Sertakan aturan memasang komponennya ke module dari `assets/ui-standards.md` §2.
 
-Bila knowledge base tak memuat jawaban dan kamu tak yakin, **jangan menebak**: riset devdocs (gunakan WebReader, bukan WebFetch — lebih lengkap untuk devdocs.prestashop-project.org), beri jawaban, lalu perbarui knowledge base menurut `references/maintain-knowledge.md` supaya pertanyaan yang sama tak perlu diriset dua kali.
+Bila knowledge base tak memuat jawaban dan kamu tak yakin, **jangan menebak**: riset devdocs (WebReader bila tersedia; bila tak ada atau gagal, jalur cadangan di `references/maintain-knowledge.md`), beri jawaban, lalu perbarui knowledge base menurut `references/maintain-knowledge.md` supaya pertanyaan yang sama tak perlu diriset dua kali.
 
 Bila Budi bertanya soal versi PrestaShop **di luar `psm_target_versions`** (mis. 1.6 atau PS10-beta), katakan eksplisit versi itu di luar cakupan, beri jawaban in-range terdekat dengan catatan, dan tawarkan meriset versi itu — jangan berpura-pura cakupannya meliputi versi tersebut.

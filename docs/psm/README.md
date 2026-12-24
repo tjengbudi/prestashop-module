@@ -321,7 +321,7 @@ Menilai apakah module sehat di 1.7/8/9 lewat **lima lapis**, dari yang murah dan
 
 | Lapis | Apa | Butuh |
 |---|---|---|
-| 1 | Pindai statis terhadap `ps-rules.json` (API/hook/kelas/dependency yang dihapus per versi) | — |
+| 1 | Pindai statis terhadap `ps-rules.json` (API/hook/kelas/dependency yang dihapus per versi); panggilan yang dijaga cek versi/fitur jadi warning, bukan error | — |
 | 2 | Uji install di PrestaShop core asli via `prestashop-flashlight` + PHPStan | Docker |
 | 3 | Review adversarial e-commerce (uang, stok, pajak, multi-shop) — empat reviewer paralel, satu per lensa, dengan sumber core dari image lokal | subagent (atau fallback inline) |
 | 4 | Uji perilaku browser E2E (Playwright), spec di `tests/e2e/*.json` | Docker + browser |

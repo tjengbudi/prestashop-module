@@ -1,7 +1,7 @@
 {
   "_meta": {
     "description": "Aturan kompatibilitas module PrestaShop lintas versi, di-embed agar psm-validate akurat tanpa knowledge base. Sumber: devdocs.prestashop-project.org (core-updates 8.0/9.0/9.1), validator.prestashop.com/changelog, flashlight README. Batas versi, nama API dan pengganti di tiap rule dicek terhadap source core 1.7.8.11, 8.1.6 dan 9.1.4 — bila dokumen dan source berbeda, source yang dipakai.",
-    "schema": "Setiap rule: id, severity (error|warning — HANYA dua ini; ps-aggregate memblok pada error, menghitung warning, dan menolak token lain), affects (daftar KEY VERSI terpengaruh: MAJOR KEY 1.7 | 8 | 9, atau MINOR KEY satu tingkat di bawahnya spt '9.1'/'8.2' untuk perilaku yang beda antar-minor — patch spt '9.1.4' TAK pernah cocok. Minor key berarti SEJAK minor itu dalam major yang sama: rule affects ['9.1'] menyala untuk target 9.1 dan 9.2, tidak untuk 9.0. Ia hanya menyala bila versi target menyebut minor-nya: tak dinilai untuk target '9', dan ps-static-scan melaporkan itu di minor_rules_skipped supaya cakupan yang hilang tak terbaca bersih), kind (dependency|class|method|hook|constant|function|structure|smarty|compliancy), message, fix, files (daftar glob, opsional; __MAIN__ = main module file). Rule pola: pattern (regex dicocokkan ke isi file; negate_pattern opsional) — wajib untuk kind selain structure|compliancy. Rule struktural (kind structure|compliancy dirutekan ke scan_structure_rule): expect salah satu dari present (juga butuh pattern) | index_php_each_dir | composer_prepend_autoloader_false | compliancy_covers_target. Aturan tambahan dari knowledge base diteruskan lewat --extra-rules (MENAMBAH); ps-static-scan menolak pelanggaran skema dgn exit 2."
+    "schema": "Setiap rule: id, severity (error|warning — HANYA dua ini; ps-aggregate memblok pada error, menghitung warning, dan menolak token lain), affects (daftar KEY VERSI terpengaruh: MAJOR KEY 1.7 | 8 | 9, atau MINOR KEY satu tingkat di bawahnya spt '9.1'/'8.2' untuk perilaku yang beda antar-minor — patch spt '9.1.4' TAK pernah cocok. Minor key berarti SEJAK minor itu dalam major yang sama: rule affects ['9.1'] menyala untuk target 9.1 dan 9.2, tidak untuk 9.0. Ia hanya menyala bila versi target menyebut minor-nya: tak dinilai untuk target '9', dan ps-static-scan melaporkan itu di minor_rules_skipped supaya cakupan yang hilang tak terbaca bersih), kind (dependency|class|method|hook|constant|function|structure|smarty|compliancy), message, fix, files (daftar glob, opsional; __MAIN__ = main module file). Rule pola: pattern (regex dicocokkan ke isi file per baris, wajib untuk kind selain structure|compliancy; negate_pattern opsional = baris yang juga cocok pola ini dilewati; file_must_match / file_must_not_match opsional = regex atas isi file tanpa komentar, aturan hanya menilai file yang memuat / tak memuat pola itu). Kemunculan di file PHP yang terbukti dijaga cek versi/fitur (`version_compare(_PS_VERSION_, ...)`, `method_exists`, `class_exists`, `defined`, ...) untuk versi yang dipindai dilaporkan sebagai warning ber-`guarded: true`, bukan error; penjaga versi berlaku untuk semua rule pola, penjaga simbol untuk semua kecuali kind smarty dan rule ber-`symbol_guard: false` (simbolnya ada di semua versi dan tetap bermasalah, mis. db-getrow-with-limit). Rule struktural (kind structure|compliancy dirutekan ke scan_structure_rule): expect salah satu dari present (juga butuh pattern) | index_php_each_dir | composer_prepend_autoloader_false | compliancy_covers_target. Aturan tambahan dari knowledge base diteruskan lewat --extra-rules (MENAMBAH); ps-static-scan menolak pelanggaran skema dgn exit 2."
   },
   "forbidden_dependencies_ps9": [
     {
@@ -432,6 +432,18 @@
       "pattern": "\\bcontroller->(?:add|remove)Media\\s*\\(",
       "message": "FrontController::addMedia() dan removeMedia() dihapus di PrestaShop 8. Di 1.7.8 keduanya sudah kosong ('has no effect in PrestaShop 1.7 theme'). Aturan ini hanya mencocokkan penerima bernama `controller`.",
       "fix": "`registerStylesheet($id, $relativePath, $params)` / `registerJavascript($id, $relativePath, $params)` dan `unregisterStylesheet($id)` / `unregisterJavascript($id)` — ada di FrontController 1.7.8, 8.1 dan 9.1. Di back office: `addCSS()` / `addJS()`."
+    },
+    {
+      "id": "mth-admincontroller-l",
+      "severity": "error",
+      "affects": ["9"],
+      "kind": "method",
+      "files": ["*.php"],
+      "pattern": "\\$this->l\\s*\\(",
+      "file_must_match": "class\\s+\\w+\\s+extends\\s+\\\\?(?:Module)?AdminController\\b",
+      "file_must_not_match": "function\\s+l\\s*\\(",
+      "message": "`$this->l()` di admin controller fatal di PrestaShop 9 ('Call to undefined method'): `AdminController::l()` ada di 1.7.8 & 8.1 dan dihapus di 9, `ModuleAdminController::l()` hanya ada di 8.1. Aturan ini hanya menilai file yang class-nya langsung `extends ModuleAdminController`/`AdminController` dan tak mendefinisikan `l()` sendiri.",
+      "fix": "`$this->module->l('Teks', 'AdminNamaController')` — `Module::l($string, $specific)` ada di 1.7.8, 8.1 dan 9.1; argumen kedua = nama class controller, supaya kunci terjemahan lama (`<{module}prestashop>adminnamacontroller_<md5>`) tetap dipakai. Atau definisikan sekali di controller: `protected function l($string, $class = null, $addslashes = false, $htmlentities = true) { return $this->module->l($string, get_class($this)); }`. Sistem baru: `$this->trans('Teks', [], 'Modules.Namamodule.Admin')` (KB `tech/translations.md`)."
     }
   ],
   "removed_hooks": [
@@ -668,6 +680,7 @@
       "affects": ["1.7", "8", "9"],
       "kind": "method",
       "files": ["*.php"],
+      "symbol_guard": false,
       "pattern": "->get(?:Row|Value)\\s*\\((?:(?i:.*\\blimit\\s+[\\d'\\\"$({])|.*->limit\\s*\\()",
       "negate_pattern": "(?i)\\(\\s*select\\b.*\\blimit\\b",
       "message": "Db::getRow()/getValue() selalu menambahkan ' LIMIT 1' sendiri (1.7.8/8.1/9.1) — SQL atau DbQuery yang sudah ber-LIMIT jadi '... LIMIT 1 LIMIT 1' dan query gagal. Yang terjadi sesudahnya beda per versi: di 1.7.8 (PHP 7) dan 9.1 hasilnya false diam-diam (sama dengan 'tak ada baris'); di 8.1 (PHP 8, PDO mode exception) `DbPDO::_query()` melempar PrestaShopException. 9.1 diam hanya karena `DbPDO::getPDO()`-nya menggabung opsi koneksi dengan `array_merge()` — kunci integer dinomori ulang sehingga `false` jatuh ke `PDO::ATTR_ERRMODE` — jadi rilis 9.x berikutnya bisa melempar seperti 8.1. Dengan `_PS_MODE_DEV_` aktif (`_PS_DEBUG_SQL_` mengikutinya) semua versi melempar.",

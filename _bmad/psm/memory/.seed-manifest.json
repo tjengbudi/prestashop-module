@@ -131,10 +131,11 @@
    ]
   },
   "tech/hooks.md": {
-   "copied": "2ed009daf88e0628172d0f0da75d0b00eba231f57c09113523439455c020fdcb",
+   "copied": "fbe799ce60ef13748bff6f9f2adf7875fb4fee2a5dc412bd564263cf3619fba6",
    "seen": [
     "c426e40925ce103db10ca68db8726f44a89d0baa1263062d0cc96ffa204ac95c",
-    "2ed009daf88e0628172d0f0da75d0b00eba231f57c09113523439455c020fdcb"
+    "2ed009daf88e0628172d0f0da75d0b00eba231f57c09113523439455c020fdcb",
+    "fbe799ce60ef13748bff6f9f2adf7875fb4fee2a5dc412bd564263cf3619fba6"
    ]
   },
   "tech/kb-index.md": {
@@ -233,12 +234,13 @@
    ]
   },
   "tech/validator-rules.md": {
-   "copied": "9b9811c119a10e3ed3f2c1cf9de2a571f24015e71c8aa107f8438b2bd0daa520",
+   "copied": "9c45e30344ff57d31f880b915586ad7a3e8616b0109dc8dfef52febc7daa4249",
    "seen": [
     "069dd223d75f29f2fb44cb3cc7ec53d241b3274685439037d613ccb4a738a757",
     "cd55256e0f888acdc085d2c2e1534a5abe388d7a7baa73e90b02d4a4b968500d",
     "17570380ab3c8bbf07176f151d678583577591b75cc18195544b5cfb5c93b269",
-    "9b9811c119a10e3ed3f2c1cf9de2a571f24015e71c8aa107f8438b2bd0daa520"
+    "9b9811c119a10e3ed3f2c1cf9de2a571f24015e71c8aa107f8438b2bd0daa520",
+    "9c45e30344ff57d31f880b915586ad7a3e8616b0109dc8dfef52febc7daa4249"
    ]
   },
   "tech/webservice-api.md": {

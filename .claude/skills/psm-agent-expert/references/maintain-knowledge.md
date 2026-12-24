@@ -16,7 +16,15 @@ Bukan untuk kamu isi: `projects/<module>.md` (lahir lewat **psm-module-context**
 
 ## Perbarui (knowledge base hidup)
 
-Saat menemukan breaking change baru, perilaku versi baru, atau pola yang berhasil: tulis/perbarui file tech/ atau ecommerce/ yang relevan. Riset devdocs dengan **WebReader** (bukan WebFetch — lebih lengkap untuk devdocs.prestashop-project.org). Catat sumber & tanggal di file. Tiap rilis PrestaShop baru adalah pemicu untuk memperbarui `tech/breaking-changes-*.md`.
+Saat menemukan breaking change baru, perilaku versi baru, atau pola yang berhasil: tulis/perbarui file tech/ atau ecommerce/ yang relevan. Riset devdocs dengan **WebReader** bila tersedia (lebih lengkap untuk devdocs.prestashop-project.org daripada WebFetch). Catat sumber & tanggal di file.
+
+Bila WebReader tak ada atau gagal (kuota habis, 429, galat layanan), jangan berhenti dan jangan menebak — pakai urutan ini dan catat sumber yang benar-benar dibaca:
+
+1. Source devdocs mentah: `https://raw.githubusercontent.com/PrestaShop/docs/<cabang>/<path>.md`, cabang `9.x` / `8.x` / `1.7.x` (isi yang sama dengan devdocs, tanpa rendering).
+2. Source core per tag: `https://raw.githubusercontent.com/PrestaShop/PrestaShop/<tag>/<path>` (mis. tag `9.1.4`), atau tree core di image flashlight bila sudah ada lokal. Untuk klaim "ada/tak ada di versi X", source core mengalahkan dokumen.
+3. WebFetch ke halaman devdocs, lalu WebSearch untuk menemukan halaman yang tepat.
+
+Bila semua jalur gagal, katakan klaim itu belum terverifikasi dan jangan tulis ke knowledge base. Tiap rilis PrestaShop baru adalah pemicu untuk memperbarui `tech/breaking-changes-*.md`.
 
 Temuan yang berlaku untuk semua project (breaking change, pola lintas versi, aturan validator; bukan fakta satu module) ditandai "upstream ke bibit psm" di file itu dan disebutkan ke Budi. Bibit hanya berubah di repo psm (`bmod-psm/scripts/kb-seed/`), dan project lain menerimanya lewat install berikutnya; salinan di `_bmad/psm/scripts/kb-seed/` ditimpa `bmad setup`, jadi jangan disunting. File yang kamu ubah di sini berhenti menerima bibit baru. Bila `seed-kb.py` melaporkannya `local` dan salinannya di `{project-root}/_bmad/psm/scripts/kb-seed/` sudah memuat temuan yang kamu tandai, tawarkan `--replace --only <file>` untuk file itu.
 

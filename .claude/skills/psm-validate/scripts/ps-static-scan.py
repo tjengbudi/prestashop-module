@@ -19,6 +19,7 @@ Ini lapisan akurasi #1 (aturan yang diketahui pasti). Lapisan #2 (PHPStan +
 coding standard terhadap PS core asli) ditangani ps-flashlight-run.py.
 """
 import argparse
+import bisect
 import functools
 import importlib.util
 import json
@@ -450,6 +451,13 @@ class ScanCache:
     def __init__(self):
         self.files = {}
         self.texts = {}
+        self.guards = {}
+
+    def guard_map(self, fpath, scan_text):
+        """Struktur blok file PHP, dibangun saat pertama dibutuhkan (hanya file yang punya temuan)."""
+        if fpath not in self.guards:
+            self.guards[fpath] = GuardMap(scan_text)
+        return self.guards[fpath]
 
     def iter_files(self, module_dir, glob_filters, dev_paths=()):
         key = (str(module_dir), tuple(glob_filters or ()), tuple(dev_paths or ()))
@@ -469,13 +477,248 @@ class ScanCache:
         return self.texts[fpath]
 
 
-def scan_pattern_rule(rule, module_dir, main_file, dev_paths=(), cache=None):
-    """Rule berbasis regex -> daftar temuan {file, line, snippet}.
+# --- Penjaga versi/fitur ---------------------------------------------------------------------
+# Pindai ini berbasis baris, jadi dulu `if (method_exists(...)) { $c->addJquery(); }` tetap
+# dilaporkan error untuk target 9 — padahal baris itu tak pernah dieksekusi di sana, dan error
+# static menjatuhkan `ready` tanpa jalan keluar (SKILL.md melarang vonis skrip dinilai ulang).
+# Pola version-safe yang dianjurkan knowledge base sendiri ikut kena. Analisis di bawah mengenali
+# penjaga yang MEMBUKTIKAN baris itu tak jalan di versi target; kemunculan yang dijaga TIDAK
+# dibuang, hanya turun ke warning (lihat `GUARDED_NOTE`) supaya tetap terbaca. Semua yang
+# meragukan (kondisi majemuk, `!(...)`, early return, alur lintas fungsi) tetap error.
+_GUARD_FN = (r"(?:method_exists|is_callable|class_exists|interface_exists|trait_exists|"
+             r"function_exists|property_exists|defined)")
+_SYMBOL_GUARD = re.compile(r"(!\s*)?\\?\b" + _GUARD_FN + r"\s*\(((?:[^()]|\([^()]*\))*)\)")
+_VER_ARG = r"(_PS_VERSION_|['\"][0-9][0-9.]*['\"])"
+_VERSION_GUARD = re.compile(
+    r"(!\s*)?\\?\b(?:Tools::)?version_compare\s*\(\s*" + _VER_ARG + r"\s*,\s*" + _VER_ARG
+    + r"\s*(?:,\s*['\"](<=|>=|==|!=|<>|<|>|=|lt|le|gt|ge|eq|ne)['\"]\s*\)"
+    + r"|\)\s*(<=|>=|===|==|!==|!=|<>|<|>)\s*(-?[01])\b)")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_IF_HEAD = re.compile(r"\s*(else\s*if|elseif|if)\s*\(")
+_ELSE_HEAD = re.compile(r"\s*else\s*\Z")
+_OR = re.compile(r"\|\||\bor\b", re.IGNORECASE)
+_AND = re.compile(r"&&|\band\b", re.IGNORECASE)
+_NEGATED_GROUP = re.compile(r"!\s*\(")
+# `method_exists(...) === false`, `false == version_compare(...)`: arah penjaga jadi tak pasti.
+_CMP_AFTER = re.compile(r"\s*(?:[!=]==?|<>)")
+_CMP_BEFORE = re.compile(r"(?:[!=]==?|<>)\s*\Z")
+_HOOK_METHOD_DEF = re.compile(r"\bfunction\s+hook\w*\s*\(", re.IGNORECASE)
+_BRACE_OR_SEMI = re.compile(r"[{};]")
+_QUOTE = re.compile(r"['\"]")
+_CMP = {"<": lambda c, n: c < n, "lt": lambda c, n: c < n, "<=": lambda c, n: c <= n,
+        "le": lambda c, n: c <= n, ">": lambda c, n: c > n, "gt": lambda c, n: c > n,
+        ">=": lambda c, n: c >= n, "ge": lambda c, n: c >= n, "==": lambda c, n: c == n,
+        "===": lambda c, n: c == n, "=": lambda c, n: c == n, "eq": lambda c, n: c == n,
+        "!=": lambda c, n: c != n, "!==": lambda c, n: c != n, "<>": lambda c, n: c != n,
+        "ne": lambda c, n: c != n}
+# Penjaga SIMBOL (`method_exists`, `class_exists`, `defined`, ...) hanya bermakna bila masalah
+# aturannya "simbol tak ada di versi ini". Aturan yang simbolnya ada di semua versi dan tetap
+# berbahaya (Db::getRow + LIMIT) mematikannya dengan `"symbol_guard": false`; aturan atas
+# template/struktur tak pernah memakainya. Penjaga VERSI berlaku untuk semua aturan pola.
+NO_SYMBOL_GUARD_KINDS = ("smarty", "structure", "compliancy")
+GUARDED_NOTE = ("[dijaga] Kemunculan ini berada di balik cek versi/fitur (field `guard` tiap "
+                "kemunculan), jadi tak dieksekusi di versi ini bila penjaganya benar — periksa "
+                "penjaganya; pindai tak menjalankannya. Aturannya: ")
+
+
+def blank_strings(text):
+    """Kosongkan ISI string PHP (panjang & baris tetap) — hanya untuk menghitung kurung.
+
+    `blank_comments` sengaja membiarkan isi string; `{`/`}`/`;` di dalam string akan merusak
+    pelacakan blok. Kondisi penjaga tetap dibaca dari teks ber-string (nama simbolnya di sana).
+    """
+    out, pos, i, n = [], 0, 0, len(text)
+    while i < n:
+        m = _QUOTE.search(text, i)
+        if not m:
+            break
+        start, closer = m.start(), _quote_regex(m.group())
+        j = start + 1
+        while True:
+            q = closer.search(text, j)
+            if not q:
+                j = n
+                break
+            if q.group() == "\\":
+                j = q.start() + 2
+                continue
+            j = q.end()
+            break
+        out.append(text[pos:start + 1])
+        out.append(_NON_NEWLINE.sub(" ", text[start + 1:max(start + 1, j - 1)]))
+        pos = max(start + 1, j - 1)
+        i = j
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _paren_span(blanked, open_pos):
+    """Indeks `)` penutup untuk `(` di open_pos (teks ber-string-kosong), atau None."""
+    depth = 0
+    for k in range(open_pos, len(blanked)):
+        ch = blanked[k]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+    return None
+
+
+class GuardMap:
+    """Struktur blok satu file PHP: blok `if/elseif/else` mana yang melingkupi sebuah offset."""
+
+    def __init__(self, scan_text):
+        self.text = scan_text
+        self.blanked = blank_strings(scan_text)
+        self.boundaries = []   # offset tiap `{`, `}`, `;` — batas pernyataan
+        self.blocks = []       # {open, close, kind, cond, chain}
+        stack, closed_at, prev = [], {}, -1
+        for m in _BRACE_OR_SEMI.finditer(self.blanked):
+            pos, ch = m.start(), m.group()
+            if ch == "{":
+                stack.append(self._open_block(prev, pos, closed_at))
+            elif ch == "}" and stack:
+                blk = stack.pop()
+                blk["close"] = pos
+                closed_at[pos] = blk
+            self.boundaries.append(pos)
+            prev = pos
+
+    def _open_block(self, prev, pos, closed_at):
+        header_b = self.blanked[prev + 1:pos]
+        blk = {"open": pos, "close": None, "kind": "other", "cond": "", "chain": []}
+        before = closed_at.get(prev) if prev >= 0 and self.blanked[prev] == "}" else None
+        chained = before is not None and before["kind"] in ("if", "elseif")
+        m = _IF_HEAD.match(header_b)
+        if m:
+            lparen = prev + 1 + m.end() - 1
+            rparen = _paren_span(self.blanked, lparen)
+            if rparen is not None and rparen < pos and not self.blanked[rparen + 1:pos].strip():
+                blk["kind"] = "if" if m.group(1) == "if" else "elseif"
+                blk["cond"] = self.text[lparen + 1:rparen]
+                if blk["kind"] == "elseif" and chained:
+                    blk["chain"] = before["chain"] + [(before["cond"], before["open"])]
+        elif _ELSE_HEAD.match(header_b) and chained:
+            blk["kind"] = "else"
+            blk["chain"] = before["chain"] + [(before["cond"], before["open"])]
+        self.blocks.append(blk)
+        return blk
+
+    def line_of(self, offset):
+        return self.text.count("\n", 0, offset) + 1
+
+    def conditions(self, offset):
+        """[(kondisi, polaritas, offset)] yang mengatur apakah kode di `offset` jalan.
+
+        polaritas True = kode jalan saat kondisi benar (badan `if`); False = saat salah (`else`).
+        """
+        out = []
+        for b in self.blocks:
+            if b["open"] < offset and (b["close"] is None or offset < b["close"]):
+                if b["kind"] in ("if", "elseif"):
+                    out.append((b["cond"], True, b["open"]))
+                if b["kind"] in ("elseif", "else"):
+                    out.extend((c, False, at) for c, at in b["chain"])
+        # Pernyataan tempat offset berada: `if (G) call();` tanpa kurung kurawal, `G && call()`,
+        # `G ? call() : x`.
+        k = bisect.bisect_left(self.boundaries, offset)
+        start = self.boundaries[k - 1] + 1 if k else 0
+        expr_from = start
+        m = _IF_HEAD.match(self.blanked, start, offset)
+        if m:
+            rparen = _paren_span(self.blanked, m.end() - 1)
+            if rparen is not None and rparen < offset:
+                out.append((self.text[m.end():rparen], True, m.start(1)))
+                expr_from = rparen + 1
+        expr = self.text[expr_from:offset]
+        for rx in (_SYMBOL_GUARD, _VERSION_GUARD):
+            for g in rx.finditer(expr):
+                mid = expr[g.end():].replace("::", "").replace("?:", "").replace("??", "")
+                if "?" in mid:
+                    out.append((g.group(0), ":" not in mid.split("?", 1)[1], expr_from + g.start()))
+                elif _AND.search(mid) and not _OR.search(mid):
+                    out.append((g.group(0), True, expr_from + g.start()))
+        return out
+
+
+def target_bounds(target):
+    """'9.1' -> ((9,1,0,0), (9,1,99999,99999)): rentang versi nyata yang diwakili sebuah target."""
+    parts = [int(x) for x in re.findall(r"\d+", str(target))][:4]
+    if not parts:
+        return None
+    return (tuple(parts + [0] * (4 - len(parts))), tuple(parts + [99999] * (4 - len(parts))))
+
+
+def _version_truth(m, bounds):
+    """Nilai `version_compare(...)` untuk SELURUH rentang target, atau None bila tak pasti."""
+    left, right = m.group(2), m.group(3)
+    if (left == "_PS_VERSION_") == (right == "_PS_VERSION_"):
+        return None
+    literal = right if left == "_PS_VERSION_" else left
+    lit = [int(x) for x in re.findall(r"\d+", literal)][:4]
+    lit = tuple(lit + [0] * (4 - len(lit)))
+    op, num = (m.group(4), 0) if m.group(4) else (m.group(5), int(m.group(6)))
+    seen = set()
+    for ver in bounds:
+        c = (ver > lit) - (ver < lit)
+        if left != "_PS_VERSION_":
+            c = -c
+        seen.add(_CMP[op](c, num))
+    return seen.pop() if len(seen) == 1 else None
+
+
+def _compared(cond, m):
+    """Penjaga dibandingkan lagi dengan sesuatu (`=== false`, `0 ==`) -> arahnya tak bisa dibaca."""
+    return bool(_CMP_AFTER.match(cond, m.end()) or _CMP_BEFORE.search(cond[:m.start()]))
+
+
+def guard_for(conditions, specific, bounds, allow_symbol):
+    """Offset penjaga yang membuktikan kode tak jalan di versi target, atau None.
+
+    Kondisi majemuk hanya diterima ke arah yang aman: di badan `if`, penjaga yang SALAH/positif
+    cukup selama tak ada `||`; di cabang `else`, selama tak ada `&&`. `!(...)` = tak pasti.
+    """
+    for cond, polarity, where in conditions:
+        if _NEGATED_GROUP.search(cond):
+            continue
+        compound = _OR.search(cond) if polarity else _AND.search(cond)
+        if compound:
+            continue
+        if bounds:
+            for m in _VERSION_GUARD.finditer(cond):
+                truth = None if _compared(cond, m) else _version_truth(m, bounds)
+                if truth is None:
+                    continue
+                if m.group(1):
+                    truth = not truth
+                if truth != polarity:
+                    return where
+        if allow_symbol and specific:
+            for m in _SYMBOL_GUARD.finditer(cond):
+                if _compared(cond, m):
+                    continue
+                if specific in _IDENT.findall(m.group(2)) and bool(m.group(1)) != polarity:
+                    return where
+    return None
+
+
+def scan_pattern_rule(rule, module_dir, main_file, dev_paths=(), cache=None, target=None):
+    """Rule berbasis regex -> daftar temuan {file, line, snippet[, guard]}.
 
     `cache` (ScanCache) dibagi antar-aturan & antar-versi dalam satu run; absen = memo
-    sekali pakai (perilaku sama, tanpa berbagi)."""
+    sekali pakai (perilaku sama, tanpa berbagi). `target` (versi yang sedang dipindai,
+    mis. '9.1') menyalakan analisis penjaga: kemunculan di file PHP yang terbukti tak
+    dieksekusi di versi itu mendapat field `guard` {line, snippet}; tanpa `target` tak ada
+    yang ditandai. `file_must_match` / `file_must_not_match` (regex atas isi file tanpa
+    komentar) membatasi aturan ke file yang memuat / tak memuat sebuah pola."""
     cache = cache or ScanCache()
     findings = []
+    must = re.compile(rule["file_must_match"]) if rule.get("file_must_match") else None
+    must_not = re.compile(rule["file_must_not_match"]) if rule.get("file_must_not_match") else None
+    bounds = target_bounds(target) if target else None
+    allow_symbol = rule.get("symbol_guard", True) and rule["kind"] not in NO_SYMBOL_GUARD_KINDS
     # Hook muncul dua bentuk: registerHook('actionFoo') & method hookActionFoo() —
     # cocokkan case-insensitive agar keduanya tertangkap.
     flags = re.IGNORECASE if rule["kind"] == "hook" else 0
@@ -493,14 +736,51 @@ def scan_pattern_rule(rule, module_dir, main_file, dev_paths=(), cache=None):
         # Dicocokkan atas teks TANPA komentar, dilaporkan dari teks ASLI: nomor baris tetap
         # menunjuk baris yang benar (panjang dipertahankan) dan snippet tetap kode sungguhan.
         text, scan_text = texts
+        if (must and not must.search(scan_text)) or (must_not and must_not.search(scan_text)):
+            continue
         raw_lines = text.splitlines()
-        for i, line in enumerate(scan_text.splitlines(), 1):
-            if pattern.search(line) and not (negate and negate.search(line)):
-                findings.append({
+        guardable = bounds is not None and fpath.suffix.lower() == ".php"
+        offset = 0
+        for i, line in enumerate(scan_text.split("\n"), 1):
+            m = pattern.search(line)
+            if m and not (negate and negate.search(line)):
+                hit = {
                     "file": str(fpath.relative_to(module_dir)),
                     "line": i,
                     "snippet": (raw_lines[i - 1] if i <= len(raw_lines) else line).strip()[:160],
-                })
+                }
+                if guardable:
+                    gmap = cache.guard_map(fpath, scan_text)
+                    idents = _IDENT.findall(m.group(0))
+                    where = guard_for(gmap.conditions(offset + m.start()),
+                                      idents[-1] if idents else None, bounds, allow_symbol)
+                    if where is not None:
+                        gline = gmap.line_of(where)
+                        hit["guard"] = {"line": gline,
+                                        "snippet": (raw_lines[gline - 1] if gline <= len(raw_lines)
+                                                    else "").strip()[:160]}
+                    if rule["kind"] == "hook":
+                        hit["_hook"] = m.group(0).lower()
+                        hit["_def"] = bool(_HOOK_METHOD_DEF.search(line))
+                findings.append(hit)
+            offset += len(line) + 1
+    # Method `hookXxx()` tak bisa "dijaga": ia hanya dipanggil bila hook-nya terdaftar. Bila
+    # SEMUA registrasi hook itu di module terbukti dijaga, definisinya ikut dianggap dijaga.
+    if rule["kind"] == "hook":
+        refs = {}
+        for h in findings:
+            if "_hook" in h and not h["_def"]:
+                refs.setdefault(h["_hook"], []).append(h)
+        for h in findings:
+            name = h.get("_hook")
+            if h.get("_def") and "guard" not in h and refs.get(name) \
+                    and all("guard" in r for r in refs[name]):
+                first = refs[name][0]
+                h["guard"] = {"line": first["line"], "file": first["file"],
+                              "snippet": "registrasi hook ini dijaga: " + first["snippet"][:120]}
+        for h in findings:
+            h.pop("_hook", None)
+            h.pop("_def", None)
     return findings
 
 
@@ -668,6 +948,12 @@ def validate_extra_rules(extra, label="extra-rules"):
                 _check_regex(notes, rid, "pattern", r["pattern"])
             if "negate_pattern" in r:
                 _check_regex(notes, rid, "negate_pattern", r["negate_pattern"])
+            for field in ("file_must_match", "file_must_not_match"):
+                if field in r:
+                    _check_regex(notes, rid, field, r[field])
+            if "symbol_guard" in r and not isinstance(r["symbol_guard"], bool):
+                notes.append(f"{rid}: 'symbol_guard' harus true/false (JSON boolean), "
+                             f"bukan {type(r['symbol_guard']).__name__}")
     return notes
 
 
@@ -940,12 +1226,23 @@ def main():
             if rule["kind"] in ("structure", "compliancy"):
                 hits = scan_structure_rule(rule, module_dir, main_file, full_ver, dev_paths)
             else:
-                hits = scan_pattern_rule(rule, module_dir, main_file, dev_paths, scan_cache)
+                hits = scan_pattern_rule(rule, module_dir, main_file, dev_paths, scan_cache,
+                                         target=full_ver)
+            guarded = [h for h in hits if "guard" in h]
+            hits = [h for h in hits if "guard" not in h]
             if hits:
                 v_findings.append({
                     "id": rule["id"], "severity": rule["severity"], "kind": rule["kind"],
                     "message": rule["message"], "fix": rule.get("fix", ""),
                     "occurrences": hits, "count": len(hits),
+                })
+            if guarded:
+                # Tak dibuang: penjaga dibaca, bukan dijalankan. Warning tak memblok `ready`.
+                v_findings.append({
+                    "id": rule["id"], "severity": "warning", "kind": rule["kind"],
+                    "message": GUARDED_NOTE + rule["message"], "fix": rule.get("fix", ""),
+                    "occurrences": guarded, "count": len(guarded),
+                    "guarded": True, "rule_severity": rule["severity"],
                 })
         errs = sum(1 for f in v_findings if f["severity"] == "error")
         warns = sum(1 for f in v_findings if f["severity"] == "warning")

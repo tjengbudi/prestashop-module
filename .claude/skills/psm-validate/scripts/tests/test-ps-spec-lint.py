@@ -187,9 +187,10 @@ def main():
     if BANKWIRE.is_dir():
         rc, out, _ = _run([str(BANKWIRE)])
         res = json.loads(out)
-        ok &= check("bankwire bersih (5 spec E2E, 3 skenario Lapis 5)",
-                    rc == 0 and len(res["e2e"]["scenarios"]) == 5
-                    and len(res["scenario"]["scenarios"]) == 3)
+        # Jumlah minimum, bukan persis: spec bankwire bertambah tiap module itu dikembangkan.
+        ok &= check("bankwire bersih (>= 5 spec E2E, >= 3 skenario Lapis 5, tanpa catatan)",
+                    rc == 0 and res["clean"] is True and len(res["e2e"]["scenarios"]) >= 5
+                    and len(res["scenario"]["scenarios"]) >= 3)
     ok &= test_php_lint()
     print("\nSEMUA TEST LOLOS" if ok else "\nADA TEST GAGAL")
     return 0 if ok else 1
