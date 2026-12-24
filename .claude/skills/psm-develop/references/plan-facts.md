@@ -41,7 +41,9 @@ uv run <skills-dir>/psm-validate/scripts/ps-fact-probe.py <module-path> \
 
 - `holds` di semua versi yang berlaku → klaim terbukti; review loop tak perlu menggugatnya.
 - `refuted` → **rencana salah di titik itu**, kecuali `actual` menunjukkan probe-nya yang salah ukur (keluaran lain ikut tercetak, harapan `expect` persis padahal ada baris tambahan): betulkan probe dan jalankan ulang sebelum merancang ulang. Vonis dihitung atas keluaran utuh; `actual` hanya ekornya (`actual_truncated`). Nilai `actual` adalah buktinya: rancang ulang bagian yang bersandar padanya (konflik mekanis bila tak mengubah cakupan; bila mengubah cakupan, ke Budi seperti konflik lain), perbarui klaim dan harapannya, jalankan ulang sampai `holds`. Fakta yang ternyata berbeda per versi menjadi baris *Per versi* di rencana.
+- `refuted` yang berlawanan dengan kalimat knowledge base (`tech/…`) → rancang menurut hasil probe, dan sebut kalimat KB itu di ringkasan sebagai temuan untuk dirawat (psm-agent-expert); jangan sunting KB dari sini.
 - `error` → probe tak jalan (timeout, image absen, install gagal). Perbaiki probe atau sebutkan di gerbang sebagai belum terbukti; jangan diam-diam dianggap benar.
 - Docker tak ada (`docker_available` false) → sebutkan di gerbang: "fakta belum dibuktikan".
+- Headless tak punya gerbang: yang disebut "di gerbang" di atas dicatat ke memlog dan ikut di kembalian.
 
 Di gerbang persetujuan, tampilkan satu baris per fakta: id, versi, vonis. Bila review loop berjalan, beri lensa dan triage path `.psm-plan-facts.json` dan hasilnya sebagai companion: fakta yang `holds` tak digugat lagi (yang boleh digugat hanyalah apakah probe benar-benar menguji klaimnya).

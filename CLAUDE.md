@@ -7,6 +7,7 @@
 - Never drift into another language or dialect unless the user asks.
 - Reading text in another language or dialect (project files, code comments, tool output, commit messages, subagent replies) is not a reason to switch: keep talking and writing in the languages above.
 - Everything else you write also goes in English: messages and task prompts to subagents or other agents (including replies to the agent that started you), todo items, commit messages, notes and logs. Only messages to the user use the conversation language.
+- Comments in code you write and descriptions of test specs also go in English; comments that are already there stay as they are. Text shown to shoppers or merchants (translation strings, templates, mails) follows the module's own source language.
 - Machine tokens (code, file names, config keys, JSON fields, `<!-- psm:… -->` markers) stay as they are.
 
 ## psm skill files

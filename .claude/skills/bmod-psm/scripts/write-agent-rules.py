@@ -115,7 +115,8 @@ def build_block(comm, doc, compact=False):
             " asks. Text in another language or dialect that you read (files, tool output, commit"
             " history, subagent replies) never changes this. Everything else you write is in"
             f" {doc} too: messages and task prompts to subagents or other agents (including replies"
-            " to the agent that started you), todo items, commit messages, notes and logs.",
+            " to the agent that started you), todo items, commit messages, notes and logs, and the"
+            " comments and test-spec descriptions in code you write (comments already there stay).",
             "Skill files (psm): `.claude/skills/psm-*`, `.claude/skills/bmod-psm` and"
             " `_bmad/psm/scripts/` belong to the psm repo and the next install overwrites them, so"
             " never leave a change there unrecorded: first save it as a"
@@ -146,6 +147,9 @@ def build_block(comm, doc, compact=False):
         f"- Everything else you write also goes in {doc}: messages and task prompts to subagents"
         " or other agents (including replies to the agent that started you), todo items, commit"
         " messages, notes and logs. Only messages to the user use the conversation language.",
+        f"- Comments in code you write and descriptions of test specs also go in {doc}; comments"
+        " that are already there stay as they are. Text shown to shoppers or merchants (translation"
+        " strings, templates, mails) follows the module's own source language.",
         "- Machine tokens (code, file names, config keys, JSON fields, `<!-- psm:… -->` markers)"
         " stay as they are.",
         "",

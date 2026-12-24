@@ -90,6 +90,9 @@ def main():
                     " subagents" in agents
                     and "Everything else you write is in English too: messages and task prompts to"
                     " subagents" in rules and "commit messages" in rules)
+        ok &= check("new code comments and spec descriptions use the document language (both forms)",
+                    "- Comments in code you write and descriptions of test specs also go in English" in agents
+                    and "comments and test-spec descriptions in code you write" in rules)
         ok &= check("aturan file skill psm ada di kedua bentuk, dengan folder patch",
                     "## psm skill files" in agents and mod.PATCH_DIR in agents
                     and "`.claude/skills/psm-*`" in rules and mod.PATCH_DIR in rules)

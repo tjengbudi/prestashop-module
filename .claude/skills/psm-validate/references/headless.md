@@ -84,7 +84,8 @@ E2E mendapat `reason` `not reached: stopped at fase-0`. Tanpa `error` → Fase 1
 
 ## Kembalian
 
-Objek JSON kecil, bukan prosa: `status` (`complete`|`blocked`), path laporan, path memlog,
+Objek JSON kecil, bukan prosa: `status` (`complete`|`blocked`), path laporan, path memlog
+(`null` bila run ini tak mencatat asumsi: file itu baru dibuat saat asumsi pertama),
 `ready`, `pass`, dan konklusivitas (`flashlight_conclusive`, `e2e_conclusive`, `layers_run`,
 plus `e2e_smoke_only` bila E2E jalan), plus:
 
