@@ -258,6 +258,83 @@ def test_e2e():
         d.run = fake
         d.e2e(plan(phase1_reuse=True, cells=[]))
         ok &= check("every cell already proven: nothing to run", fake.calls == [])
+    ok &= test_docker_gone()
+    return ok
+
+
+def test_docker_gone():
+    """A daemon that is gone must end the run without a verdict (measured 2026-12-25: the layers
+    answered `skipped`, exit 0, and the verdict read `pass`)."""
+    ok = True
+    print("[Docker gone]")
+    saved = mod.time.sleep
+    mod.time.sleep = lambda _s: None
+
+    def raises(fn):
+        try:
+            fn()
+        except mod.RunError as e:
+            return str(e)
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            d, _ = make(td)
+            d.docker_ok = lambda: False
+            fake = Fake(d, {})
+            d.run = fake
+            err = raises(d.prepare)
+            ok &= check("no daemon before the first layer -> RunError, nothing was run",
+                        err and "Docker" in err and fake.calls == [])
+        with tempfile.TemporaryDirectory() as td:
+            d, _ = prepared(td)
+            answers = [False, True]
+            d.docker_ok = lambda: answers.pop(0)
+            ok &= check("one failed check is tried again before the run is given up",
+                        raises(lambda: d.need_docker("x")) is None and answers == [])
+        with tempfile.TemporaryDirectory() as td:
+            d, _ = prepared(td)
+            alive = [True]
+            d.docker_ok = lambda: alive[0]
+            fake = Fake(d, {"plan-1": (0, json.dumps(plan())), "flashlight,scenario": (0, "")})
+
+            def run(step, cmd, capture=False, **extra):
+                out = fake(step, cmd, capture=capture, **extra)
+                if step == "flashlight,scenario":
+                    alive[0] = False          # the daemon dies during the layer; the layer exits 0
+                return out
+            d.run = run
+            err = raises(d.docker_layers)
+            ok &= check("daemon dies during Layer 2/5 (the layer still exits 0) -> RunError, "
+                        "no later layer is started",
+                        err and "after flashlight,scenario" in err
+                        and fake.steps().count("flashlight,scenario") == 1
+                        and "plan-2" not in fake.steps())
+        with tempfile.TemporaryDirectory() as td:
+            d, _ = prepared(td)
+            d.docker_ok = lambda: True
+            line = json.dumps({"e2e_status": "skipped", "reason": "Docker tidak tersedia", "cells": {}})
+            fake = Fake(d, {"e2e 8.1:chromium": (0, "note\n" + line + "\n"),
+                            "e2e 9.1:chromium": (0, '{"e2e_status": "ran"}')})
+            d.run = fake
+            err = raises(lambda: d.e2e(plan(phase1_reuse=True,
+                                            cells=[("8.1", "chromium"), ("9.1", "chromium")])))
+            ok &= check("a cell the layer skipped by itself (exit 0) -> RunError, not a verdict",
+                        err and "skipped" in err and fake.steps() == ["e2e 8.1:chromium"])
+        with tempfile.TemporaryDirectory() as td:
+            d, _ = prepared(td)
+            alive = [True]
+            d.docker_ok = lambda: alive[0]
+            fake = Fake(d, {"e2e 9.1:chromium": (3, '{"e2e_status": "ran"}')})
+
+            def run2(step, cmd, capture=False, **extra):
+                out = fake(step, cmd, capture=capture, **extra)
+                alive[0] = False
+                return out
+            d.run = run2
+            err = raises(lambda: d.e2e(plan(phase1_reuse=True, cells=[("9.1", "chromium")])))
+            ok &= check("daemon dies during a cell -> RunError", err and "after e2e 9.1:chromium" in err)
+    finally:
+        mod.time.sleep = saved
     return ok
 
 
@@ -317,12 +394,14 @@ def test_wrap_up_and_main():
         saved = {n: getattr(mod.Driver, n) for n in ("prepare", "docker_layers", "e2e", "wrap_up")}
         old_term = signal.getsignal(signal.SIGTERM)
 
+        wired = []
+
         def run_main(passed=None, fail=False):
             def wrap(self):
                 if fail:
                     raise mod.RunError("wrap-up gave no verdict")
                 self.state.update({"pass": passed, "ready": False})
-            mod.Driver.prepare = lambda self: None
+            mod.Driver.prepare = lambda self: wired.append(callable(self.docker_ok))
             mod.Driver.docker_layers = lambda self: {}
             mod.Driver.e2e = lambda self, plan: None
             mod.Driver.wrap_up = wrap
@@ -337,6 +416,8 @@ def test_wrap_up_and_main():
             for n, f in saved.items():
                 setattr(mod.Driver, n, f)
             signal.signal(signal.SIGTERM, old_term)
+        ok &= check("main() hands the driver the Docker check of the layer scripts",
+                    wired == [True, True, True])
         ok &= check("exit code: 0 for a passing verdict, 1 for a verdict that does not pass",
                     (rc_pass, st_pass["status"], rc_fail, st_fail["status"]) == (0, "done", 1, "done"))
         ok &= check("a step that fails to run -> exit 2, state `error` with the reason",

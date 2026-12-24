@@ -34,8 +34,14 @@ State, readable while it runs and after: `<psm_reports_dir>/<module>-snapshot-ru
 Child output goes to `<psm_reports_dir>/<module>-snapshot-run.log`. Last stdout line = the
 final state as one JSON object.
 
+The Docker daemon is checked before the first layer and after every Docker step. When it is
+gone, or a layer reports that it skipped itself, the run ends as `error` with no verdict: the
+layers answer a missing daemon with "skipped" and exit 0, which would otherwise end in a verdict
+that reads `pass` over evidence that was never made.
+
 Exit: 0 the verdict's `pass` is true; 1 it is not; 2 the run could not produce a verdict
-(input, config, a script that failed to run); 143 stopped by SIGTERM (children are told first).
+(input, config, a script that failed to run, Docker gone); 143 stopped by SIGTERM (children are
+told first).
 """
 import argparse
 import importlib.util
@@ -52,6 +58,7 @@ HERE = Path(__file__).resolve().parent
 CONTEXT_SCRIPT = HERE.parents[1] / "psm-module-context" / "scripts" / "ps-module-context.py"
 NO_SLOTS_RETRIES = 3
 NO_SLOTS_WAIT = 60
+DOCKER_RECHECK_WAIT = 10
 
 
 class RunError(Exception):
@@ -72,6 +79,7 @@ class Driver:
         self.state_path = reports / f"{self.name}-snapshot-run.json"
         self.log_path = reports / f"{self.name}-snapshot-run.log"
         self.child = None
+        self.docker_ok = None   # callable -> bool, set by main(); None = not checked (tests)
         self.state = {"status": "running", "pid": os.getpid(), "session": None, "config": None,
                       "module_path": str(module_dir), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                       "ended": None, "steps": [], "verdict": None, "pass": None, "ready": None,
@@ -101,6 +109,19 @@ class Driver:
         self.save()
         return rc, out
 
+    def need_docker(self, when):
+        """Docker gone = no verdict. A layer that finds no daemon reports `skipped` with exit 0,
+        and the verdict would then read `pass` over evidence that was never made."""
+        if self.docker_ok is None:
+            return
+        for attempt in (1, 2):
+            if self.docker_ok():
+                return
+            if attempt == 1:
+                time.sleep(DOCKER_RECHECK_WAIT)
+        raise RunError(f"the Docker daemon is not reachable ({when}): this run gives no verdict; "
+                       f"start Docker and run the driver again (see {self.log_path})")
+
     def plan(self, label):
         cmd = ["uv", "run", HERE / "ps-plan-layers.py", self.module_dir, "--reports-dir", self.reports,
                "--per-version", "--session", self.state["session"], "--config", self.state["config"],
@@ -114,6 +135,7 @@ class Driver:
             raise RunError(f"{label}: plan output is not JSON ({e})") from e
 
     def prepare(self):
+        self.need_docker("before the first layer")
         rc, out = self.run("session", ["uv", "run", HERE / "ps-plan-layers.py", "--new-session"],
                            capture=True)
         token = (out or "").strip()
@@ -156,6 +178,7 @@ class Driver:
             for entry in (nc.get("host_layers") or []) + (nc.get("other_layers") or []):
                 self.run(entry["layer"], shlex.split(entry["cmd"]), versions=entry.get("versions"),
                          round=round_no)
+                self.need_docker(f"after {entry['layer']} {entry.get('versions') or ''}".strip())
         return self.plan("plan-after-layers")
 
     def e2e(self, plan):
@@ -187,6 +210,13 @@ class Driver:
                     time.sleep(NO_SLOTS_WAIT)
                     continue
                 break
+            self.need_docker(f"after e2e {arg}")
+            try:
+                skipped = json.loads(last[0]).get("e2e_status") == "skipped"
+            except (json.JSONDecodeError, AttributeError):
+                skipped = False
+            if skipped:   # the layer itself found no Docker: nothing was tested
+                raise RunError(f"e2e {arg} was skipped by the layer, not run (see {self.log_path})")
 
     def wrap_up(self):
         cmd = ["uv", "run", HERE / "ps-wrap-up.py", self.module_dir, "--reports-dir", self.reports,
@@ -249,6 +279,7 @@ def main(argv=None):
     reports = Path(cp.stdout.strip()).resolve()
     reports.mkdir(parents=True, exist_ok=True)
     driver = Driver(module_dir, root, reports, args)
+    driver.docker_ok = fl.docker_available
     signal.signal(signal.SIGTERM, driver.stop)
     driver.save()
     try:

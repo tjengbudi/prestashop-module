@@ -33,9 +33,10 @@ Commands (all print one JSON object):
   status <module-path>
       Every snapshot of this module: {"snapshots": [{"worktree", "module_path", "commit",
       "created", "functions", "reports_dir", "content_same", "run", "verdict"}]}
-        content_same  the module in THIS checkout still equals the snapshot's content
-                      (committed and uncommitted changes both count); false = the snapshot's
-                      verdict does not cover what is here now
+        content_same  the module's source in THIS checkout still equals the snapshot's
+                      (committed and uncommitted changes both count; `.memlog.md`, `.psm-*` and
+                      the module context are bookkeeping and do not count); false = the
+                      snapshot's verdict does not cover what is here now
         run           state file of the background driver, if one ran there (null otherwise)
         verdict       newest verdict in the snapshot's reports dir: {"path", "pass", "ready"}
 
@@ -212,15 +213,18 @@ def cmd_status(args):
     except NotGit:
         emit({"git": False, "module": Path(args.module_path).resolve().name, "snapshots": []})
         return 0
-    context_rel = f"_bmad/psm/memory/projects/{name}.md"
     out = []
     for wt_root, marker in snapshots_of(root, name):
         commit = marker.get("commit")
         # Compares the snapshot's commit with what is in this checkout NOW, uncommitted edits
         # included: the question is whether the snapshot's verdict still describes this content.
-        same = bool(commit) and git(root, "diff", "--quiet", commit, "--", rel, context_rel,
+        # psm's own bookkeeping (memlog, plan artifacts, module context) is written all the time
+        # and is no part of what a verdict proves: left out, or the answer would always be false.
+        base = "" if rel == "." else f"{rel}/"
+        spec = [rel, f":(exclude){base}.memlog.md", f":(exclude,glob){base}.psm-*"]
+        same = bool(commit) and git(root, "diff", "--quiet", commit, "--", *spec,
                                     ok=None).returncode == 0 \
-            and not [p for xy, p in pp.status_z(root, "--", rel, context_rel) if xy == "??"]
+            and not [p for xy, p in pp.status_z(root, "--", *spec) if xy == "??"]
         reports = reports_dir(wt_root)
         out.append({"worktree": str(wt_root),
                     "module_path": str(wt_root / rel) if rel != "." else str(wt_root),

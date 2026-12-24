@@ -156,6 +156,18 @@ def main():
         ok &= check("status: new untracked file in the module -> content_same false",
                     st["snapshots"][0].get("content_same") is False)
         (mod / "new.php").unlink()
+        (mod / ".memlog.md").write_text("- a line written after the checkpoint\n", encoding="utf-8")
+        (mod / ".psm-develop-plan.md").write_text("# next plan\n", encoding="utf-8")
+        ctx = repo / "_bmad" / "psm" / "memory" / "projects" / "mymod.md"
+        ctx.parent.mkdir(parents=True, exist_ok=True)
+        ctx.write_text("note\n", encoding="utf-8")
+        _, st, _ = run(SCRIPT, "status", mod)
+        ok &= check("status: memlog, plan artifacts and module context are bookkeeping -> still true",
+                    st["snapshots"][0].get("content_same") is True)
+        for f in (mod / ".memlog.md", mod / ".psm-develop-plan.md", ctx):
+            git(repo, "checkout", "--", str(f), ok=None)
+            if git(repo, "ls-files", "--error-unmatch", str(f), ok=None).returncode != 0:
+                f.unlink(missing_ok=True)
         git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated")
         _, st, _ = run(SCRIPT, "status", mod)
         ok &= check("status: a commit that leaves the module alone keeps content_same true",
