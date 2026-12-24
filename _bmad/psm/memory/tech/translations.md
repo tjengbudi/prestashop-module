@@ -402,7 +402,10 @@ public function t($text, array $params = [], $part = 'Admin', $locale = null)
   Symptom: strings translated in the back office stay in the source language on the page.
 - **`l()` in a parent class or trait.** The parser keys the string by the file that contains the
   literal; `$this->l('Text', get_class($this))` or `static::class` uses the child's name and misses.
-  Pass the literal basename of the file where the call is written.
+  Pass the literal basename of the file where the call is written. An own `l()` wrapper that passes
+  `get_class($this)` is fine when the literals are written in that same controller file: it is what the
+  8.1 `ModuleAdminController::l()` did, and `Translate::getModuleTranslation()` also tries the key
+  without the `Controller` suffix on all three versions `[core]`.
 - **Double quotes.** `$this->l("Text")` is not extracted. `{l s="It's" mod='m'}` is extracted with a
   different md5 than the run-time one (the parser hashes `It's`, the lookup hashes `It\'s`): the
   merchant's translation is saved and never used. Write `{l s='It\'s' mod='m'}`.

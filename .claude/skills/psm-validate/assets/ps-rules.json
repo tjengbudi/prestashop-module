@@ -443,7 +443,7 @@
       "file_must_match": "class\\s+\\w+\\s+extends\\s+\\\\?(?:Module)?AdminController\\b",
       "file_must_not_match": "function\\s+l\\s*\\(",
       "message": "`$this->l()` di admin controller fatal di PrestaShop 9 ('Call to undefined method'): `AdminController::l()` ada di 1.7.8 & 8.1 dan dihapus di 9, `ModuleAdminController::l()` hanya ada di 8.1. Aturan ini hanya menilai file yang class-nya langsung `extends ModuleAdminController`/`AdminController` dan tak mendefinisikan `l()` sendiri.",
-      "fix": "`$this->module->l('Teks', 'AdminNamaController')` — `Module::l($string, $specific)` ada di 1.7.8, 8.1 dan 9.1; argumen kedua = nama class controller, supaya kunci terjemahan lama (`<{module}prestashop>adminnamacontroller_<md5>`) tetap dipakai. Atau definisikan sekali di controller: `protected function l($string, $class = null, $addslashes = false, $htmlentities = true) { return $this->module->l($string, get_class($this)); }`. Sistem baru: `$this->trans('Teks', [], 'Modules.Namamodule.Admin')` (KB `tech/translations.md`)."
+      "fix": "`$this->module->l('Teks', 'AdminNamaController')` — `Module::l($string, $specific)` ada di 1.7.8, 8.1 dan 9.1; argumen kedua = nama class controller, supaya kunci terjemahan lama (`<{module}prestashop>adminnamacontroller_<md5>`) tetap dipakai. Atau definisikan sekali di controller: `protected function l($string, $class = null, $addslashes = false, $htmlentities = true) { return $this->module->l($string, get_class($this)); }` — benar selama teks `$this->l('…')` ditulis di file controller itu sendiri; untuk `l()` di parent class atau trait, beri nama file tempat teksnya ditulis. Sistem baru: `$this->trans('Teks', [], 'Modules.Namamodule.Admin')` (KB `tech/translations.md`)."
     }
   ],
   "removed_hooks": [

@@ -4,6 +4,7 @@ Map of the shared PrestaShop knowledge base: which file answers what. Open this 
 
 ## How to read the files
 
+- Read this index whole before opening anything else: it is short, and a cut-off read loses the last table (`ecommerce/`). The deep dives run from a few hundred to about 1,200 lines: find the section you need by its heading or a keyword, then read that section. A deep dive printed whole in one go is usually truncated by the tool, and the part you needed is lost.
 - Evidence tags: `[core]` = verified in the core source of the three versions; `[native]` = pattern seen in a native module; `[docs]` = official or vendor documentation only, not confirmed in source; `[core-gh]`, `[source: …]`, `[schema]` = core files read from the release tags because they are not part of a shop's runtime tree (`composer.lock`, `app/`, installer data); `[measured]` = executed on the three pinned images, with the date; `[derived]` = reasoned from source, not executed; `[community]`, `[demo]`, `[heuristic]` = weaker evidence, treat as a lead to confirm. When a tagged claim decides a design, re-check it on the versions the project targets.
 - A claim limited to some versions says so. Code that is not labelled is meant to run on all three versions and to parse on the oldest PHP a 1.7.8 shop may run (7.1).
 - Shop-dimension material sits in subsections marked "Only for multistore-aware modules"; skip them when the module is not multistore-aware.
