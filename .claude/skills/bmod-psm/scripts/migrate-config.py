@@ -9,8 +9,9 @@ Sumber: section `psm` di `_bmad/config.yaml` (atau `_bmad/psm/config.yaml` dari 
 ditambah bahasa dan kata penjaga bahasa di root `config.yaml` / `config.user.yaml`.
 Tujuan: `[modules.psm]` di `_bmad/config.toml` (tim) dan `_bmad/custom/config.user.toml` (pribadi).
 
-- Hanya nilai yang berbeda dari default yang ditulis; bahasa selalu ditulis, supaya `bmad setup`
-  tak menanyakannya lagi.
+- Hanya nilai yang berbeda dari default yang ditulis; setelan yang ditanyakan `bmad setup` (bahasa
+  dan `ASKED_KEYS` lain di resolve-psm-config.py) selalu ditulis bila ada di config lama, supaya
+  setup tak menanyakannya lagi.
 - Nilai yang sudah diubah di config v7 (bukan default) menang atas nilai lama dan dilaporkan di `kept`.
 - Sesudah itu sisa format lama dibuang: section `psm` di config.yaml, baris psm di module-help.csv,
   `_bmad/psm/config.yaml`, dan blok `psm:managed` di `_bmad/custom/config.toml` (blok itu menimpa
@@ -184,7 +185,7 @@ def plan(root, resolver):
     now = {path: psm_table(load_toml(text, path)) for path, text in texts.items()}
     writes, moved, kept = {team: {}, user: {}}, {}, {}
     for key, default in resolver.DEFAULTS.items():
-        if key not in legacy or (legacy[key] == default and key not in LANGUAGE_KEYS):
+        if key not in legacy or (legacy[key] == default and key not in resolver.ASKED_KEYS):
             continue
         path = user if key in USER_KEYS else team
         current = now[path].get(key)

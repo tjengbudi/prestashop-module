@@ -75,28 +75,25 @@ Knowledge base di _bmad/psm/memory/ terisi sendiri dari bibit module saat skill 
 '''
 
 # Seeded silently into _bmad/config.toml; what each one means is documented beside PSM_DEFAULTS in
-# scripts/resolve-psm-config.py. A test keeps the two lists identical.
+# scripts/resolve-psm-config.py. A test keeps this table plus the psm_* questions below identical
+# to PSM_DEFAULTS. Settings that usually differ per project are questions, so setup shows them
+# with their default; the technical ones stay here.
 [bmod.config_defaults]
-psm_target_versions = "1.7.8,8.1,9.1"
 psm_flashlight_tag_map = "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx"
 psm_flashlight_orchestrator = "auto"
 psm_flashlight_db_image = "mariadb:lts"
 psm_flashlight_ps_domain = "localhost:8000"
 psm_flashlight_startup_timeout = "180"
-psm_e2e_enabled = "true"
-psm_e2e_browsers = "chromium,firefox"
 psm_e2e_slots = "6"
 psm_e2e_canary = ""
 psm_e2e_warm_ttl = "60"
 psm_e2e_browser_mode = "isolated"
 psm_e2e_extra_modules = ""
 psm_incremental_classes = ""
-psm_multistore_default = "tidak"
 psm_language_guard_words = ""
-psm_modules_dir = "{project-root}/modules"
-psm_reports_dir = "{project-root}/_bmad-output/psm-validate"
 
 # Asked by `bmad setup` in this order. Members read each answer as modules.psm.<key>.
+# A question is asked once: a project that already holds the value is not asked again.
 [[bmod.config_questions]]
 key = "communication_language"
 prompt = "Bahasa percakapan agen psm denganmu? Boleh disertai gaya, mis. `Indonesian, brief`."
@@ -107,3 +104,33 @@ scope = "user"
 key = "document_output_language"
 prompt = "Bahasa dokumen dan artefak yang ditulis psm (rencana, laporan, catatan, pesan commit)?"
 default = "English"
+
+[[bmod.config_questions]]
+key = "psm_target_versions"
+prompt = "Versi PrestaShop target project ini, dipisah koma? Semua skill psm hanya bekerja untuk versi di daftar ini (mis. `9.1` saja bila toko hanya di 9.1)."
+default = "1.7.8,8.1,9.1"
+
+[[bmod.config_questions]]
+key = "psm_modules_dir"
+prompt = "Folder tempat module PrestaShop project ini berada?"
+default = "{project-root}/modules"
+
+[[bmod.config_questions]]
+key = "psm_multistore_default"
+prompt = "Multistore untuk module yang belum punya keputusan sendiri: `ya` atau `tidak`? Di bawah `tidak`, kode baru ditulis tanpa dimensi toko."
+default = "tidak"
+
+[[bmod.config_questions]]
+key = "psm_e2e_enabled"
+prompt = "Jalankan uji browser E2E saat psm-validate (Lapis 4): `true` atau `false`?"
+default = "true"
+
+[[bmod.config_questions]]
+key = "psm_e2e_browsers"
+prompt = "Browser untuk uji E2E, dipisah koma (`chromium`, `firefox`, `webkit`)?"
+default = "chromium,firefox"
+
+[[bmod.config_questions]]
+key = "psm_reports_dir"
+prompt = "Folder laporan validasi dan optimasi?"
+default = "{project-root}/_bmad-output/psm-validate"

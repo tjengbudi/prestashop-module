@@ -103,8 +103,8 @@ Panggil skill setup — sintaksnya berbeda per harness:
 Di harness yang tak punya command eksplisit, sebut saja maksudnya (mis. "bmad, setup psm") — skill dipilih model dari `description`-nya. Contoh perintah di sisa dokumen ini memakai sintaks Claude Code; padankan dengan harness-mu.
 
 Setup akan:
-- Menanyakan bahasa percakapan (setelan pribadi) dan bahasa dokumen (setelan tim)
-- Mengisi setelan lain dengan default di `[modules.psm]` pada `_bmad/config.toml`
+- Menampilkan delapan setelan beserta default-nya, lalu bertanya sekali mana yang mau diubah: bahasa percakapan (setelan pribadi), bahasa dokumen, versi PrestaShop target, folder module, default multistore, uji browser E2E (nyala/mati dan browsernya), dan folder laporan (setelan tim). Yang sudah tersimpan di project tak ditanyakan lagi
+- Mengisi setelan lain (teknis: image, timeout, slot) dengan default di `[modules.psm]` pada `_bmad/config.toml`
 - Memasang skrip bersama ke `_bmad/psm/scripts/`
 
 Sesudahnya, tulis aturan agen (bahasa, larangan mengedit skill psm diam-diam, pilihan skill) ke `AGENTS.md`, `CLAUDE.md`, dan `.omp/RULES.md`:

@@ -35,7 +35,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
    ```
    /bmad setup psm
    ```
-   Setup menanyakan bahasa percakapan dan bahasa dokumen, mengisi setelan lain dengan default, dan memasang skrip bersama ke `_bmad/psm/scripts/`. Butuh BMad v7.
+   Setup menampilkan delapan setelan beserta default-nya dan bertanya sekali mana yang mau diubah: bahasa percakapan, bahasa dokumen, versi target, folder module, default multistore, uji E2E (nyala/mati dan browsernya), dan folder laporan. Setelan lain diisi dengan default. Lalu skrip bersama dipasang ke `_bmad/psm/scripts/`. Butuh BMad v7.
 
 2. **Knowledge base** — diisi dari bibit module (`_bmad/psm/memory/tech/` dan `ecommerce/`), jadi tak ada yang perlu dibangun lewat riset. Tak ada yang perlu kamu jalankan: pada update `install-psm.py` mengisinya, dan pada pasang pertama skill psm mana pun yang pertama dijalankan sesudah setup mengisinya (lewat `resolve-psm-config.py`, yang melaporkannya di field `kb_seed`). Mengisi dengan tangan tetap bisa:
    ```
@@ -69,7 +69,7 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 | `psm_modules_dir` | Folder tempat module PrestaShop kamu | `{project-root}/modules` |
 | `psm_reports_dir` | Output laporan validasi/optimasi | `{project-root}/_bmad-output/psm-validate` |
 
-> **Sumber kebenaran** daftar key & default di atas: `PSM_DEFAULTS` di `.claude/skills/bmod-psm/scripts/resolve-psm-config.py` — resolver yang dibaca semua workflow psm saat runtime. `[bmod.config_defaults]` di `bmod-psm/bmod.toml` dijaga identik oleh test anti-drift; key baru harus mendarat di resolver, `bmod.toml`, **dan** tabel ini.
+> **Sumber kebenaran** daftar key & default di atas: `PSM_DEFAULTS` di `.claude/skills/bmod-psm/scripts/resolve-psm-config.py` — resolver yang dibaca semua workflow psm saat runtime. `bmod-psm/bmod.toml` dijaga identik oleh test anti-drift: setelan yang biasanya beda per project ada di `[[bmod.config_questions]]` (ditanyakan setup, default-nya tertera), sisanya di `[bmod.config_defaults]` (diisi diam-diam). Key baru harus mendarat di resolver, `bmod.toml`, **dan** tabel ini.
 
 Ubah kapan saja: minta ke `/bmad`, atau tulis key-nya di `[modules.psm]` pada `_bmad/custom/config.toml` (tim) atau `_bmad/custom/config.user.toml` (pribadi). Keduanya menang atas `_bmad/config.toml`, tempat `/bmad setup psm` menyimpan jawaban dan default. Contoh:
 
@@ -168,7 +168,7 @@ Panggil saat: bingung mulai dari mana, punya pertanyaan teknis, atau ingin brain
 
 ### Setup — `/bmad setup psm`
 
-Setup psm ditangani skill `bmad` (BMad v7) memakai record `bmod-psm`. Jalankan sekali di awal project; pada update, `install-psm.py` menjalankannya sendiri. `/bmad status` hanya memeriksa. Ia menanyakan dua bahasa, mengisi setelan lain dengan default ke `_bmad/config.toml`, memasang skrip bersama ke `_bmad/psm/scripts/`, dan menawarkan membuang skill yang sudah dipensiunkan. Jawaban yang sudah ada tak ditimpa dan tak ditanyakan lagi. Config psm 1.x dipindahkan `migrate-config.py`, yang dijalankan `install-psm.py`.
+Setup psm ditangani skill `bmad` (BMad v7) memakai record `bmod-psm`. Jalankan sekali di awal project; pada update, `install-psm.py` menjalankannya sendiri. `/bmad status` hanya memeriksa. Ia menampilkan delapan setelan dengan default-nya (dua bahasa, `psm_target_versions`, `psm_modules_dir`, `psm_multistore_default`, `psm_e2e_enabled`, `psm_e2e_browsers`, `psm_reports_dir`) dan bertanya sekali mana yang mau diubah, mengisi setelan lain dengan default ke `_bmad/config.toml`, memasang skrip bersama ke `_bmad/psm/scripts/`, dan menawarkan membuang skill yang sudah dipensiunkan. Jawaban yang sudah ada tak ditimpa dan tak ditanyakan lagi. Config psm 1.x dipindahkan `migrate-config.py`, yang dijalankan `install-psm.py`.
 
 > **Mencopot modul psm lewat `/bmad` menghapus seluruh `_bmad/psm/`, termasuk knowledge base**, dan pratinjaunya tak menyebut itu. Bibit bisa diisi ulang, tetapi `projects/` dan temuan project tidak: salin `_bmad/psm/memory/` dulu bila masih perlu.
 

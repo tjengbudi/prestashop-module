@@ -38,7 +38,8 @@ import sys
 from pathlib import Path
 
 # Default kanonik keluarga psm — dipakai bila key absen dari config.
-# Satu sumber kebenaran; `[bmod.config_defaults]` di bmod.toml dijaga identik oleh test.
+# Satu sumber kebenaran; `[bmod.config_defaults]` plus pertanyaan `psm_*` di bmod.toml dijaga
+# identik oleh test (setelan yang biasanya beda per project ditanyakan setup, sisanya diisi diam-diam).
 PSM_DEFAULTS = {
     "psm_target_versions": "1.7.8,8.1,9.1",
     "psm_flashlight_tag_map": "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.5-nginx,9.2=9.2.1-nginx",
@@ -97,6 +98,12 @@ LANGUAGE_DEFAULTS = {
     "document_output_language": "English",
 }
 DEFAULTS = {**PSM_DEFAULTS, **LANGUAGE_DEFAULTS}
+# Setelan yang ditanyakan `bmad setup` (`[[bmod.config_questions]]` di bmod.toml, urutan sama; test
+# menjaga keduanya identik). Sisanya diisi diam-diam dari `[bmod.config_defaults]`. migrate-config.py
+# memindahkan jawaban lama untuk key ini walau sama dengan default, supaya tak ditanyakan ulang.
+ASKED_KEYS = ("communication_language", "document_output_language", "psm_target_versions",
+              "psm_modules_dir", "psm_multistore_default", "psm_e2e_enabled", "psm_e2e_browsers",
+              "psm_reports_dir")
 
 
 class ConfigError(Exception):

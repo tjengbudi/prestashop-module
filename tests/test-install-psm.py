@@ -25,6 +25,15 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "install-psm.py"
 RECORD = REPO / ".claude" / "skills" / "bmod-psm"
+# Setelan project yang ditanyakan `bmad setup` sesudah dua bahasa, berurutan, dengan default-nya.
+ASKED_SETTINGS = {
+    "psm_target_versions": "1.7.8,8.1,9.1",
+    "psm_modules_dir": "{project-root}/modules",
+    "psm_multistore_default": "tidak",
+    "psm_e2e_enabled": "true",
+    "psm_e2e_browsers": "chromium,firefox",
+    "psm_reports_dir": "{project-root}/_bmad-output/psm-validate",
+}
 
 
 def check(name, cond):
@@ -259,7 +268,9 @@ def upgrade_cases():
                             ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(scripts, real / "_bmad" / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
         (real / "_bmad" / "custom").mkdir()
-        (real / "_bmad" / "config.toml").write_text('[modules.psm]\ndocument_output_language = "English"\n')
+        (real / "_bmad" / "config.toml").write_text(
+            '[modules.psm]\ndocument_output_language = "English"\n' + "".join(
+                f'{key} = "{value}"\n' for key, value in ASKED_SETTINGS.items()))
         (real / "_bmad" / "custom" / "config.user.toml").write_text('[modules.psm]\ncommunication_language = "x"\n')
         (bmad / "config.yaml").write_text("bmb:\n  a: 1\n")
         rc, out, _ = run(repo, real)
@@ -330,10 +341,19 @@ def upgrade_cases():
             shutil.copytree(REPO / ".claude" / "skills" / name, first / ".claude" / "skills" / name,
                             ignore=shutil.ignore_patterns("__pycache__"))
         rc, out, _ = run(repo, first)
+        fskills = first / ".claude" / "skills"
+        listed = subprocess.run(
+            ["uv", "run", "--quiet", "--no-cache", str(fskills / "bmad" / "scripts" / "setup.py"), "--project-root",
+             str(first), "--skill", str(fskills / "bmad"), "--module", "psm", "--root", str(fskills),
+             "--list-config-questions"], capture_output=True, text=True)
+        asked = {q["key"]: q["default"] for q in json.loads(listed.stdout)} if listed.returncode == 0 else {}
+        ok &= check("pasang pertama: setup menampilkan dua bahasa lalu enam setelan project, dengan default-nya",
+                    list(asked) == ["communication_language", "document_output_language", *ASKED_SETTINGS]
+                    and all(asked[key] == value for key, value in ASKED_SETTINGS.items()))
         answers = root / "answers.toml"
         answers.write_text('[modules."psm"]\n"communication_language" = "Indonesia"\n'
-                           '"document_output_language" = "English"\n')
-        fskills = first / ".claude" / "skills"
+                           '"document_output_language" = "English"\n' + "".join(
+                               f'"{key}" = "{value}"\n' for key, value in ASKED_SETTINGS.items()))
         setup = subprocess.run(
             ["uv", "run", "--quiet", "--no-cache", str(fskills / "bmad" / "scripts" / "setup.py"), "--project-root",
              str(first), "--skill", str(fskills / "bmad"), "--module", "psm", "--root", str(fskills),

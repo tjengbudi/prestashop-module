@@ -383,9 +383,17 @@ def test_defaults_sync_record():
     spec.loader.exec_module(mod)
     record = tomllib.loads(RECORD.read_text(encoding="utf-8"))["bmod"]
     asked = {q["key"]: q["default"] for q in record["config_questions"]}
-    check("drift: config_defaults == PSM_DEFAULTS", record["config_defaults"] == mod.PSM_DEFAULTS,
-          str(set(record["config_defaults"].items()) ^ set(mod.PSM_DEFAULTS.items())))
-    check("drift: config_questions == LANGUAGE_DEFAULTS", asked == mod.LANGUAGE_DEFAULTS, str(asked))
+    languages = {k: v for k, v in asked.items() if k in mod.LANGUAGE_DEFAULTS}
+    settings = {k: v for k, v in asked.items() if k not in mod.LANGUAGE_DEFAULTS}
+    seeded = record["config_defaults"]
+    check("drift: satu setelan tak sekaligus default diam-diam dan pertanyaan",
+          not set(seeded) & set(settings), str(set(seeded) & set(settings)))
+    check("drift: config_defaults + pertanyaan psm_* == PSM_DEFAULTS", {**seeded, **settings} == mod.PSM_DEFAULTS,
+          str(set({**seeded, **settings}.items()) ^ set(mod.PSM_DEFAULTS.items())))
+    check("drift: pertanyaan bahasa == LANGUAGE_DEFAULTS", languages == mod.LANGUAGE_DEFAULTS, str(languages))
+    check("drift: pertanyaan setup == ASKED_KEYS, urutan sama (bahasa lebih dulu)",
+          tuple(asked) == mod.ASKED_KEYS and mod.ASKED_KEYS[:2] == tuple(mod.LANGUAGE_DEFAULTS), str(list(asked)))
+    check("setup: enam setelan project ditanyakan", len(settings) == 6, str(sorted(settings)))
 
 
 def test_skills_state_language_rule():

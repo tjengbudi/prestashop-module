@@ -108,9 +108,10 @@ def test_full():
         ok &= check("dry-run: melapor, tak menulis", rc == 0 and rep["moved"] and tree(root) == before)
         rc, rep, _ = run(root)
         team, user = psm(root), psm(root, "custom/config.user.toml")
-        ok &= check("jawaban bukan default pindah sebagai string; bool, int, dan multistore dinormalkan",
+        ok &= check("jawaban bukan default pindah sebagai string; bool, int, dan multistore dinormalkan; "
+                    "setelan yang ditanyakan setup pindah walau sama dengan default",
                     rc == 0 and team == {
-                        "document_output_language": "English",
+                        "document_output_language": "English", "psm_target_versions": "1.7.8,8.1,9.1",
                         "psm_flashlight_tag_map": "1.7.8=1.7.8.11,8.1=8.1.6-nginx,9.1=9.1.4-nginx",
                         "psm_e2e_enabled": "false", "psm_e2e_slots": "3", "psm_multistore_default": "ya"})
         ok &= check("bahasa percakapan & kata penjaga ke config pribadi, bukan config tim",
