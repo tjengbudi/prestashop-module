@@ -46,3 +46,10 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    lewat alur biasa (plan → lapis basi → wrap-up), baru nyatakan lolos. Paymentconfirmation
    2026-12-15: marker controller admin dan enam spec E2E ditambah sesudah vonis `ready: true`,
    lalu di-commit dengan vonis itu.
+8. **Vonis snapshot = daftar kegagalan, bukan status.** Vonis ber-`skipped_by_design` ditulis
+   `scripts/ps-validate-docker.py` atas snapshot beku module (psm-develop
+   `references/background-verify.md`): lapis Docker saja, tanpa Lapis 3, atas isi commit snapshot
+   itu. Kegagalannya diklasifikasikan lewat butir 5 seperti vonis biasa; selebihnya ia tak
+   membuktikan apa pun tentang folder kerja — `pass`-nya bukan lolos, `ready`-nya selalu false,
+   buktinya tak dipakai ulang, dan ia tak pernah ditulis ke rencana atau konteks module sebagai
+   status. Status module tetap hanya dari vonis penuh atas isi sekarang (butir 2 dan 7).

@@ -17,7 +17,12 @@ Pemakaian (rute warning: references/failure-routing.md > Warning):
       [--plan <rencana.md>]     # ganti seksi itu di file ini (dibuat di akhir bila belum ada)
 
 Tanpa --plan: seksi dicetak ke stdout. Dengan --plan: stdout satu baris JSON
-{"plan", "verdict", "warnings", "replaced"} (`replaced` false = seksi baru ditambahkan).
+{"plan", "verdict", "warnings", "replaced", "written"} (`replaced` false = seksi baru ditambahkan).
+
+A verdict in which Layer 3 did not run (`layers_run.adversarial` false: no Docker-less runner
+review, a snapshot verdict, lenses skipped) holds none of the review's warnings. Replacing the
+section from it would erase a backlog that is still valid, so with --plan nothing is written:
+`written` false plus a `reason`, exit 0. The section keeps the list of the last full verdict.
 
 Bentuk seksi — baris pertama sesudah judul adalah penanda mesin, lalu satu baris per warning
 (unik per lapis + id; versi disebut hanya bila tak semua versi vonis memuatnya):
@@ -148,11 +153,19 @@ def main(argv=None):
     if not plan.is_file():
         print(f"error: rencana tak ada: {args.plan}", file=sys.stderr)
         return 2
+    layers_run = verdict.get("layers_run")
+    if ((isinstance(layers_run, dict) and layers_run.get("adversarial") is False)
+            or "adversarial" in (verdict.get("skipped_by_design") or [])):
+        print(json.dumps({"plan": str(plan), "verdict": str(verdict_path), "warnings": count,
+                          "replaced": False, "written": False,
+                          "reason": "Layer 3 did not run in this verdict; the section keeps the "
+                                    "warnings of the last full verdict"}, ensure_ascii=False))
+        return 0
     raw = plan.read_bytes().decode("utf-8", errors="surrogateescape")
     new_text, replaced = replace_section(raw, section)
     plan.write_bytes(new_text.encode("utf-8", errors="surrogateescape"))
     print(json.dumps({"plan": str(plan), "verdict": str(verdict_path), "warnings": count,
-                      "replaced": replaced}, ensure_ascii=False))
+                      "replaced": replaced, "written": True}, ensure_ascii=False))
     return 0
 
 

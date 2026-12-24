@@ -397,10 +397,33 @@ def test_check():
         ok &= check("check: dari worktree lain, checkout utama (bukan buatan start) tak pernah 'merged'",
                     all(o["merged"] is False for o in out["others"] if o["worktree"] == str(root.resolve())))
     with tempfile.TemporaryDirectory() as td:
+        # Snapshot worktrees (ps-snapshot.py) carry a marker in their own git dir.
+        root = make_repo(td)
+        head = git(root, "rev-parse", "HEAD").stdout.strip()
+        snap, plain, foreign = (Path(td) / n for n in ("snap", "plain", "foreign"))
+        for wt in (snap, plain, foreign):
+            git(root, "worktree", "add", "--detach", str(wt), head)
+
+        def mark(wt, module):
+            gd = Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+            (gd / "psm-snapshot.json").write_text(json.dumps(
+                {"module": module, "rel": REL, "commit": head, "functions": ["QR"]}), encoding="utf-8")
+        mark(snap, "mymod")
+        mark(foreign, "othermod")
+        rc, out, _ = run("check", root / REL)
+        listed = {o["worktree"] for o in out["others"]}
+        ok &= check("check: a marked worktree of this module is listed under `snapshots`, not `others`",
+                    rc == 0 and out["snapshots"] == [{"worktree": str(snap.resolve()), "commit": head,
+                                                      "functions": ["QR"]}]
+                    and str(snap.resolve()) not in listed)
+        ok &= check("check: an unmarked worktree stays in `others`; a snapshot of another module is in neither",
+                    str(plain.resolve()) in listed and str(foreign.resolve()) not in listed)
+    with tempfile.TemporaryDirectory() as td:
         (Path(td) / "mymod").mkdir()
         rc, out, _ = run("check", Path(td) / "mymod")
         ok &= check("check: bukan repo git -> git false, exit 0 (bukan galat)",
-                    rc == 0 and out["git"] is False and out["others"] == [])
+                    rc == 0 and out["git"] is False and out["others"] == []
+                    and out["snapshots"] == [])
         rc, _, err = run("check", Path(td) / "tak-ada")
         ok &= check("check: folder module tak ada -> exit 2", rc == 2 and "bukan folder" in err)
     with tempfile.TemporaryDirectory() as td:

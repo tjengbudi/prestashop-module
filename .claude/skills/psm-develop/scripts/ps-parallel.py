@@ -64,6 +64,9 @@ Tiga subperintah:
       digabungkan) dan worktree-nya tak punya kerja baru — tak dihitung tumpang-tindih.
       `merged_unvalidated`: branch paralel module ini yang sudah masuk ke HEAD tetapi memlog
       module belum memuat baris `pasca-merge <branch>: ...`.
+      `snapshots`: worktree beku buatan `ps-snapshot.py` untuk module ini ({"worktree", "commit",
+      "functions"}) — salinan isi garis ini yang sedang divalidasi di latar, bukan sesi lain:
+      tak masuk `others` dan tak dihitung tumpang-tindih.
 
   merge <module-path> [--renumber auto|ours|theirs] [--mainline <ref>] [--dry-run]
       Dijalankan di checkout tempat `git merge` (atau rebase satu commit / cherry-pick) berhenti
@@ -250,6 +253,28 @@ def current_branch(root):
 
 def wt_branch(wt):
     return wt["branch"].removeprefix("refs/heads/") if wt.get("branch") else None
+
+
+SNAPSHOT_MARKER = "psm-snapshot.json"
+
+
+def snapshot_marker_path(wt_root):
+    """Marker file of a snapshot worktree (ps-snapshot.py), kept in its own git dir."""
+    cp = git(wt_root, "rev-parse", "--absolute-git-dir", ok=None)
+    return (Path(cp.stdout.strip()) / SNAPSHOT_MARKER
+            if cp.returncode == 0 and cp.stdout.strip() else None)
+
+
+def snapshot_marker(wt_root):
+    """The marker's content, or None: the worktree is not a snapshot made by ps-snapshot.py."""
+    path = snapshot_marker_path(wt_root)
+    if not path or not path.is_file():
+        return None
+    try:
+        data = json.loads(read_file(path))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def sessions_of(root, name):
@@ -448,6 +473,7 @@ def cmd_check(args):
     except NotGit:
         emit({"git": False, "module": Path(args.module_path).resolve().name, "own": None,
               "sessions": [], "active": [], "merging": False, "merged_unvalidated": [], "unplanned": [], "others": [],
+              "snapshots": [],
               "overlap": False, "routine_overlap": False})
         return 0
     head_cp = git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=None)
@@ -466,10 +492,18 @@ def cmd_check(args):
     merging = incoming or any(p.startswith(prefix) or p == context_rel for p in unmerged_paths(root))
     plan_path = root / rel / PLAN_JSON
     ours_now, ours_ok = plan_items(read_file(plan_path) if plan_path.is_file() else "")
-    others, ours_flight_all, active = [], {}, []
+    others, ours_flight_all, active, snapshots = [], {}, [], []
     for wt in worktrees(root):
         wt_root = Path(wt["worktree"]).resolve()
         if wt_root == root or "HEAD" not in wt or not wt_root.is_dir():
+            continue
+        # A snapshot (ps-snapshot.py) is a frozen copy of this line's own content under
+        # validation, not another session's work: listed apart, never compared for overlap.
+        marker = snapshot_marker(wt_root)
+        if marker:
+            if marker.get("module") == name:
+                snapshots.append({"worktree": str(wt_root), "commit": marker.get("commit"),
+                                  "functions": marker.get("functions") or []})
             continue
         their_branch = wt_branch(wt)
         owned = (branch_cfg(root, their_branch, "function")
@@ -537,7 +571,8 @@ def cmd_check(args):
           "unplanned": [e["branch"] for e in others if e["planned"] is False and not e["merged"]],
           "version_check": version_check(root, rel, name),
           "plan_found": plan_path.is_file(), "plan_unreadable": not ours_ok,
-          "in_flight": sorted(ours_flight_all), "others": others, "overlap": overlap,
+          "in_flight": sorted(ours_flight_all), "others": others, "snapshots": snapshots,
+          "overlap": overlap,
           "routine_overlap": any(o["routine"] for e in others for o in e["overlaps"])})
     return 1 if overlap or unreadable else 0
 

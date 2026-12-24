@@ -270,6 +270,77 @@ def test_full_wrap_up():
     return ok
 
 
+def test_skip_adversarial():
+    """--skip-adversarial: a verdict of the Docker layers for a snapshot, marked, never ready."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = make_module(Path(td))
+        subprocess.run([sys.executable, str(HERE / "ps-static-scan.py"), str(mod), "--versions",
+                        ",".join(VERS), "--reports-dir", str(rep), "--per-version", "--session",
+                        S, "--config", str(cfg)], capture_output=True, text=True)
+        r = run(mod, rep, cfg, "--headless", "--skip-adversarial")
+        try:
+            last = json.loads(r.stdout.strip().splitlines()[-1])
+            verdict = json.loads(Path(last["verdict"]).read_text())
+        except (json.JSONDecodeError, IndexError, KeyError, TypeError, OSError):
+            last, verdict = {}, {}
+        ok &= check("skip: no lenses, no fresh Layer 3 -> the aggregate still runs (exit 0/1, not 2)",
+                    r.returncode in (0, 1) and "[agregat]" in r.stderr
+                    and "--skip-adversarial" in r.stderr and "Lapis 3 tak segar" not in r.stderr)
+        ok &= check("skip: verdict marked skipped_by_design and never ready",
+                    verdict.get("skipped_by_design") == ["adversarial"]
+                    and verdict.get("ready") is False
+                    and verdict.get("layers_run", {}).get("adversarial") is False
+                    and "adversarial" in (verdict.get("required_layers") or []))
+        ok &= check("skip: the stdout summary carries the mark too",
+                    (last.get("summary") or {}).get("skipped_by_design") == ["adversarial"])
+        ok &= check("skip: merge-only of the Docker layers still runs",
+                    "[merge-only flashlight]" in r.stderr and "[merge-only e2e" in r.stderr)
+
+        # An adversarial file left by an earlier review of OTHER content, with a blocking
+        # error, and a pending visual finding: neither may reach a snapshot verdict.
+        (rep / "mymod-adversarial.json").write_text(json.dumps({
+            "versions": VERS, "findings": [{"id": "adv-old-1", "severity": "error",
+                                            "message": "from another review", "versions": VERS}]}),
+            encoding="utf-8")
+        sfp = pl.e2e_fingerprint(mod.resolve(), str(rep), None)
+        pending = rep / "mymod-visual-pending.json"
+        pending.write_text(json.dumps({"versions": ["9.1"], "findings": [
+            {"id": "vis-1", "severity": "error", "message": "x", "session": S,
+             "source_fingerprint": sfp, "versions": ["9.1"]}]}), encoding="utf-8")
+        before = (rep / "mymod-adversarial.json").read_text()
+        r = run(mod, rep, cfg, "--headless", "--skip-adversarial")
+        try:
+            verdict = json.loads(Path(json.loads(r.stdout.strip().splitlines()[-1])["verdict"]).read_text())
+        except (json.JSONDecodeError, IndexError, KeyError, TypeError, OSError):
+            verdict = {}
+        ok &= check("skip: a stale adversarial file is neither loaded nor rewritten",
+                    "adv-old-1" not in json.dumps(verdict) and "vis-1" not in json.dumps(verdict)
+                    and verdict.get("layers_run", {}).get("adversarial") is False
+                    and (rep / "mymod-adversarial.json").read_text() == before and pending.exists())
+        full = run(mod, rep, cfg, "--headless")
+        ok &= check("without the flag the Layer 3 gate still stops the same folder (exit 2)",
+                    full.returncode == 2)
+
+        for flags, label in ((("--release",), "--release"), (("--lenses-only",), "--lenses-only"),
+                             (("--inline",), "--inline"),
+                             (("--", "--require", "static"), "-- --require")):
+            r = run(mod, rep, cfg, "--skip-adversarial", *flags)
+            ok &= check(f"skip refused with {label} -> exit 2, no aggregate",
+                        r.returncode == 2 and "--skip-adversarial" in r.stderr
+                        and "[agregat]" not in r.stderr)
+        agg = HERE / "ps-aggregate.py"
+        for flags, label in ((("--release", "--session", S), "--release"),
+                             (("--require", "static"), "--require"),
+                             (("--adversarial", str(rep / "mymod-adversarial.json")), "--adversarial")):
+            r = subprocess.run([sys.executable, str(agg), "--reports-dir", str(rep), "--module",
+                                str(mod), "--config", str(cfg), "--skip-adversarial", *flags],
+                               capture_output=True, text=True)
+            ok &= check(f"aggregate: --skip-adversarial refused with {label} -> exit 2",
+                        r.returncode == 2 and "--skip-adversarial" in r.stderr)
+    return ok
+
+
 def test_cli_inputs():
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -899,7 +970,8 @@ def test_multistore_change_forces_full():
 
 def main():
     results = [f() for f in (test_merge_rules, test_merge_visual, test_lens_step_gates,
-                             test_full_wrap_up, test_cli_inputs, test_remap_location, test_delta_round,
+                             test_full_wrap_up, test_skip_adversarial, test_cli_inputs,
+                             test_remap_location, test_delta_round,
                              test_multistore_change_forces_full,
                              test_lens_salvage, test_lens_identity,
                              test_delta_resolved, test_closed_this_session,

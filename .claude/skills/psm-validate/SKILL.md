@@ -60,6 +60,8 @@ Ringkas dalam percakapan (bahasa: `{communication_language}`) dari JSON itu: per
 
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-validate --type vonis --text "<satu baris>"` (auto-init bila belum ada). Satu entri per run — ini bukan laporan.
 
+`scripts/ps-validate-docker.py` menghasilkan vonis lain: lapis Docker tanpa agen dan tanpa Lapis 3, untuk snapshot beku yang divalidasi di latar (`references/caller-contract.md` #8). Ia bukan jalan pintas alur ini — vonisnya bertanda `skipped_by_design` dan tak pernah `ready`.
+
 ## Titik aman
 
 Aturan pindah sesi dan permintaan "simpan dan berhenti": `{project-root}/_bmad/psm/scripts/safe-stop.md`. Di tiap titik berikut, sampaikan satu baris titik aman beserta perintah lanjutnya, lalu teruskan alur. Titik aman skill ini: (1) akhir Fase 0, sesudah temuan Lapis 3 digabung; (2) di Fase 1, sesudah satu versi bersih, tanpa run latar yang masih jalan, keeper sesi ini dihentikan, dan tak ada entri visual-pending sesi ini; (3) sesudah vonis agregat. Bukti lapis menetap dan dinilai dari isi module, jadi sesi baru tak mengulang lapis yang masih segar. Lanjutannya `/psm-validate <module>`, atau skill pemanggilnya bila psm-validate dipanggil skill lain.

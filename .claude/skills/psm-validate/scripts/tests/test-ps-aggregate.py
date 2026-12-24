@@ -216,10 +216,41 @@ def test_verdict_summary():
     return ok
 
 
+def test_skip_adversarial():
+    """--skip-adversarial: Layer 3 left out on purpose (the snapshot run of psm-develop)."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        env = Env(td, versions="8.1", browsers="chromium")
+        env.seed_all(browsers=["chromium"])
+        adv = {"versions": ["8.1"], "findings": [{"id": "adv-old", "severity": "error",
+                                                  "message": "review of other content"}]}
+        (env.rep / "mymod-adversarial.json").write_text(json.dumps(adv), encoding="utf-8")
+        _rc, _err, plain = env.run(require=None)
+        rc, _err, out = env.run("--skip-adversarial", require=None)
+        ok &= check("without the flag: the adversarial file in the reports dir is loaded and blocks",
+                    plain["skipped_by_design"] == [] and plain["layers_run"]["adversarial"] is True
+                    and any(b["id"] == "adv-old" for b in plain["versions"]["8.1"]["blocking"]))
+        ok &= check("--skip-adversarial: that file is not loaded, the verdict is marked, never ready",
+                    out["skipped_by_design"] == ["adversarial"]
+                    and out["layers_run"]["adversarial"] is False and out["ready"] is False
+                    and not any(b["id"] == "adv-old" for b in out["versions"]["8.1"]["blocking"]))
+        ok &= check("--skip-adversarial: the summary carries the mark",
+                    mod.verdict_summary(out)["skipped_by_design"] == ["adversarial"]
+                    and mod.verdict_summary(plain)["skipped_by_design"] == [])
+        clashes = [env.run("--skip-adversarial", "--release", require=None)[0],
+                   env.run("--skip-adversarial", require="static")[0],
+                   env.run("--skip-adversarial", "--adversarial",
+                           str(env.rep / "mymod-adversarial.json"), require=None)[0]]
+        ok &= check("--skip-adversarial with --release, --require or --adversarial -> exit 2",
+                    clashes == [2, 2, 2])
+    return ok
+
+
 def main():
     ok = True
     TV = ["1.7.8", "8.1", "9.1"]
     ok &= test_verdict_summary()
+    ok &= test_skip_adversarial()
 
     # 1. Static bersih, tanpa flashlight/adversarial -> lolos, tapi flashlight tak konklusif
     static = static_result({v: [] for v in TV})

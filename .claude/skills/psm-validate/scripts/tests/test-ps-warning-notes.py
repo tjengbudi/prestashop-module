@@ -140,6 +140,29 @@ def test_cli():
                     rc == 0 and json.loads(out)["replaced"] is True and "ps-rule-1" in text
                     and "adv-sec-x" not in text and text.count("## Warning validate") == 1
                     and text.startswith("# Rencana\n\n## f\nisi\n"))
+        # A verdict without Layer 3 must not wipe the backlog of the last full verdict.
+        before = plan.read_text(encoding="utf-8")
+        for label, extra in (("layers_run.adversarial false", {"layers_run": {"adversarial": False}}),
+                             ("skipped_by_design", {"skipped_by_design": ["adversarial"]})):
+            partial = rep / "mymod-20261224-090000.json"
+            partial.write_text(json.dumps({**verdict(both=[W_91]), **extra}))
+            rc, out, _ = run(module, "--reports-dir", rep, "--plan", plan, "--verdict", partial)
+            ack = json.loads(out) if out.strip() else {}
+            ok &= check(f"--plan with {label}: nothing written, ack says why, exit 0",
+                        rc == 0 and ack.get("written") is False and ack.get("replaced") is False
+                        and "Layer 3" in (ack.get("reason") or "")
+                        and plan.read_text(encoding="utf-8") == before)
+            rc, out, _ = run(module, "--reports-dir", rep, "--verdict", partial)
+            ok &= check(f"without --plan the section of such a verdict still prints ({label})",
+                        rc == 0 and "adv-xver-y" in out)
+            partial.unlink()
+        ran = rep / "mymod-20261224-090000.json"
+        ran.write_text(json.dumps({**verdict(both=[W_91]), "layers_run": {"adversarial": True}}))
+        rc, out, _ = run(module, "--reports-dir", rep, "--plan", plan, "--verdict", ran)
+        ok &= check("--plan with Layer 3 run: written as before, ack says written",
+                    rc == 0 and json.loads(out).get("written") is True
+                    and "adv-xver-y" in plan.read_text(encoding="utf-8"))
+        ran.unlink()
         rc, _, err = run(module, "--reports-dir", rep, "--plan", root / "tak-ada.md")
         ok &= check("rencana tak ada -> exit 2, tak dibuat", rc == 2 and not (root / "tak-ada.md").exists())
         (rep / "mymod-20261231-100000.json").write_text("[1, 2]")

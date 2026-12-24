@@ -274,6 +274,15 @@ Bisa mulai dari nol (merancang sendiri) atau melanjutkan rencana psm-plan — bi
 
 Skrip di baliknya `psm-develop/scripts/ps-parallel.py` (`start`, `check`, `merge`); aturannya di `psm-develop/references/parallel.md`. Yang belum ada: satu perintah yang membagi sendiri ke beberapa agen — sekarang tiap sesi kamu buka sendiri.
 
+**Validate di latar (hanya bila kamu minta).** Lapis Docker psm-validate lama dan hampir seluruhnya waktu tunggu. Bila kamu bilang "lanjut fungsi berikutnya selagi validate jalan", psm-develop meng-commit fungsi yang baru diterapkan sebagai titik-cek (`wip(unverified): …`), membuat **snapshot** (worktree beku pada commit itu), dan menjalankan lapis Docker di sana tanpa agen (`ps-validate-docker.py`: Lapis 1, 2, 5, 4; tanpa Lapis 3) — satu pemberitahuan di akhir, tanpa token selama menunggu. Folder kerja langsung meneruskan plan dan penerapan fungsi berikutnya.
+
+- Temuan snapshot dilipat ke folder kerja: kelas `spec`/`kode` diperbaiki lewat jalur cepat dan fungsi yang lebih baru ikut diperiksa; kelas `desain` menghentikan kereta dan kamu yang memutuskan.
+- Paling banyak dua fungsi belum tervalidasi sekaligus, dan satu validasi Docker sekali waktu.
+- Vonis snapshot **bukan** status module: lolos tetap hanya dari satu validate penuh (Lapis 3 dan semua browser) atas folder kerja di akhir.
+- Mode ini tak pernah dipilih sendiri, juga tidak di headless (kecuali pemanggil memberi `--verify-background`). Uji bankwire 2026-12-24: 83 menit berurutan menjadi 50 menit, tanpa gangguan antar-run.
+
+Skripnya `psm-develop/scripts/ps-snapshot.py` (`start`, `status`, `drop`) dan `psm-validate/scripts/ps-validate-docker.py`; aturannya di `psm-develop/references/background-verify.md`.
+
 ---
 
 ### psm-cross-version — satu codebase, tiga versi
@@ -470,7 +479,7 @@ Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting.
 | `ps-spec-lint.py` | `psm-validate` | `psm-develop` | Cek spec E2E/skenario tanpa Docker sebelum boot. |
 | `ps-removed-files.py` | `psm-cross-version` | `psm-review-loop` | Inventaris file sisa rilis lama (dipakai saat triase rencana pembersihan). |
 
-Sisanya milik satu skill saja: `ps-scaffold.py` (scaffold), `ps-hotspot-scan.py` + `ps-profile-summary.py` + `ps-dead-code.py` (optimize), dan skrip lapis lain di psm-validate (`ps-run-layer`, `ps-flashlight-run`, `ps-e2e-run`, `ps-scenario-run`, `ps-aggregate`, `ps-core-src`, `ps-lens-index`, `ps-lens-save`, `ps-visual-save`, `ps-verdict-fresh`, plus `ps-watch` dan `ps-wrap-up`). Plan `--per-version` memancarkan `adversarial` (reuse Lapis 3, dengan `--multistore`) dan `next_commands` (baris perintah persis langkah berikutnya: Lapis 1 satu pass, Lapis 2/5 versi tuan rumah serentak lalu versi lain di latar bersama langkah E2E, watch, gabung lensa, wrap-up); `ps-watch.py` memblokir atas log kemajuan dan hanya mencetak START/END gagal/SLOW/STALL/DONE (pengganti polling); `ps-wrap-up.py` menjalankan aturan Gabung Lapis 3, visual-pending, `--merge-only`, Lapis 1 kanonik, dan agregat. Kontrak bersama untuk skill yang memanggil psm-validate sebagai gerbang: `psm-validate/references/caller-contract.md`.
+Sisanya milik satu skill saja: `ps-scaffold.py` (scaffold), `ps-hotspot-scan.py` + `ps-profile-summary.py` + `ps-dead-code.py` (optimize), dan skrip lapis lain di psm-validate (`ps-run-layer`, `ps-flashlight-run`, `ps-e2e-run`, `ps-scenario-run`, `ps-aggregate`, `ps-core-src`, `ps-lens-index`, `ps-lens-save`, `ps-visual-save`, `ps-verdict-fresh`, plus `ps-watch`, `ps-wrap-up`, dan `ps-validate-docker` — penggerak lapis Docker tanpa agen untuk mode *validate di latar*). Plan `--per-version` memancarkan `adversarial` (reuse Lapis 3, dengan `--multistore`) dan `next_commands` (baris perintah persis langkah berikutnya: Lapis 1 satu pass, Lapis 2/5 versi tuan rumah serentak lalu versi lain di latar bersama langkah E2E, watch, gabung lensa, wrap-up); `ps-watch.py` memblokir atas log kemajuan dan hanya mencetak START/END gagal/SLOW/STALL/DONE (pengganti polling); `ps-wrap-up.py` menjalankan aturan Gabung Lapis 3, visual-pending, `--merge-only`, Lapis 1 kanonik, dan agregat. Kontrak bersama untuk skill yang memanggil psm-validate sebagai gerbang: `psm-validate/references/caller-contract.md`.
 
 > Konsekuensi praktis: **mengubah output sebuah skrip berarti mengubah kontrak untuk setiap pemakainya.** `ps-module-inventory.py` punya lima pemakai di luar pemiliknya; `resolve-psm-config.py` punya sepuluh.
 
@@ -543,6 +552,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-ideate/            # + ps-idea-backlog.py (backlog ide per-module + sync ke rencana)
   psm-plan/              # perencanaan tanpa apply; artefak dilanjutkan psm-develop
   psm-develop/           # + ps-module-inventory.py, ps-plan-archive.py,
+                         #   ps-parallel.py (worktree per fungsi), ps-snapshot.py (snapshot validate di latar),
                          #   references/ecommerce-function-catalog.md, plan-facts.md
   psm-optimize/          # + ps-hotspot-scan.py, ps-dead-code.py, references/optimization-catalog.md,
                          #   perf-probes.md, lean-code.md
@@ -591,6 +601,7 @@ _bmad/psm/memory/        # knowledge base bersama (diisi dari bibit module)
 - **Validate masih meninjau scope toko padahal default `tidak`** → ada module yang masih memegang keputusan `multistore=ya` lama; keputusan module menang atas default. Lihat semuanya sekaligus: `uv run .claude/skills/psm-module-context/scripts/ps-module-context.py multistore --memory-dir _bmad/psm/memory --all` (daftar `differs_from_default`). Membalik satu module: `uv run .claude/skills/psm-module-context/scripts/ps-module-context.py multistore-set --memory-dir _bmad/psm/memory --module <module> --value tidak --reason "<alasan>"` — baris baru ditambahkan, baris lama tetap. Sesudah nilainya berubah, review Lapis 3 berikutnya penuh (temuan scope toko lama tak dibawa).
 - **Dua sesi mengerjakan module yang sama dan hasilnya saling menimpa** → satu folder hanya untuk satu sesi penulis. Pakai worktree per fungsi (lihat *Kerja paralel* di bagian psm-develop); cek siapa memegang apa: `uv run .claude/skills/psm-develop/scripts/ps-parallel.py check <module-path>` (`sessions`, `others[].function`).
 - **`status: rebase_multi_commit` saat menggabung** → branch yang di-rebase punya lebih dari satu commit; sesudah penomoran ulang skrip upgrade, commit berikutnya akan menempel ke skrip milik fungsi lain. `git rebase --abort`, lalu `git merge`.
+- **psm bilang ada snapshot yang menunggu** → validate di latar pernah dimulai dan worktree bekunya masih ada. `uv run .claude/skills/psm-develop/scripts/ps-snapshot.py status <module>` menunjukkan apakah penggeraknya masih jalan dan vonisnya; psm-develop melipat temuannya lalu membuang snapshot itu (`drop --keep-verdict`). Vonis snapshot tak pernah menjadi status module.
 - **psm bilang ada branch yang "belum divonis sesudah merge"** → branch paralel sudah masuk, tetapi validate atas hasil gabungan belum `ready`. Biarkan psm-develop menjalankannya; daftar branch-nya di `merged_unvalidated` keluaran `ps-parallel.py check`.
 - **Mau melewati uji browser E2E** → tulis `psm_e2e_enabled = "false"` di `[modules.psm]` pada `_bmad/custom/config.toml` (atau batasi engine via `psm_e2e_browsers`).
 - **Skill `psm-*` tak muncul di pi** → tersangka pertama bukan path, tapi trust: pi mengabaikan `.pi/settings.json` untuk project yang belum dipercaya (`/trust`). Sesudah itu cek `skills` menunjuk `../.claude/skills`, dan ingat commandnya `/skill:<nama>`. Detail: [panduan instal](install.md#4-sambungkan-harness-ke-pohon-skill).

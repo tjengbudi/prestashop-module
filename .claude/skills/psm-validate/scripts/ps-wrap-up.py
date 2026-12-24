@@ -53,6 +53,10 @@ Langkah 2-5 berhenti di exit 2 langkah mana pun (exit 2, stderr menyebut langkah
 lalu satu JSON ringkas di stdout: {merged_lenses, discarded_lenses, adversarial, errors,
 warnings} — `errors` = temuan ber-severity error di file adversarial sesudah gabung.
 `--no-docker-layers`: lewati langkah 3-4 (headless berhenti di review dini).
+`--skip-adversarial`: a frozen snapshot validated in the background (psm-develop
+`references/background-verify.md`). Steps 1 and 3 and the Layer 3 gate of step 2 are skipped and
+the aggregate runs with `--skip-adversarial`: the verdict carries `skipped_by_design:
+["adversarial"]` and is never `ready`. Refused with --release, --lenses-only, --inline, `-- --require`.
 Keeper warm sesi ini dihentikan orkestrator SEBELUM skrip ini (run-phases.md > Container warm).
 """
 import argparse
@@ -591,6 +595,11 @@ def main(argv=None):
                     help="Fallback inline: gabung lensa yang ada walau belum keempatnya")
     ap.add_argument("--no-docker-layers", action="store_true",
                     help="Lewati visual & merge-only Lapis 2/4/5 (headless berhenti di review dini)")
+    ap.add_argument("--skip-adversarial", action="store_true",
+                    help="Snapshot validated in the background: no lens merge, no Layer 3 gate, no "
+                         "visual step; the aggregate runs with --skip-adversarial (verdict marked "
+                         "`skipped_by_design`, never `ready`). Not with --release, --lenses-only, "
+                         "--inline or a passthrough --require.")
     ap.add_argument("--release", action="store_true")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--tag-map")
@@ -601,6 +610,14 @@ def main(argv=None):
 
     def log(msg):
         print(msg, file=sys.stderr)
+
+    if args.skip_adversarial:
+        clash = [flag for flag, on in (("--release", args.release), ("--lenses-only", args.lenses_only),
+                                       ("--inline", args.inline),
+                                       ("-- --require", "--require" in passthrough)) if on]
+        if clash:
+            log(f"error: --skip-adversarial tak bisa bersama {', '.join(clash)}")
+            return 2
 
     pl = _load("ps-plan-layers.py", "ps_plan_layers")
     agg = _load("ps-aggregate.py", "ps_aggregate")
@@ -638,10 +655,13 @@ def main(argv=None):
         return 2
     name, reports = module_dir.name, args.reports_dir
     try:
-        merged, discarded = lens_step(pl, agg, reports, name, session=args.session,
-                                      source_fp=source_fp, layers_fp=layers_fp,
-                                      multistore=args.multistore, cfg_versions=cfg_versions,
-                                      inline=args.inline, log=log, module_dir=module_dir)
+        if args.skip_adversarial:
+            merged, discarded = [], []
+        else:
+            merged, discarded = lens_step(pl, agg, reports, name, session=args.session,
+                                          source_fp=source_fp, layers_fp=layers_fp,
+                                          multistore=args.multistore, cfg_versions=cfg_versions,
+                                          inline=args.inline, log=log, module_dir=module_dir)
         if args.lenses_only:
             adv = read_json_obj(Path(reports) / f"{name}-adversarial.json", "file adversarial")
             fs = [f for f in (adv or {}).get("findings") or [] if isinstance(f, dict)]
@@ -657,14 +677,15 @@ def main(argv=None):
         adv = pl.adversarial_status(reports, name, scope, src_mtime, rel, layers_fp, args.session,
                                     release_session=release_session, multistore=args.multistore,
                                     shadow_ctx=shadow_ctx)
-        if not adv["reuse"]:
+        if not adv["reuse"] and not args.skip_adversarial:
             raise WrapError(f"Lapis 3 tak segar untuk isi module sekarang ({adv['reason']}) — "
                             "spawn keempat lensa, tulis kembaliannya ke adversarial.lens_files "
                             "plan, lalu ulangi; agregat tak jalan sebelum lensa digabung")
 
         if not args.no_docker_layers:
-            visual_step(agg, reports, name, session=args.session, source_fp=source_fp,
-                        cfg_versions=cfg_versions, log=log)
+            if not args.skip_adversarial:  # the visual step writes into the adversarial file
+                visual_step(agg, reports, name, session=args.session, source_fp=source_fp,
+                            cfg_versions=cfg_versions, log=log)
             rl = _HERE / "ps-run-layer.py"
             base = [sys.executable, rl, "--module", args.module_path, "--reports-dir", reports]
             layers = ["flashlight"]
@@ -705,6 +726,8 @@ def main(argv=None):
         cmd += ["--session", args.session]
     if args.release:
         cmd.append("--release")
+    if args.skip_adversarial:
+        cmd.append("--skip-adversarial")
     for flag, val in (("--tag-map", args.tag_map), ("--extra-tag-map", args.extra_tag_map)):
         if val:
             cmd += [flag, val]

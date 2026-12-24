@@ -928,6 +928,7 @@ def verdict_summary(v):
            "release_mode": v.get("release_mode") or ("rilis" if v.get("release") else "harian"),
            "release_grade": v.get("release_grade"),
            "required_layers": v.get("required_layers"),
+           "skipped_by_design": v.get("skipped_by_design") or [],
            "layers_not_run": [k for k, ran in (v.get("layers_run") or {}).items() if not ran],
            "per_version": per, "blocking": list(blocking.values()),
            "e2e_unproven_cells": unproven, "not_run_cells": v.get("not_run_cells") or [],
@@ -1046,8 +1047,21 @@ def main():
                                       "browser) memang menghasilkan ready=false: itu jujur, bukan cacat. "
                                       "Sengaja menggating lebih sempit? Nyatakan di sini — pilihannya terekam "
                                       "di `required_layers`, bukan tersembunyi di flag yang kebetulan tak dipakai.")
+    ap.add_argument("--skip-adversarial", action="store_true",
+                    help="Verdict of the Docker layers only, for a frozen snapshot validated in the "
+                         "background: Layer 3 is left out on purpose. An adversarial file lying in "
+                         "--reports-dir is NOT loaded, the verdict carries `skipped_by_design: "
+                         "[\"adversarial\"]`, and `ready` stays false (Layer 3 is still required). "
+                         "Not with --release, --require or --adversarial.")
     ap.add_argument("-o", "--output", help="File output JSON (default: stdout)")
     args = ap.parse_args()
+    if args.skip_adversarial:
+        clash = [flag for flag, on in (("--release", args.release), ("--require", args.require),
+                                       ("--adversarial", args.adversarial)) if on]
+        if clash:
+            print(f"error: --skip-adversarial tak bisa bersama {', '.join(clash)} — vonis tanpa "
+                  "Lapis 3 bukan vonis rilis dan tak pernah `ready`", file=sys.stderr)
+            return 2
 
     # File E2E tunggal bukan lagi bukti: sel dibuktikan oleh historinya sendiri. Menerima
     # --e2e diam-diam akan mengkredit file lama (atau run langsung ps-e2e-run) ke `ready`.
@@ -1099,6 +1113,8 @@ def main():
             # tersisa (run lama, atau report view --merge-only) DIABAIKAN, bukan bukti.
             if layer == "e2e" or getattr(args, layer, None):
                 continue  # flag eksplisit menang
+            if layer == "adversarial" and args.skip_adversarial:
+                continue  # an old review of other content must not count as this run's Layer 3
             cand = Path(args.reports_dir) / f"{mod_name}-{layer}.json"
             if cand.exists():
                 setattr(args, layer, str(cand))
@@ -1274,6 +1290,9 @@ def main():
         "pass": overall_pass,
         "ready": compute_ready(versions, required),
         "required_layers": required,
+        # Layers left out on purpose (not "could not run"): the reader must not take this
+        # verdict for a full validation. Empty for every ordinary run.
+        "skipped_by_design": ["adversarial"] if args.skip_adversarial else [],
         "release": bool(args.release),
         # `release` = flag MODE, bukan vonis (pengiriman 2026-12-15: `release: false` dibaca
         # "gerbang rilis gagal" lalu agregat --release dijalankan manual). Vonis rilis =
