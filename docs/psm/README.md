@@ -55,6 +55,10 @@ Deskripsi lengkap tiap skill + contoh pemakaian: [Referensi per skill](#referens
 | `psm_flashlight_db_image` | Image server DB (flashlight = web-tier saja, DB terpisah) | `mariadb:lts` |
 | `psm_flashlight_ps_domain` | `PS_DOMAIN` container flashlight; Lapis 4 pakai host-nya; port host = port ini + offset versi (`major*10+minor`: 1.7.8→8017, 8.1→8081, 9.1→8091) supaya boot paralel tak berebut port, lalu port bebas acak bila terpakai | `localhost:8000` |
 | `psm_flashlight_startup_timeout` | Maks detik menunggu container `healthy` | `180` |
+| `psm_flashlight_ps_memory` | Batas memori container flashlight (web). Ukuran berunit (`2g`, `512m`); swap dikunci ke nilai yang sama. Kosong atau `0` = tanpa batas | `2g` |
+| `psm_flashlight_ps_cpus` | Batas CPU container flashlight (`2`, `1.5`). Kosong atau `0` = tanpa batas | `2` |
+| `psm_flashlight_db_memory` | Batas memori container DB, aturan sama | `1g` |
+| `psm_flashlight_db_cpus` | Batas CPU container DB | `1` |
 | `psm_e2e_enabled` | Gerbang uji browser E2E psm-validate (Lapis 4): `true`/`false` | `true` |
 | `psm_e2e_browsers` | Engine Playwright untuk uji E2E, dipisah koma | `chromium,firefox` |
 | `psm_e2e_canary` | Canary tier 0 Lapis 4, `<versi>:<browser>` di dalam `psm_target_versions` × `psm_e2e_browsers`: versinya = **grup canary** (tier 0 menguji versi itu × semua browser terkonfigurasi, serentak; tier 1 = versi lain saja), browsernya = sel fokus default; kosong = versi target terbaru × `chromium` (browser terkonfigurasi pertama bila tanpa chromium). Salah bentuk / di luar sel = exit 2, **walau** `psm_e2e_enabled` false | `""` |

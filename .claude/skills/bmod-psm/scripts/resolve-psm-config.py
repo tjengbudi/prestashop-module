@@ -50,6 +50,13 @@ PSM_DEFAULTS = {
     "psm_flashlight_db_image": "mariadb:lts",     # image server DB untuk flashlight
     "psm_flashlight_ps_domain": "localhost:8000",  # PS_DOMAIN container; Lapis 4 pakai host-nya, port mengambang (bebas-bind)
     "psm_flashlight_startup_timeout": "180",      # maks detik tunggu container healthy
+    # Resource limits of the two test containers (ps = flashlight web tier, db = its database).
+    # Memory: a size with unit (2g, 512m); swap is pinned to the same value. CPUs: a number
+    # (2, 1.5). Empty or 0 = no limit. Read by ps-flashlight-run.py (DEFAULT_CONTAINER_LIMITS).
+    "psm_flashlight_ps_memory": "2g",
+    "psm_flashlight_ps_cpus": "2",
+    "psm_flashlight_db_memory": "1g",
+    "psm_flashlight_db_cpus": "1",
     # Setelan Lapis 4 (browser E2E) psm-validate — dikonsumsi ps-e2e-run.py; base URL
     # memakai ulang HOST psm_flashlight_ps_domain (port dipilih dinamis). Selaras DEFAULT_BROWSERS.
     "psm_e2e_enabled": "true",                    # gerbang Lapis 4; "false" utk melewati

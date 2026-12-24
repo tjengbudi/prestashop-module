@@ -1441,6 +1441,116 @@ def parse_extra_modules(raw):
     return out, None
 
 
+# --- Container resource limits -----------------------------------------------------------
+# Every flashlight boot (Layers 2/4/5, fact and perf probes, warm keepers) goes through the two
+# bring-up paths below, so the limits live here. Without them one runaway PHP or MariaDB process
+# can take the whole host while several sessions share a daemon. Swap is pinned to the memory
+# value (no extra swap): a container that outgrows its limit gets an OOM kill that `_teardown`
+# reports, instead of quietly slowing every other run. Empty or 0 = no limit for that value.
+# Defaults mirror PSM_DEFAULTS of the config resolver (a drift test keeps them equal).
+DEFAULT_PS_MEMORY = "2g"
+DEFAULT_PS_CPUS = "2"
+DEFAULT_DB_MEMORY = "1g"
+DEFAULT_DB_CPUS = "1"
+DEFAULT_CONTAINER_LIMITS = {"ps": {"memory": DEFAULT_PS_MEMORY, "cpus": DEFAULT_PS_CPUS},
+                            "db": {"memory": DEFAULT_DB_MEMORY, "cpus": DEFAULT_DB_CPUS}}
+CONTAINER_LIMITS = {svc: dict(v) for svc, v in DEFAULT_CONTAINER_LIMITS.items()}
+LIMIT_CONFIG_KEYS = {
+    "psm_flashlight_ps_memory": ("ps", "memory"),
+    "psm_flashlight_ps_cpus": ("ps", "cpus"),
+    "psm_flashlight_db_memory": ("db", "memory"),
+    "psm_flashlight_db_cpus": ("db", "cpus"),
+}
+_LIMIT_MEMORY_RE = re.compile(r"^[1-9][0-9]*[kmg]$")  # a unit is required: a bare "2" is 2 bytes
+_LIMIT_CPUS_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
+
+
+def normalize_limit(key, raw):
+    """One limit value from config -> the string handed to docker; "" = no limit.
+
+    A value docker would reject, or would read as something else, raises CellConfigError.
+    """
+    kind = LIMIT_CONFIG_KEYS[key][1]
+    val = "" if raw is None else str(raw).strip().lower()
+    if val in ("", "0"):
+        return ""
+    if kind == "memory":
+        if not _LIMIT_MEMORY_RE.match(val):
+            raise CellConfigError(f"{key}: {raw!r} bukan ukuran memori seperti 2g atau 512m "
+                                  "(kosong atau 0 = tanpa batas)")
+        return val
+    if not _LIMIT_CPUS_RE.match(val) or float(val) <= 0:
+        raise CellConfigError(f"{key}: {raw!r} bukan jumlah CPU seperti 2 atau 1.5 "
+                              "(kosong atau 0 = tanpa batas)")
+    return val
+
+
+def set_container_limits(cfg):
+    """Apply the limit keys present in a resolved config; absent keys keep their current value.
+
+    All values are checked before any is applied. Bad value -> CellConfigError.
+    """
+    new = {key: normalize_limit(key, cfg[key]) for key in LIMIT_CONFIG_KEYS if key in cfg}
+    for key, val in new.items():
+        svc, kind = LIMIT_CONFIG_KEYS[key]
+        CONTAINER_LIMITS[svc][kind] = val
+
+
+def _limit_flags(service):
+    """`docker run` flags for one service (`ps` or `db`)."""
+    lim = CONTAINER_LIMITS.get(service, {})
+    flags = []
+    if lim.get("memory"):
+        flags += ["--memory", lim["memory"], "--memory-swap", lim["memory"]]
+    if lim.get("cpus"):
+        flags += ["--cpus", lim["cpus"]]
+    return flags
+
+
+def _compose_limits_yaml(service):
+    """The same limits as service-level compose keys (4-space indent)."""
+    lim = CONTAINER_LIMITS.get(service, {})
+    out = ""
+    if lim.get("memory"):
+        out += f"    mem_limit: {lim['memory']}\n    memswap_limit: {lim['memory']}\n"
+    if lim.get("cpus"):
+        out += f"    cpus: {lim['cpus']}\n"
+    return out
+
+
+def _oom_services(session):
+    """Services of this session whose container had a process killed at its memory limit.
+
+    Docker sets State.OOMKilled on any OOM kill inside the container, also when the victim is an
+    exec'd process and the container keeps running. Any docker trouble here reads as "none".
+    """
+    try:
+        if session.get("mode") == "compose":
+            if not session.get("compose_file"):
+                return []
+            q = subprocess.run(["docker", "compose", "-f", session["compose_file"], "-p",
+                                session["project"], "ps", "-a", "-q"],
+                               capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
+            ids = q.stdout.split() if q.returncode == 0 else []
+        else:
+            ids = [c for c in (session.get("ps_container"), session.get("db")) if c]
+        if not ids:
+            return []
+        r = subprocess.run(["docker", "inspect", "--format",
+                            "{{.Name}} {{.State.OOMKilled}}", *ids],
+                           capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    hit = []
+    for line in (r.stdout or "").splitlines():
+        name, _, flag = line.strip().rpartition(" ")
+        if flag == "true":
+            svc = "db" if re.search(r"-db-", name) else "ps"
+            if svc not in hit:
+                hit.append(svc)
+    return sorted(hit)
+
+
 def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None, *,
                        slot_cost=None, extra_module_dirs=None):
     """docker-compose ephemeral: mariadb (healthcheck) + flashlight (depends_on healthy).
@@ -1460,7 +1570,8 @@ def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None,
         "services:\n"
         "  db:\n"
         f"    image: {db_image}\n"
-        + _compose_labels_yaml(4) +
+        + _compose_labels_yaml(4)
+        + _compose_limits_yaml("db") +
         "    healthcheck:\n"
         '      test: ["CMD", "healthcheck.sh", "--connect"]\n'
         "      interval: 5s\n"
@@ -1473,7 +1584,8 @@ def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None,
         f"      MYSQL_DATABASE: {DB_NAME}\n"
         "  ps:\n"
         f"    image: {image_ref}\n"
-        + _compose_labels_yaml(4, slot_labels(slot_cost)) +
+        + _compose_labels_yaml(4, slot_labels(slot_cost))
+        + _compose_limits_yaml("ps") +
         "    depends_on:\n"
         "      db:\n"
         "        condition: service_healthy\n"
@@ -1703,7 +1815,7 @@ def _bring_up_manual_inner(module_dir, image_ref, db_image, ps_domain, startup_t
     if n.returncode != 0:
         return session, f"gagal buat network: {n.stderr.strip()[-200:]}"
     db = subprocess.run(
-        ["docker", "run", "-d", "--name", session["db"], *_label_flags(),
+        ["docker", "run", "-d", "--name", session["db"], *_label_flags(), *_limit_flags("db"),
          "--network", session["network"], "--network-alias", "db",
          "-e", f"MYSQL_USER={DB_USER}", "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
          "-e", f"MYSQL_ROOT_PASSWORD={DB_PASSWORD}", "-e", f"MYSQL_DATABASE={DB_NAME}",
@@ -1717,7 +1829,7 @@ def _bring_up_manual_inner(module_dir, image_ref, db_image, ps_domain, startup_t
         return session, f"DB tak jadi healthy ({status})"
     ps = subprocess.run(
         ["docker", "run", "-d", "--name", session["ps_container"],
-         *_label_flags(slot_labels(slot_cost)),
+         *_label_flags(slot_labels(slot_cost)), *_limit_flags("ps"),
          "--network", session["network"],
          "-e", f"PS_DOMAIN={ps_domain}", "-e", "MYSQL_HOST=db", "-e", "MYSQL_PORT=3306",
          "-e", f"MYSQL_USER={DB_USER}", "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
@@ -1752,13 +1864,26 @@ def _teardown_cmd(cmd, ph):
     try:
         subprocess.run(cmd, capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
     except subprocess.TimeoutExpired:
-        ph.status = "timeout(sisa-artefak: jalankan --cleanup-orphans)"
+        note = "timeout(sisa-artefak: jalankan --cleanup-orphans)"
+        ph.status = f"{ph.status}; {note}" if str(ph.status).startswith("oom(") else note
 
 
 def _teardown(session):
     if not session:
         return
     with phase("teardown", None, session.get("mode", "")) as ph:
+        # Read before anything is removed: the flag dies with the container. The END line of
+        # this phase is where the run's reader learns that a result may come from a killed
+        # process (phpstan, install, a PHP snippet) and which setting to raise.
+        oom = _oom_services(session)
+        if oom:
+            ph.status = "oom(" + ",".join(
+                f"{svc}: batas {CONTAINER_LIMITS[svc]['memory'] or 'tanpa batas'}, naikkan "
+                f"psm_flashlight_{svc}_memory" for svc in oom) + ")"
+            print("PERINGATAN: proses di container " + "/".join(oom) + " dimatikan karena batas "
+                  "memori — hasil run ini bisa tak lengkap; naikkan "
+                  + ", ".join(f"psm_flashlight_{svc}_memory" for svc in oom)
+                  + " di config project lalu ulangi.", file=sys.stderr)
         if session.get("mode") == "compose":
             if session.get("compose_file"):
                 # `-t 0`: container + DB-nya dibuang utuh (`-v`), jadi tenggat stop yang sopan
@@ -2435,6 +2560,27 @@ def project_target_versions(root):
     return normalize_versions(cp.stdout.strip())
 
 
+def apply_project_limits(root):
+    """Container limits of the project for a run without `--config` (fact probes, loose runs).
+
+    Reads the project's resolver in full. A project without the resolver, or one whose installed
+    resolver predates the limit keys, keeps the script defaults. Bad value -> CellConfigError.
+    """
+    resolver = Path(root) / "_bmad" / "psm" / "scripts" / "resolve-psm-config.py"
+    if not resolver.is_file():
+        return
+    cp = subprocess.run([sys.executable, str(resolver), "--project-root", str(root)],
+                        capture_output=True, text=True)
+    if cp.returncode != 0:
+        return  # an unreadable project config is reported by project_target_versions
+    try:
+        cfg = json.loads(cp.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return
+    if isinstance(cfg, dict):
+        set_container_limits(cfg)
+
+
 def project_config_gate(config_path, module_path=None):
     """Tolak `--config` yang versinya melebar dari `psm_target_versions` project. Error ->
     CellConfigError.
@@ -2603,6 +2749,11 @@ def apply_config_file(args, parser, path):
     if not isinstance(cfg, dict):
         print(f"error: --config {path} bukan objek JSON", file=sys.stderr)
         sys.exit(2)
+    try:
+        set_container_limits(cfg)  # not argparse dests: every boot path reads CONTAINER_LIMITS
+    except CellConfigError as e:
+        print(f"error: --config: {e}", file=sys.stderr)
+        sys.exit(2)
     for key, dest in CONFIG_KEY_TO_DEST.items():
         if key not in cfg or not hasattr(args, dest):
             continue
@@ -2650,6 +2801,8 @@ def apply_target_config(args, parser, module_path=None):
         else:
             root = find_project_root(module_path) if module_path else None
             allowed = project_target_versions(root) if root else None
+            if root:
+                apply_project_limits(root)
             source = f"psm_target_versions project ({root})"
             if allowed and hasattr(args, "versions") and not explicit:
                 args.versions = ",".join(allowed)

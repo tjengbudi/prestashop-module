@@ -877,6 +877,7 @@ def main():
     ok &= test_compose_dir_and_sigterm()
     ok &= test_script_token()
     ok &= test_combined_with_scenarios()
+    ok &= test_container_limits()
 
     print("\n" + ("SEMUA TEST LOLOS" if ok else "ADA TEST GAGAL"))
     return 0 if ok else 1
@@ -1242,9 +1243,11 @@ def test_progress_log():
             mod.subprocess.run = lambda cmd, **kw: (torn.append(cmd),
                                                     subprocess.CompletedProcess(cmd, 0, "", ""))[1]
             mod._teardown({"mode": "manual", "ps_container": "c1", "db": "c2", "network": "n1"})
-            ok &= check("teardown manual: container dibongkar dgn -v (volume anonim DB tak bocor), "
-                        "container dulu baru network",
-                        torn == [["docker", "rm", "-f", "-v", "c1"], ["docker", "rm", "-f", "-v", "c2"],
+            ok &= check("teardown manual: OOM flag read first, then containers removed with -v "
+                        "(no leaked anonymous DB volume), network last",
+                        torn == [["docker", "inspect", "--format", "{{.Name}} {{.State.OOMKilled}}",
+                                  "c1", "c2"],
+                                 ["docker", "rm", "-f", "-v", "c1"], ["docker", "rm", "-f", "-v", "c2"],
                                  ["docker", "network", "rm", "n1"]])
             mod.subprocess.run = saved[3]
 
@@ -2164,6 +2167,151 @@ def test_combined_with_scenarios():
             mod._JOB.update(saved2[3])
             _sig.signal(_sig.SIGTERM, _sig.SIG_DFL)
     return ok
+
+def test_container_limits():
+    """Memory/CPU limits on both bring-up paths, config override, and the OOM notice."""
+    import contextlib as _cl
+    import io as _io
+    import subprocess
+    import tempfile
+    ok = True
+    print("\n[container limits]")
+    saved_limits = {svc: dict(v) for svc, v in mod.CONTAINER_LIMITS.items()}
+    saved_run = mod.subprocess.run
+    saved_fn = {n: getattr(mod, n) for n in ("wait_healthy",)}
+
+    def restore_limits():
+        for svc, v in saved_limits.items():
+            mod.CONTAINER_LIMITS[svc] = dict(v)
+
+    def service_block(yml, name):
+        """Lines of one compose service (from `  <name>:` to the next 2-space key)."""
+        lines, on = [], False
+        for ln in yml.splitlines():
+            if ln.startswith("  ") and not ln.startswith("   ") or not ln.startswith(" "):
+                on = ln.strip() == f"{name}:"
+                continue
+            if on:
+                lines.append(ln.strip())
+        return lines
+
+    try:
+        ok &= check("defaults: ps 2g / 2 cpus, db 1g / 1 cpu",
+                    mod.DEFAULT_CONTAINER_LIMITS == {"ps": {"memory": "2g", "cpus": "2"},
+                                                     "db": {"memory": "1g", "cpus": "1"}}
+                    and mod.CONTAINER_LIMITS == mod.DEFAULT_CONTAINER_LIMITS)
+
+        # compose: each service carries ITS limits, swap pinned to memory
+        yml = mod._compose_file_text("mariadb:lts", "img:9.1", "localhost:8000", "/x/mod")
+        ok &= check("compose: db gets mem_limit/memswap_limit 1g and cpus 1",
+                    all(x in service_block(yml, "db")
+                        for x in ("mem_limit: 1g", "memswap_limit: 1g", "cpus: 1")))
+        ok &= check("compose: ps gets mem_limit/memswap_limit 2g and cpus 2",
+                    all(x in service_block(yml, "ps")
+                        for x in ("mem_limit: 2g", "memswap_limit: 2g", "cpus: 2")))
+        ok &= check("compose: the two services do not share one limit",
+                    "mem_limit: 2g" not in service_block(yml, "db")
+                    and "mem_limit: 1g" not in service_block(yml, "ps"))
+
+        # manual: the same limits as docker run flags, on the right container
+        runs = []
+        mod.subprocess.run = lambda cmd, **kw: (runs.append(list(cmd)),
+                                                subprocess.CompletedProcess(cmd, 0, "", ""))[1]
+        mod.wait_healthy = lambda c, t, poll=3.0: (True, "healthy")
+        mod._bring_up_manual_inner("/x/mod", "img:9.1", "mariadb:lts", "localhost:8000", 1)
+        by_image = {r[-1]: r for r in runs if r[:2] == ["docker", "run"]}
+
+        def flag(run, name):
+            return run[run.index(name) + 1] if name in run else None
+        db_run, ps_run = by_image.get("mariadb:lts", []), by_image.get("img:9.1", [])
+        ok &= check("manual: db run has --memory 1g --memory-swap 1g --cpus 1",
+                    (flag(db_run, "--memory"), flag(db_run, "--memory-swap"), flag(db_run, "--cpus"))
+                    == ("1g", "1g", "1"))
+        ok &= check("manual: ps run has --memory 2g --memory-swap 2g --cpus 2",
+                    (flag(ps_run, "--memory"), flag(ps_run, "--memory-swap"), flag(ps_run, "--cpus"))
+                    == ("2g", "2g", "2"))
+
+        # config override; absent keys keep their value; empty and 0 lift the limit
+        mod.set_container_limits({"psm_flashlight_ps_memory": "3G", "psm_flashlight_db_cpus": "1.5",
+                                  "unrelated": "x"})
+        ok &= check("config: given keys applied (memory lower-cased), others untouched",
+                    mod.CONTAINER_LIMITS == {"ps": {"memory": "3g", "cpus": "2"},
+                                             "db": {"memory": "1g", "cpus": "1.5"}})
+        mod.set_container_limits({"psm_flashlight_ps_memory": "", "psm_flashlight_ps_cpus": "0"})
+        yml_free = mod._compose_file_text("db", "img", "localhost:8000", "/m")
+        ok &= check("config: empty / 0 = no limit on that service, the other keeps its own",
+                    mod._limit_flags("ps") == []
+                    and not any(x.startswith(("mem_limit", "memswap_limit", "cpus"))
+                                for x in service_block(yml_free, "ps"))
+                    and mod._limit_flags("db") == ["--memory", "1g", "--memory-swap", "1g",
+                                                    "--cpus", "1.5"])
+        restore_limits()
+
+        # bad values are refused, and a refused config changes nothing
+        bad = {"memory without unit": {"psm_flashlight_ps_memory": "2"},
+               "memory with words": {"psm_flashlight_db_memory": "2 gb"},
+               "negative memory": {"psm_flashlight_ps_memory": "-1g"},
+               "cpus not a number": {"psm_flashlight_ps_cpus": "two"},
+               "one bad key among good ones": {"psm_flashlight_db_memory": "4g",
+                                               "psm_flashlight_db_cpus": "x"}}
+        for name, cfg in bad.items():
+            raised = False
+            try:
+                mod.set_container_limits(cfg)
+            except mod.CellConfigError:
+                raised = True
+            ok &= check(f"config refused: {name} (and nothing applied)",
+                        raised and mod.CONTAINER_LIMITS == mod.DEFAULT_CONTAINER_LIMITS)
+
+        # --config carries the limits into a script run; a bad value is exit 2
+        import argparse
+        with tempfile.TemporaryDirectory() as td:
+            cfgp = Path(td) / "cfg.json"
+            cfgp.write_text(json.dumps({"psm_flashlight_ps_memory": "4g"}), encoding="utf-8")
+            ap = argparse.ArgumentParser()
+            mod.apply_config_file(ap.parse_args([]), ap, str(cfgp))
+            ok &= check("--config: limit key reaches CONTAINER_LIMITS",
+                        mod.CONTAINER_LIMITS["ps"]["memory"] == "4g")
+            restore_limits()
+            cfgp.write_text(json.dumps({"psm_flashlight_ps_memory": "banyak"}), encoding="utf-8")
+            code, err = None, _io.StringIO()
+            try:
+                with _cl.redirect_stderr(err):
+                    mod.apply_config_file(ap.parse_args([]), ap, str(cfgp))
+            except SystemExit as e:
+                code = e.code
+            ok &= check("--config: bad limit -> exit 2 naming the key",
+                        code == 2 and "psm_flashlight_ps_memory" in err.getvalue())
+
+        # OOM notice: read before removal, named in the teardown phase and on stderr
+        def fake_oom(cmd, **kw):
+            out = "/x-ps-1 true\n/x-db-1 false\n" if cmd[:2] == ["docker", "inspect"] else ""
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        mod.subprocess.run = fake_oom
+        ok &= check("oom: only the service whose container was hit is named",
+                    mod._oom_services({"mode": "manual", "ps_container": "x-ps-1", "db": "x-db-1"})
+                    == ["ps"])
+        err = _io.StringIO()
+        with _cl.redirect_stderr(err):
+            mod._teardown({"mode": "manual", "ps_container": "x-ps-1", "db": "x-db-1"})
+        ok &= check("oom: teardown warns on stderr and names the setting to raise",
+                    "psm_flashlight_ps_memory" in err.getvalue()
+                    and "psm_flashlight_db_memory" not in err.getvalue())
+
+        def boom(cmd, **kw):
+            if cmd[:2] == ["docker", "inspect"]:
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        mod.subprocess.run = boom
+        ok &= check("oom: a hanging docker inspect reads as 'none', teardown still runs",
+                    mod._oom_services({"mode": "manual", "ps_container": "a", "db": "b"}) == [])
+    finally:
+        restore_limits()
+        mod.subprocess.run = saved_run
+        for n, v in saved_fn.items():
+            setattr(mod, n, v)
+    return ok
+
 
 if __name__ == "__main__":
     sys.exit(main())

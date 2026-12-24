@@ -134,6 +134,14 @@ membandingkan isi di akhir run dan mencetak `PERINGATAN: isi module berubah SELA
 beserta file-nya — ulangi lapis itu sesudah edit selesai. Plan tanpa `--per-version` (mode kanonik)
 tak memuat `next_commands`; alur ini selalu `--per-version`.
 
+**Batas sumber daya container.** Tiap container uji dibatasi: flashlight `psm_flashlight_ps_memory`
+(2g) dan `psm_flashlight_ps_cpus` (2), DB `psm_flashlight_db_memory` (1g) dan `psm_flashlight_db_cpus`
+(1); swap sama dengan memori. Proses yang melewati batas memori dimatikan kernel, dan run-nya
+menutup dengan `END teardown oom(<ps|db>: …)` plus `PERINGATAN` di stderr. Hasil run itu bisa tak
+lengkap (phpstan, install atau snippet PHP yang terputus): jangan dibaca sebagai bersih dan jangan
+diperbaiki di source. Sampaikan ke Budi key mana yang perlu dinaikkan di config project (headless:
+`blocked`, alasan `oom: <key>`), lalu ulangi lapis itu sesudah nilainya diubah.
+
 Log per run: Lapis 2/5 per versi (run gabungan `flashlight,scenario` menulis log `flashlight`; Lapis 5
 yang dibagi ke beberapa container menambah log shard `<module>-scenario-<versi>-s<k>.progress.log`,
 disebut baris `SHARDS` di log versi dan diikuti `ps-watch` tanpa perintah tambahan); Lapis 4
