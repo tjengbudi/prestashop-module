@@ -7,8 +7,12 @@ module sendiri tak dicatat di sini: module yang memegangnya.
 
 **Sumber bukti** kecuali disebut lain: spec E2E bankwire (`modules/bankwire/tests/e2e/`), lulus
 dingin skenario penuh di keenam sel `1.7.8.11` / `8.1.6-nginx` / `9.1.4-nginx` × chromium /
-firefox, 2026-11-30 (34 assertion authored, tanpa `scenario_notes`). Fixture flashlight: theme
-Classic, admin `admin@prestashop.com` / `prestashop`, folder BO `admin-dev`.
+firefox, 2026-11-30 (34 assertion authored, tanpa `scenario_notes`). Fixture flashlight: admin
+`admin@prestashop.com` / `prestashop`, folder BO `admin-dev`. **Theme fixture berbeda per versi**
+(terukur 2026-12-24): `1.7.8.11` dan `8.1.6-nginx` hanya membawa Classic; toko `9.1.4-nginx`
+berjalan di **Hummingbird** (Classic ikut terpasang tapi tak aktif). Baris **pasti** di bawah
+lulus di ketiganya, jadi berlaku untuk kedua theme; selector FO lain yang disalin dari bukti
+Classic saja dicek dulu terhadap `themes/hummingbird/templates/` image 9.1.
 
 Tingkat bukti tiap baris:
 - **pasti** — langkah wajib (`goto`, `click`, `fill`, `select`, `expect_*`) yang lulus di ketiga
@@ -46,7 +50,7 @@ Selector gabungan yang aman di ketiga versi:
 | Centang kolom satu module di tabel negara | `.card:has(#form-country-restrictions-save-button) a.js-multiple-choice-table-select-column:has-text('<nama tampilan module>')` | pasti |
 | Login BO | ditangani harness (`#submit_login`, field `email`/`passwd`) — spec tak perlu login | pasti |
 
-## FO — keranjang & checkout tamu (theme Classic)
+## FO — keranjang & checkout tamu (Classic di 1.7.8/8.1, Hummingbird di 9.1)
 
 | Kebutuhan | Route / selector | Bukti |
 |---|---|---|
@@ -62,6 +66,9 @@ Selector gabungan yang aman di ketiga versi:
 | Syarat & ketentuan | `input[name='conditions_to_approve[cgv]']:visible`, `input[name='conditions_to_approve[terms-and-conditions]']:visible` (`click_optional`) | salah satu |
 | Pesan | `button:has-text('place order')` | pasti |
 | Halaman konfirmasi | `wait_for_text` dgn `timeout_ms` 30000 atas teks milik module | pasti |
+| Mulai sebagai pengunjung, apa pun yang jalan sebelumnya | `goto` `/index.php?mylogout=` sebagai langkah FO pertama (core `FrontController::init()` → `Customer::mylogout()`, ada di ketiga versi) | pasti (chromium saja, 2026-12-24) |
+| Munculkan kolom password di form data diri checkout (buat akun saat checkout) | `click_optional` `input[name=password-form__check]` sebelum `fill` — Hummingbird menyembunyikan kolomnya sampai checkbox "Create an account" dicentang; Classic tak punya checkbox itu dan langsung menampilkan kolomnya | salah satu (chromium saja, 2026-12-24) |
+| Buat akun saat checkout | `fill` `input[name=password]:visible` (nilai panjang campuran, untuk kebijakan password 8.1 dan 9.1); sesi akunnya bertahan melewati halaman konfirmasi, jadi `/index.php?controller=history` memuat order-nya | pasti (chromium saja, 2026-12-24) |
 
 ## Jebakan yang sudah terbukti
 
@@ -74,6 +81,15 @@ Selector gabungan yang aman di ketiga versi:
 - **Body respons POST tak tertangkap**: buktikan simpan BO dengan memuat ulang halamannya, bukan
   dari respons submit.
 - **Satu DB untuk semua browser** dalam satu versi: data yang dibuat skenario memakai `{browser}`.
+- **Satu sesi browser untuk semua spec satu sel.** Runner membuat satu konteks browser per engine
+  dan memakainya untuk seluruh spec: login, keranjang dan alamat tersimpan dari spec sebelumnya
+  masih ada. Checkout yang berhenti sebelum halaman konfirmasi meninggalkan tamunya di sesi, dan
+  checkout berikutnya lalu menampilkan daftar alamat, bukan form alamat. Spec yang *Given*-nya
+  "tamu" atau "pengunjung" logout dulu (baris `mylogout` di atas), bukan mengandalkan halaman
+  terakhir spec sebelumnya.
+- **Spec yang jalan tepat sebelum spec-mu ditentukan nama file, bukan `requires`.** `requires`
+  hanya menjamin spec yang disebut sudah jalan lebih dulu; spec siap lain bernama file lebih kecil
+  jalan di antaranya dan sesinya ikut terbawa.
 - **`expect_text` sesudah submit/redirect**: dahului dengan `expect_visible` atas elemen penanda,
   atau pakai `wait_for_text`.
 

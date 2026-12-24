@@ -159,6 +159,9 @@ PRASYARAT `requires` & URUTAN JALAN (CAP-4, cell-contract.md > Scenario prerequi
     file) yang menyiapkan state yang dibutuhkan spec ini. `psm-universal-smoke` di dalamnya = no-op.
   - Urutan jalan: smoke universal dulu, lalu Kahn atas `requires` yang selalu mengambil spec siap
     dgn nama file terkecil (tanpa `requires` di mana pun = urutan nama file seperti dulu).
+  - Satu konteks browser per engine dipakai SEMUA spec berurutan: cookie, login, keranjang dan
+    alamat tersimpan spec sebelumnya masih ada. Spec yang butuh pengunjung baru logout dulu
+    (`goto /index.php?mylogout=`); `requires` tak menjamin spec itu jalan TEPAT sebelum spec ini.
   - Dilewati dgn catatan `<file>: <alasan> — dilewati`: nama efektif ganda atau =
     `psm-universal-smoke`; `requires` bukan list string / menyebut spec tak ada / dirinya sendiri;
     anggota siklus; prasyaratnya dilewati (transitif).
