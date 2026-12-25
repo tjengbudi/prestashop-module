@@ -25,6 +25,19 @@ Some generic BMad skills overlap psm skills. For PrestaShop module work use the 
 - Browser / E2E tests of a module -> `psm-validate` (its E2E layer runs each configured PrestaShop version and browser; not `bmad-qa-generate-e2e-tests`)
 <!-- psm:agent-rules:end -->
 
+## Agents of the psm reviewers
+
+When a psm skill starts a reviewer or editor subagent, use the agent named here. Each file sets the model, effort and tools of that step (`.claude/agents/` for Claude Code, `.omp/agents/` for OMP). Only the agent changes: prompt content, parallel start, return format and every other rule stay as the skill says, and no `model` is passed with the call.
+
+| Step | Agent |
+|---|---|
+| psm-validate Layer 3, lens `sec` / `cart` / `xver` / `perf` | `psm-lens-security` / `psm-lens-cart` / `psm-lens-xver` / `psm-lens-perf` |
+| psm-review-loop, lens `adversarial` / `edge-case` / `implementer` | `psm-review-adversarial` / `psm-review-edge-case` / `psm-review-implementer` |
+| psm-review-loop, "Triage a round" | `psm-review-triage` |
+| psm-review-loop, "Apply approved answers" | `psm-review-apply` |
+
+An agent that is not available in this session: use the default subagent, as the skill does without this table, and say so once in the summary.
+
 ## This repository is the psm source
 
 The psm skills are developed in this repository. The "psm skill files" rule above is written for projects that only install psm and does not apply here: `.claude/skills/psm-*` and `.claude/skills/bmod-psm` are edited directly, and committed or pushed when the user asks. `_bmad/psm/scripts/` is still an installed copy: change the source under `.claude/skills/bmod-psm/scripts/` and let setup refresh the copy. The language rules above apply unchanged, commit messages included.
