@@ -25,6 +25,7 @@ Some generic BMad skills overlap psm skills. For PrestaShop module work use the 
 - Browser / E2E tests of a module -> `psm-validate` (its E2E layer runs each configured PrestaShop version and browser; not `bmad-qa-generate-e2e-tests`)
 <!-- psm:agent-rules:end -->
 
+<!-- psm:reviewer-agents:start (managed by psm; change it in the psm repo, install-psm.py copies it) -->
 ## Agents of the psm reviewers
 
 When a psm skill starts a reviewer or editor subagent, use the agent named here. Each file sets the model, effort and tools of that step (`.claude/agents/` for Claude Code, `.omp/agents/` for OMP). Only the agent changes: prompt content, parallel start, return format and every other rule stay as the skill says, and no `model` is passed with the call.
@@ -37,6 +38,7 @@ When a psm skill starts a reviewer or editor subagent, use the agent named here.
 | psm-review-loop, "Apply approved answers" | `psm-review-apply` |
 
 An agent that is not available in this session: use the default subagent, as the skill does without this table, and say so once in the summary.
+<!-- psm:reviewer-agents:end -->
 
 ## This repository is the psm source
 

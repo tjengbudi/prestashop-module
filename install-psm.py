@@ -45,19 +45,24 @@ pengurasan cache harness Lapis 5) hilang, dan validasi merah berjam-jam karena h
   BMad v6 -> berhenti sebelum menulis apa pun, sebab memasang v7 di sana berarti meng-upgrade BMad
   project itu. `--upgrade-bmad` menyetujui upgrade tersebut; tanpa itu project tetap di psm 1.x
   (tag `psm-v1`);
+- memasang agent reviewer (`.claude/agents/psm-*.md`, `.omp/agents/psm-*.md`: model, effort dan alat
+  tiap langkah review) plus blok aturan yang memetakan langkah ke agent, di AGENTS.md dan CLAUDE.md.
+  File agent yang diubah di project (mis. effort lain) dibiarkan dan dilaporkan. `--agents-only`
+  memasang bagian ini saja: skill, config dan BMad project tak disentuh, jadi juga aman untuk
+  project yang masih psm 1.x;
 - mengingatkan bila ada patch tersimpan di `_bmad-output/psm-skill-patches/` yang belum masuk repo.
 
 Pemakaian (dari mana saja) — clone PENUH, bukan --depth 1: riwayatnya dipakai untuk mengenali
 versi lama (clone dangkal tetap jalan, tapi tiap file berbeda dianggap mungkin-editan):
   git clone https://github.com/tjengbudi/prestashop-module /tmp/psm-installer
   python3 /tmp/psm-installer/install-psm.py --project /path/ke/project [--dry-run] [--prune]
-      [--no-install-bmad] [--upgrade-bmad]
+      [--no-install-bmad] [--upgrade-bmad] [--agents-only]
   rm -rf /tmp/psm-installer
 
 Sesudahnya buka session agen baru di project itu; jalankan /bmad setup psm bila installer memintanya.
 
 Exit: 0 selesai (atau dry-run), 1 file terpasang tapi config gagal dipindahkan atau knowledge base
-gagal diisi, 2 input salah atau
+gagal diisi atau aturan agent gagal ditulis, 2 input salah atau
 BMad v7 tak ada dan tak dipasang (ditolak, project BMad v6, atau pemasangannya gagal).
 """
 import argparse
@@ -89,6 +94,14 @@ BMAD_INSTALL_CMD = ["npx", "-y", "skills", "add", "bmad-code-org/BMAD-METHOD/ski
 BMAD_INSTALL = "npx skills add bmad-code-org/BMAD-METHOD/skills/core-tools --skill '*' -y"
 # Jejak installer BMad v6 di project.
 BMAD_V6_FILES = ("_bmad/_config/manifest.yaml", "_bmad/core/config.yaml", "_bmad/bmm/config.yaml")
+
+# Reviewer agents, one folder per harness. The manifest tells an untouched old copy from a local edit.
+REPO_ROOT = Path(__file__).resolve().parent
+AGENT_DIRS = (".claude/agents", ".omp/agents")
+AGENTS_MANIFEST = ".claude/agents/.psm-install-manifest.json"
+AGENTS_RULE_FILES = ("AGENTS.md", "CLAUDE.md")
+AGENTS_START_PREFIX = "<!-- psm:reviewer-agents:start"
+AGENTS_END = "<!-- psm:reviewer-agents:end -->"
 
 
 def sha256(path):
@@ -294,6 +307,89 @@ def refresh_agent_rules(project):
         "disegarkan." if rc == 0 else f"gagal disegarkan: {err.strip() or 'lihat write-agent-rules.py'}"))
 
 
+def agents_block_span(text):
+    """(first, last) line index of the managed agents block, None when absent; ValueError when malformed."""
+    lines = text.splitlines()
+    starts = [i for i, ln in enumerate(lines) if ln.strip().startswith(AGENTS_START_PREFIX)]
+    ends = [i for i, ln in enumerate(lines) if ln.strip() == AGENTS_END]
+    if not starts and not ends:
+        return None
+    if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+        raise ValueError(f"penanda psm:reviewer-agents rusak (start={len(starts)}, end={len(ends)})")
+    return starts[0], ends[0]
+
+
+def install_agents(project, dry_run):
+    """Install the reviewer agents and the rule block that maps each step to its agent.
+
+    An agent file edited in the project (another effort, another model) is a setting: it is kept and
+    reported, never overwritten. Returns False when a rule file has broken markers.
+    """
+    repo = {f"{folder}/{f.name}": f for folder in AGENT_DIRS for f in sorted((REPO_ROOT / folder).glob("psm-*.md"))}
+    source = REPO_ROOT / "AGENTS.md"
+    source_text = source.read_text(encoding="utf-8") if source.is_file() else ""
+    span = agents_block_span(source_text)
+    if not repo or span is None:
+        return True
+    manifest_path = project / AGENTS_MANIFEST
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["files"] if manifest_path.is_file() else {}
+    except (json.JSONDecodeError, KeyError, TypeError):
+        manifest = {}
+    written, same, kept, removed = [], [], [], []
+    for rel, src in repo.items():
+        dst = project / rel
+        if dst.is_file() and sha256(dst) == sha256(src):
+            same.append(rel)
+        elif not dst.exists() or (dst.is_file() and manifest.get(rel) == sha256(dst)):
+            written.append(rel)
+        else:
+            kept.append(rel)
+    for rel, sha in manifest.items():
+        if rel not in repo and (project / rel).is_file() and sha256(project / rel) == sha:
+            removed.append(rel)
+
+    block = "\n".join(source_text.splitlines()[span[0]:span[1] + 1])
+    rules, broken = {}, []
+    for name in AGENTS_RULE_FILES:
+        path = project / name
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        try:
+            old = agents_block_span(text)
+        except ValueError as e:
+            broken.append(f"{name}: {e}")
+            continue
+        if old is None:
+            new = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block + "\n"
+        else:
+            lines = text.splitlines(keepends=True)
+            new = "".join(lines[:old[0]]) + block + "\n" + "".join(lines[old[1] + 1:])
+        if new != text:
+            rules[name] = new
+
+    if not dry_run:
+        for rel in written:
+            (project / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo[rel], project / rel)
+        for rel in removed:
+            (project / rel).unlink()
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        # A kept file stays recorded with the last installed sha, so it is still seen as edited next time.
+        manifest_path.write_text(json.dumps({"files": {
+            rel: manifest.get(rel, "") if rel in kept else sha256(src) for rel, src in repo.items()}}, indent=1) + "\n",
+            encoding="utf-8")
+        for name, new in rules.items():
+            (project / name).write_text(new, encoding="utf-8")
+    print(f"\nAgent reviewer{' (dry-run)' if dry_run else ''}: dipasang/diperbarui {len(written)} · sama {len(same)} ·"
+          f" dihapus {len(removed)} · aturan ditulis di: {', '.join(rules) or 'tak ada perubahan'}")
+    if kept:
+        print(f"  diubah di project, dibiarkan: {', '.join(kept)}\n  Supaya ikut versi repo: hapus file itu lalu"
+              " jalankan ulang installer ini.")
+    for problem in broken:
+        print(f"  GAGAL menulis aturan agent — {problem}; perbaiki penandanya lalu ulangi.")
+    return not broken
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Pasang skill psm-* ke project dengan cadangan editan lokal.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -304,6 +400,8 @@ def main(argv=None):
                     help="jangan memasang BMad v7 bila belum ada; berhenti dan tampilkan caranya")
     ap.add_argument("--upgrade-bmad", action="store_true",
                     help="project masih BMad v6: setujui memasang BMad v7 di atasnya")
+    ap.add_argument("--agents-only", action="store_true",
+                    help="hanya pasang agent reviewer + aturannya; skill, config dan BMad project tak disentuh")
     a = ap.parse_args(argv)
 
     project = Path(a.project).resolve()
@@ -313,6 +411,13 @@ def main(argv=None):
     if not REPO_SKILLS.is_dir():
         print(f"error: skill psm tak ditemukan di repo: {REPO_SKILLS}", file=sys.stderr)
         return 2
+    if a.agents_only:
+        if not (project / ".claude" / "skills" / "psm-validate" / "SKILL.md").is_file():
+            print(f"error: psm belum terpasang di {project}; --agents-only hanya melengkapi project yang sudah"
+                  " memakai psm.", file=sys.stderr)
+            return 2
+        print(f"agent reviewer psm ke {project}: {'DRY-RUN (tak ada yang ditulis)' if a.dry_run else 'selesai'}")
+        return 0 if install_agents(project, a.dry_run) else 1
     bmad, bmad_installed = find_bmad(project), False
     if bmad is None:
         v6 = bmad_v6_signs(project)
@@ -457,6 +562,7 @@ def main(argv=None):
     if config_ok and not a.dry_run:
         setup_ok = run_bmad_setup(project, bmad)
         refresh_agent_rules(project)
+    agents_ok = install_agents(project, a.dry_run)
     # Sesudah setup: salinan bibit di _bmad/psm/scripts/ sudah baru, dan _bmad/ tak dibuat lebih dulu.
     kb = seed_kb(project, a.dry_run)
     if modified and not a.dry_run:
@@ -469,7 +575,7 @@ def main(argv=None):
         if kb is None:
             print("Knowledge base terisi sendiri sesudah setup itu, dari bibit module, saat skill psm mana"
                   " pun pertama dijalankan.")
-    return 0 if config_ok and kb is not False else 1
+    return 0 if config_ok and kb is not False and agents_ok else 1
 
 
 if __name__ == "__main__":

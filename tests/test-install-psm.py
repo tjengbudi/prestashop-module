@@ -11,6 +11,7 @@ dicadangkan; `.analysis/` tak dipasang; sisa yang terbukti milik psm dihapus tan
 (editan & memlog dicadangkan), config lama pindah, aturan agen disegarkan; (11) setup BMad untuk psm dijalankan installer bila tak ada pertanyaan tersisa;
 (12) knowledge base diisi dari bibit module sesudah setup: baru disalin, bibit lama diperbarui, editan
 project dibiarkan; tanpa `_bmad/` (pasang pertama) ditunda dan `_bmad/` tak dibuat, lalu terisi lewat resolver sesudah setup; bibit basi tak menurunkan.
+(13) reviewer agents: installed with their rule block, an edited agent file is kept, --agents-only touches nothing else.
 Jalankan: python3 tests/test-install-psm.py
 """
 import json
@@ -386,6 +387,84 @@ def upgrade_cases():
     return ok
 
 
+def agent_cases():
+    ok = True
+    start, end = "<!-- psm:reviewer-agents:start (x) -->", "<!-- psm:reviewer-agents:end -->"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        repo, project = fake_repo(root), new_project(root)
+        for folder in (".claude/agents", ".omp/agents"):
+            (repo / folder).mkdir(parents=True)
+            for name in ("psm-a.md", "psm-b.md"):
+                (repo / folder / name).write_text(f"{folder} {name} v1\n")
+        (repo / "AGENTS.md").write_text(f"# repo\n\n{start}\n## Agents\ntable v1\n{end}\n\n## Only in the repo\n")
+        (project / "CLAUDE.md").write_text("# my project\n")
+
+        def tree():
+            return {f.relative_to(project).as_posix(): f.read_bytes() for f in project.rglob("*") if f.is_file()}
+
+        before = tree()
+        rc, _, err = run(repo, project, "--agents-only")
+        ok &= check("agents-only: project without psm -> exit 2, nothing written", rc == 2 and tree() == before)
+        old = project / ".claude" / "skills" / "psm-validate"
+        old.mkdir()
+        (old / "SKILL.md").write_text("# psm 1.x\n")
+        (project / "_bmad" / "core").mkdir(parents=True)
+        (project / "_bmad" / "core" / "config.yaml").write_text("v6: true\n")
+        shutil.rmtree(project / ".claude" / "skills" / "bmad")
+        before = tree()
+        rc, out, _ = run(repo, project, "--agents-only", "--dry-run")
+        ok &= check("agents-only dry-run: reports, writes nothing",
+                    rc == 0 and "dipasang/diperbarui 4" in out and tree() == before)
+        rc, out, _ = run(repo, project, "--agents-only")
+        after = tree()
+        ok &= check("agents-only on a BMad v6 project: only agents, their manifest and the rule files change",
+                    rc == 0 and {k for k in after if after[k] != before.get(k)} == {
+                        ".claude/agents/psm-a.md", ".claude/agents/psm-b.md", ".omp/agents/psm-a.md",
+                        ".omp/agents/psm-b.md", ".claude/agents/.psm-install-manifest.json", "AGENTS.md", "CLAUDE.md"}
+                    and not set(before) - set(after))
+        claude = (project / "CLAUDE.md").read_text()
+        ok &= check("rule block appended after the project's own text, without the repo-only section",
+                    claude == f"# my project\n\n{start}\n## Agents\ntable v1\n{end}\n"
+                    and "Only in the repo" not in (project / "AGENTS.md").read_text())
+        rc, out, _ = run(repo, project, "--agents-only")
+        ok &= check("second run changes nothing", rc == 0 and tree() == after and "tak ada perubahan" in out)
+
+        (project / ".claude/agents/psm-a.md").write_text("effort of this project\n")
+        (project / ".claude/agents/mine.md").write_text("own agent\n")
+        (project / "CLAUDE.md").write_text(claude + "\n## After\n")
+        for folder in (".claude/agents", ".omp/agents"):
+            (repo / folder / "psm-a.md").write_text(f"{folder} psm-a.md v2\n")
+            (repo / folder / "psm-b.md").unlink()
+        (repo / "AGENTS.md").write_text((repo / "AGENTS.md").read_text().replace("table v1", "table v2"))
+        for _ in range(2):  # the second run must still see the edit
+            rc, out, _ = run(repo, project, "--agents-only")
+            ok &= check("edited agent kept and reported, untouched ones follow the repo, own agent stays",
+                        rc == 0 and (project / ".claude/agents/psm-a.md").read_text() == "effort of this project\n"
+                        and ".claude/agents/psm-a.md" in out
+                        and (project / ".omp/agents/psm-a.md").read_text() == ".omp/agents psm-a.md v2\n"
+                        and not (project / ".claude/agents/psm-b.md").exists()
+                        and (project / ".claude/agents/mine.md").exists())
+        ok &= check("rule block replaced in place",
+                    (project / "CLAUDE.md").read_text() == claude.replace("table v1", "table v2") + "\n## After\n")
+
+        (project / "AGENTS.md").write_text(f"{start}\nno end\n")
+        rc, out, _ = run(repo, project, "--agents-only")
+        ok &= check("broken markers: file left as is, exit 1",
+                    rc == 1 and (project / "AGENTS.md").read_text() == f"{start}\nno end\n" and "AGENTS.md" in out)
+
+        full = new_project(root, "full")
+        rc, out, _ = run(repo, full)
+        ok &= check("normal install brings the agents too",
+                    (full / ".omp/agents/psm-a.md").is_file() and "table v2" in (full / "AGENTS.md").read_text())
+    real = (REPO / "AGENTS.md").read_text()
+    named = set(re.findall(r"`(psm-(?:lens|review)-[a-z-]+)`", real)) - {"psm-review-loop"}
+    for folder in (".claude/agents", ".omp/agents"):
+        ok &= check(f"every agent in the shipped table exists in {folder}, and the other way round",
+                    named == {f.stem for f in (REPO / folder).glob("psm-*.md")})
+    return ok
+
+
 def test_all():
     return main() == 0
 
@@ -451,6 +530,7 @@ def main():
 
     ok &= history_cases()
     ok &= upgrade_cases()
+    ok &= agent_cases()
 
     rc, _, err = run(Path(SCRIPT).parent, Path("/tmp/tak-ada-project-psm"))
     ok &= check("project tak ada -> exit 2", rc == 2 and "tak ada" in err)

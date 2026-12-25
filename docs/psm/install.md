@@ -66,6 +66,14 @@ Jangan pakai `cp -r .../psm-* .claude/skills/`: ia menimpa tanpa bertanya, jadi 
 
 `/bmad` memberi tahu bila versi baru tersedia. Pasang lewat `install-psm.py`, bukan `npx skills update`: hanya installer ini yang melindungi editan lokal dan `.memlog.md`.
 
+**Agent reviewer.** Installer juga memasang `.claude/agents/psm-*.md` (Claude Code) dan `.omp/agents/psm-*.md` (OMP): satu file per langkah review di `psm-validate` Lapis 3 dan `psm-review-loop`, berisi model, effort, dan alat langkah itu. Blok `psm:reviewer-agents` di `AGENTS.md` dan `CLAUDE.md` memetakan langkah ke agent-nya. Mau effort lain di satu project: ubah file agent-nya; installer membiarkan file yang diubah dan melaporkannya. Project yang sudah memakai psm (juga 1.x) bisa dilengkapi tanpa memperbarui yang lain:
+
+```bash
+python3 /tmp/psm-installer/install-psm.py --project /path/ke/project-kamu --agents-only
+```
+
+Di Claude Code, variabel `CLAUDE_CODE_EFFORT_LEVEL` mengalahkan effort di file agent; kosongkan supaya pembagian ini berlaku.
+
 ### 4. Sambungkan harness ke pohon skill
 
 Skill `psm-*` hidup di **satu** pohon: `.claude/skills/`. Tak ada yang perlu disalin per harness — yang berbeda cuma cara tiap harness menemukannya.
