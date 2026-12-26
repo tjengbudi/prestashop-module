@@ -2439,6 +2439,102 @@ def test_ported_actions():
     return ok
 
 
+def test_pointer_upload_request():
+    """`pointer`, `upload` and `expect_no_request` (from the carousel project): shape is checked
+    before boot, behaviour here."""
+    ok = True
+    print("\n[pointer, upload, expect_no_request]")
+    sp = mod.step_problems
+    ok &= check("pointer: click, drag past the edge and hover are valid",
+                sp({"action": "pointer", "selector": ".a", "points": [[50, 50]]}) == []
+                and sp({"action": "pointer", "selector": ".a", "points": [[90, 50], [-20, 50.5]]}) == []
+                and sp({"action": "pointer", "selector": ".a", "points": [[5, 5]], "press": False}) == [])
+    ok &= check("pointer: missing, empty, malformed, out-of-range and boolean points are rejected",
+                all(any("points" in x for x in sp({"action": "pointer", "selector": ".a", **p}))
+                    for p in ({}, {"points": []}, {"points": [50, 50]}, {"points": [[50]]},
+                              {"points": [[50, 151]]}, {"points": [[True, 5]]}, {"points": "50,50"})))
+    ok &= check("pointer: press must be a boolean",
+                any("press" in x for x in sp({"action": "pointer", "selector": ".a",
+                                              "points": [[1, 1]], "press": "no"})))
+    ok &= check("upload: an empty file clears the field, a missing key is rejected",
+                sp({"action": "upload", "selector": "#f", "file": ""}) == []
+                and any("file" in x for x in sp({"action": "upload", "selector": "#f"})))
+    ok &= check("expect_no_request: text is required and not empty",
+                sp({"action": "expect_no_request", "text": "three.js"}) == []
+                and sp({"action": "expect_no_request", "text": ""}) != [])
+    ok &= check("expect_no_request is an assertion, pointer and upload are drivers",
+                "expect_no_request" in mod.ASSERT_ACTIONS
+                and not {"pointer", "upload"} & set(mod.ASSERT_ACTIONS)
+                and {"pointer", "upload"} <= set(mod.CASCADE_ACTIONS))
+
+    with tempfile.TemporaryDirectory() as td:
+        mdir = Path(td) / "m"
+        (mdir / "tests" / "e2e").mkdir(parents=True)
+        (mdir / "a.png").write_text("x")
+        (Path(td) / "outside.png").write_text("x")
+        for name, file in (("good", "a.png"), ("clear", ""), ("gone", "b.png"), ("outside", "../outside.png")):
+            (mdir / "tests" / "e2e" / f"{name}.json").write_text(json.dumps(
+                {"name": name, "steps": [{"action": "upload", "selector": "#f", "file": file}]}))
+        found, notes = mod.discover_scenarios(mdir)
+        files = {sc["name"]: sc["steps"][0]["file"] for sc in found}
+        ok &= check("upload: file resolved inside the module; missing and outside files skip the spec",
+                    files == {"good": str((mdir / "a.png").resolve()), "clear": ""}
+                    and [n.split(".json")[0] for n in notes if "tak ada di folder module" in n]
+                    == ["gone", "outside"])
+
+    class _PtrPage(FakePage):
+        def __init__(self, box=True, **kw):
+            super().__init__(**kw)
+            page = self
+            rect = {"x": 100, "y": 200, "width": 200, "height": 50} if box else None
+            self.mouse = mock.Mock(
+                move=lambda x, y, steps=1: page.log.append(("move", x, y)),
+                down=lambda: page.log.append(("down",)), up=lambda: page.log.append(("up",)))
+            self._loc = mock.Mock(first=mock.Mock(bounding_box=lambda: rect))
+
+        def locator(self, sel):
+            return self._loc
+
+        def set_input_files(self, sel, files):
+            self.log.append(("files", sel, files))
+
+        def wait_for_load_state(self, *a, **kw):
+            pass
+
+    def run(page, step, **ctx):
+        return _by_action(mod.run_steps(page, [step], {**_ctx(), **ctx}), step["action"])[0]
+
+    def mouse(page):
+        return [x for x in page.log if x[0] in ("move", "down", "up")]
+    pg = _PtrPage()
+    got = run(pg, {"action": "pointer", "selector": ".a", "points": [[50, 50]]})
+    ok &= check("pointer: one point = click at that percentage of the box",
+                got["ok"] and mouse(pg) == [("move", 200, 225), ("down",), ("up",)])
+    pg = _PtrPage()
+    run(pg, {"action": "pointer", "selector": ".a", "points": [[0, 0], [150, 100]]})
+    ok &= check("pointer: more points = drag with the button held",
+                mouse(pg) == [("move", 100, 200), ("down",), ("move", 400, 250), ("up",)])
+    pg = _PtrPage()
+    run(pg, {"action": "pointer", "selector": ".a", "points": [[0, 0], [100, 100]], "press": False})
+    ok &= check("pointer: press false never presses", not {("down",), ("up",)} & set(mouse(pg)))
+    ok &= check("pointer: an element without a box fails",
+                not run(_PtrPage(box=False), {"action": "pointer", "selector": ".a", "points": [[1, 1]]})["ok"])
+    pg = _PtrPage()
+    run(pg, {"action": "upload", "selector": "#f", "file": "/m/a.png"})
+    run(pg, {"action": "upload", "selector": "#f", "file": ""})
+    ok &= check("upload: sets the file, then clears it",
+                [x for x in pg.log if x[0] == "files"] == [("files", "#f", "/m/a.png"), ("files", "#f", [])])
+    sink = ["http://s/three.js", "http://s/app.js"]
+    step = {"action": "expect_no_request", "text": "three.js"}
+    bad, good = run(_PtrPage(), step, request_sink=sink), run(_PtrPage(), step, request_sink=sink, request_base=1)
+    ok &= check("expect_no_request: a request since the last goto fails conclusively, an older one does not",
+                not bad["ok"] and bad["conclusive"] and "three.js" in bad["message"] and good["ok"])
+    got = run(_PtrPage(), step)
+    ok &= check("expect_no_request without a request log: not conclusive",
+                not got["ok"] and not got["conclusive"])
+    return ok
+
+
 def test_viewport_actions():
     """`viewport` mengubah ukuran halaman; `expect_no_overflow` menegaskan tak ada scroll
     horizontal di selector atau dokumen. Bentuknya dicek sebelum boot, perilakunya di sini."""
@@ -5602,6 +5698,7 @@ def main():
     ok &= test_step_problems()
     ok &= test_ported_actions()
     ok &= test_viewport_actions()
+    ok &= test_pointer_upload_request()
     ok &= test_cascade_skip()
     ok &= test_browser_slow_after()
     ok &= test_cap4_discover()

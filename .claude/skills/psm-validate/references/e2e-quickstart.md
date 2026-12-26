@@ -144,6 +144,9 @@ lain = spec dilewati dgn catatan). Aksi yang didukung:
 | `screenshot` | — | ambil screenshot manual (butuh `--screenshot-dir`) |
 | `viewport` | `width`, `height` (bilangan bulat, 200..4000) | ubah ukuran halaman untuk uji responsif (mis. 375×812, 820×1000, 1440×900); bukan assertion; berlaku sampai akhir skenario, lalu direset ke ukuran awal untuk skenario berikutnya |
 | `expect_no_overflow` | `selector`, `timeout_ms` opsional | tak ada overflow horizontal: `scrollWidth <= clientWidth + 1` pada elemen pertama yang cocok, atau seluruh dokumen bila tanpa selector; di-poll sampai batas waktu; selector yang tak pernah cocok = merah |
+| `pointer` | `selector`, `points` (list `[x, y]` persen kotak elemen, -50..150), `press` opsional | kursor sungguhan di titik elemen: satu titik = klik di sana, lebih dari satu = seret dengan tombol ditekan, `press: false` = hanya bergerak (hover di titik itu) — untuk area di atas gambar, gambar bebas, geser carousel. Jaga semua titik di dalam layar: Firefox tak mengirim `pointerup` bila kursor dilepas di luar jendela |
+| `upload` | `selector`, `file` (path di dalam folder module; `""` = kosongkan) | isi field file; berkas yang tak ada membuat spec dilewati sebelum boot |
+| `expect_no_request` | `text` | sejak `goto` terakhir halaman tak meminta alamat yang memuat teks ini (permintaan worker ikut dihitung) — untuk aset berat yang baru boleh dimuat saat dibutuhkan |
 
 Daftar kanonik = `SUPPORTED_ACTIONS` + `STEP_KEYS` di `scripts/ps-e2e-run.py`; aksi di luar itu
 membuat spec **dilewati** (bukan gagal), jadi jalankan `ps-spec-lint.py` sesudah menulis spec.

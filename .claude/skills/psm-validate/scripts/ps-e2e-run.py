@@ -127,7 +127,10 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
 Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
 | url, retries 0..5 opsional = ulangi HANYA bila 5xx]; expect_visible [selector, timeout_ms opsional], click, click_optional,
 dispatch_click, click_force, hover [selector, hover: timeout_ms opsional; `no_retry: true`
-mematikan retry], press [value = nama tombol, selector opsional]; expect_absent,
+mematikan retry], press [value = nama tombol, selector opsional]; pointer [selector, points =
+list [x, y] dalam persen kotak elemen (-50..150), press opsional = false]: satu titik = klik di
+sana, lebih dari satu = seret dgn tombol ditekan, `press: false` = kursor hanya bergerak ke sana;
+upload [selector, file = path di dalam folder module, "" = kosongkan field file]; expect_absent,
 expect_attached [selector, timeout_ms opsional]; expect_text [text]; expect_no_text [text,
 timeout_ms opsional]; expect_value [selector, value — "" = field harus kosong, timeout_ms
 opsional]; expect_html / expect_no_html [text — markup MENTAH di body respons, bukan DOM];
@@ -136,6 +139,8 @@ wait_for_text [text, timeout_ms opsional]; php [code]; expect_no_fatal, console_
 (= alias reset_console_baseline), reset_console_baseline, screenshot [—];
 viewport [width, height — bilangan bulat 200..4000 px]; expect_no_overflow [selector, timeout_ms
 opsional — tanpa selector = seluruh dokumen; scrollWidth <= clientWidth + 1];
+expect_no_request [text = potongan URL — sejak `goto` terakhir halaman (termasuk worker-nya) tak
+meminta alamat yang memuatnya; `{mod}` dkk disubstitusi];
 expect_no_console_error [ignore
 opsional = regex pesan yang ditoleransi, tetap dihitung di laporan]. Kunci
 lain, kunci wajib yang absen/kosong, atau placeholder tak dikenal = spec dilewati dgn
@@ -238,6 +243,11 @@ SUPPORTED_ACTIONS = ("goto", "expect_no_fatal", "expect_visible", "expect_absent
                      "expect_attached", "expect_value", "expect_no_text",
                      "click", "click_optional", "dispatch_click", "click_force", "hover",
                      "press", "fill", "select", "wait_for_text", "screenshot",
+                     # `pointer` = klik/seret/gerak kursor di titik persen elemen (area di atas
+                     # foto, gambar bebas, geser carousel); `upload` = isi field file;
+                     # `expect_no_request` = aset berat tak dimuat sebelum dibutuhkan. Dari
+                     # kbshopthelookcarousel siklus free-hotspots (Des 2026).
+                     "pointer", "upload", "expect_no_request",
                      "expect_html", "expect_no_html",
                      # `viewport` = ubah ukuran halaman (uji responsif 375/820/1440 px);
                      # `expect_no_overflow` = tak ada scroll horizontal di selector (atau seluruh
@@ -303,7 +313,7 @@ def browser_slow_after(n_scenarios):
 # (expect_*, wait_for_text) dan goto TAK memicu ini: kegagalannya vonis, dan langkah sesudahnya
 # tetap bermakna (mis. expect_no_fatal sesudah goto 500).
 CASCADE_ACTIONS = ("click", "click_optional", "dispatch_click", "click_force", "hover",
-                   "press", "fill", "select", "php", "viewport")
+                   "press", "fill", "select", "php", "viewport", "pointer", "upload")
 # Kunci langkah per aksi: (wajib, opsional) selain `action` dan `note` (komentar bebas). Dicek
 # discover_scenarios SEBELUM boot — dulu langkah tanpa `selector`, kunci salah ketik
 # (`selecter`), atau `area` "FO" (terbaca BO) baru ketahuan sesudah container boot, atau tak
@@ -340,7 +350,13 @@ STEP_KEYS = {
     # `width`/`height` bilangan bulat (px), dicek di step_problems — bukan string.
     "viewport": (("width", "height"), ()),
     "expect_no_overflow": ((), ("selector", "timeout_ms")),
+    # `points` list [x, y] (persen), `press` boolean — dicek di step_problems.
+    "pointer": (("selector", "points"), ("press",)),
+    "upload": (("selector", "file"), ()),
+    "expect_no_request": (("text",), ()),
 }
+POINTER_MIN, POINTER_MAX = -50, 150      # persen kotak elemen; di luar 0..100 = seret melewati tepi
+POINTER_STEPS = 8                        # gerak antara per ruas, supaya pendengar pointermove terpicu
 CONSOLE_SAMPLE_CHARS = 200                # panjang cuplikan tiap error console di pesan
 VIEWPORT_MIN, VIEWPORT_MAX = 200, 4000   # batas `viewport.width/height` (px)
 # expect_no_overflow: [scrollWidth, clientWidth] dari elemen pertama yang cocok dgn selector,
@@ -730,15 +746,28 @@ def step_problems(step):
             if isinstance(v, bool) or not isinstance(v, int) or not VIEWPORT_MIN <= v <= VIEWPORT_MAX:
                 out.append(f"`{k}` wajib bilangan bulat {VIEWPORT_MIN}..{VIEWPORT_MAX} (dapat {v!r})")
             continue
+        if action == "pointer" and k == "points":
+            ok = isinstance(v, list) and v and all(
+                isinstance(pt, list) and len(pt) == 2
+                and all(isinstance(n, (int, float)) and not isinstance(n, bool)
+                        and POINTER_MIN <= n <= POINTER_MAX for n in pt) for pt in v)
+            if not ok:
+                out.append("`points` wajib list titik [x, y] berupa persen "
+                           f"{POINTER_MIN}..{POINTER_MAX}, minimal satu")
+            continue
         if not isinstance(v, str):
             out.append(f"`{k}` wajib (string)")
-        elif not v and not (action in ("fill", "expect_value") and k == "value"):
-            # fill "" = mengosongkan field; expect_value "" = field harus kosong
+        elif not v and not ((action in ("fill", "expect_value") and k == "value")
+                            or (action == "upload" and k == "file")):
+            # fill "" = mengosongkan field; expect_value "" = field harus kosong;
+            # upload "" = berkas diambil kembali
             out.append(f"`{k}` kosong")
     for k in opt:
         # `timeout_ms`/`retries` bilangan, `no_retry` boolean — masing-masing punya cek sendiri.
-        if k in step and k not in ("timeout_ms", "retries", "no_retry") and not isinstance(step[k], str):
+        if k in step and k not in ("timeout_ms", "retries", "no_retry", "press") and not isinstance(step[k], str):
             out.append(f"`{k}` harus string")
+        if k in step and k == "press" and not isinstance(step[k], bool):
+            out.append(f"`press` harus boolean (dapat {step[k]!r})")
         if k in step and k == "no_retry" and not isinstance(step[k], bool):
             out.append(f"`no_retry` harus boolean (dapat {step[k]!r})")
     if action == "goto":
@@ -914,10 +943,20 @@ def discover_scenarios(module_dir):
             continue
         bad_steps = [f"langkah {i} ({s['action']}): {'; '.join(probs)}"
                      for i, s in enumerate(steps) for probs in [step_problems(s)] if probs]
+        # `upload.file` = path di dalam folder module: dicek dan dimutlakkan di sini, satu-satunya
+        # tempat yang tahu folder module-nya (run warm & worker hanya menerima langkahnya).
+        root = Path(module_dir).resolve()
+        for i, s in enumerate(steps):
+            if s["action"] == "upload" and isinstance(s.get("file"), str) and s["file"]:
+                target = (root / s["file"]).resolve()
+                if root not in target.parents or not target.is_file():
+                    bad_steps.append(f"langkah {i} (upload): berkas {s['file']!r} tak ada di folder module")
         if bad_steps:
             per_file.append((f.name, f"{f.name}: {' | '.join(bad_steps)} — dilewati"))
             dropped_names.add(_effective_name(f, data))
             continue
+        steps = [dict(s, file=str((root / s["file"]).resolve()))
+                 if s["action"] == "upload" and s["file"] else s for s in steps]
         # `given`: bentuknya milik Lapis 5 (`given_problem`), satu aturan untuk dua lapis.
         given_bad = _scenario_run().given_problem(data["given"]) if "given" in data else None
         if given_bad:
@@ -1433,6 +1472,8 @@ def run_steps(page, steps, ctx):
                 # tak otomatis: retry diam-diam di semua goto menelan 500 module yang flaky.
                 attempts = int(step.get("retries", 0)) + 1
                 tried = []
+                if ctx.get("request_sink") is not None:
+                    ctx["request_base"] = len(ctx["request_sink"])
                 for _ in range(attempts):
                     resp = page.goto(url)
                     last_status = getattr(resp, "status", None) if resp is not None else None
@@ -1793,6 +1834,52 @@ def run_steps(page, steps, ctx):
                                             repeatable=not step.get("no_retry", False))
                 results.append(_res(action, True, conclusive,
                                     _note(f"pressed {key}", attempts), sel or "keyboard"))
+            elif action == "pointer":
+                # Kursor sungguhan di titik persen elemen: hit-testing, :hover, pointer capture
+                # dan akhir seret berlaku seperti pada pengunjung. Kotak dibaca sesudah elemen
+                # tampak dan digulir ke layar; Playwright menunggu ia diam.
+                sel = step.get("selector", "")
+                loc = page.locator(sel).first
+                loc.scroll_into_view_if_needed()
+                box = loc.bounding_box()
+                if not box:
+                    results.append(_res(action, False, conclusive, "elemen tak punya kotak di layar", sel))
+                else:
+                    pts = [(box["x"] + box["width"] * x / 100.0, box["y"] + box["height"] * y / 100.0)
+                           for x, y in step["points"]]
+                    held = step.get("press", True)
+                    page.mouse.move(*pts[0])
+                    if held:
+                        page.mouse.down()
+                    try:
+                        for pt in pts[1:]:
+                            page.mouse.move(pt[0], pt[1], steps=POINTER_STEPS)
+                    finally:
+                        if held:
+                            page.mouse.up()
+                    what = "moved" if not held else ("clicked" if len(pts) == 1 else "dragged")
+                    results.append(_res(action, True, conclusive, f"{what} ({len(pts)} titik)", sel))
+            elif action == "upload":
+                sel = step.get("selector", "")
+                path = step.get("file", "")
+                page.set_input_files(sel, path if path else [])
+                results.append(_res(action, True, conclusive,
+                                    f"file {Path(path).name}" if path else "file dikosongkan", sel))
+            elif action == "expect_no_request":
+                txt = substitute(step.get("text", ""), ctx)
+                sink = ctx.get("request_sink")
+                if sink is None:
+                    results.append(_res(action, False, False,
+                                        "mesin tanpa penangkap permintaan — tak dinilai", area))
+                else:
+                    try:
+                        page.wait_for_load_state("load", timeout=SETTLE_TIMEOUT_MS)
+                    except Exception:  # noqa: BLE001 — pompa event best-effort
+                        pass
+                    hits = [u for u in sink[ctx.get("request_base", 0):] if txt in u]
+                    results.append(_res(action, not hits, conclusive,
+                                        f"{len(hits)} permintaan memuat {txt[:50]}"
+                                        + (f": {hits[0][:120]}" if hits else ""), area))
             elif action == "fill":
                 sel = step.get("selector", "")
                 val = substitute(step.get("value", ""), ctx)
@@ -2351,10 +2438,14 @@ def _drive_page(browser, engine, scenarios, ctx):
     # Body respons MENTAH per URL — satu-satunya masukan sah expect_no_fatal.
     doc_sink = {}
     page.on("response", lambda r: _track_document(doc_sink, r))
+    # Alamat tiap permintaan halaman, untuk expect_no_request.
+    request_sink = []
+    page.on("request", lambda r: request_sink.append(r.url))
     base = dict(ctx)
     base["engine"] = engine
     base["console_sink"] = console_sink
     base["doc"] = doc_sink
+    base["request_sink"] = request_sink
     # Hook per skenario (ScenarioSpans / LockstepHook) — objek proses, tak pernah ke spec.json;
     # dicabut dari base supaya tak ikut ke ctx lokal skenario.
     hook = base.pop("scenario_hook", None)
@@ -2370,6 +2461,7 @@ def _drive_page(browser, engine, scenarios, ctx):
         local = dict(base)
         local["scenario"] = sc["name"]
         local["console_base"] = start
+        local["request_base"] = len(request_sink)
         local["_shots"] = []
         with (hook(k, sc) if hook is not None else contextlib.nullcontext()):
             results = []
