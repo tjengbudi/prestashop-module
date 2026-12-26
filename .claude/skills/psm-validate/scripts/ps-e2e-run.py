@@ -2362,6 +2362,23 @@ def console_scope(source_url, origins, module=None):
     return "page"
 
 
+# Pesan font bawaan Firefox datang tanpa location; URL font-nya hanya ada di teks pesan.
+_FONT_ERROR = re.compile(r'^\[JavaScript Error: "downloadable font: .*? source: (https?://[^\s"]+)', re.S)
+
+
+def console_source(location_url, text):
+    """URL sumber satu pesan console: location bila ada, else URL di pesan font Firefox.
+
+    Hanya awalan pesan browser itu yang dibaca — URL di teks lain bukan bukti asal. Diangkat dari
+    kbshopthelookcarousel 2026-12-26: font Google di BO 9.1 yang unduhannya batal saat halaman
+    berpindah (NS_BINDING_ABORTED) menjatuhkan sel Firefox atas nama module.
+    """
+    if location_url:
+        return location_url
+    found = _FONT_ERROR.match(str(text or ""))
+    return found.group(1) if found else ""
+
+
 _STACK_URL = re.compile(r"(https?://[^\s()]+?):\d+:\d+")
 _ANY_URL = re.compile(r"https?://[^\s()|]+")
 
@@ -2423,10 +2440,10 @@ def _drive_page(browser, engine, scenarios, ctx):
         if getattr(m, "type", "") != "error":
             return
         location = getattr(m, "location", None) or {}
-        source = location.get("url") if isinstance(location, dict) else None
+        source = console_source(location.get("url") if isinstance(location, dict) else None, m.text)
         console_sink.append({"type": m.type, "text": (m.text or "")[:200],
                              "scope": console_scope(source, origins, ctx.get("mod")),
-                             "source": source or ""})
+                             "source": source})
 
     page.on("console", _on_console)
     # pageerror = exception tak tertangkap di halaman itu sendiri -> selalu 'page'.

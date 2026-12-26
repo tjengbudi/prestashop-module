@@ -4317,6 +4317,13 @@ def _cek_ignore_dan_ulang_ambil():
     # Cakupan console: hanya error milik halaman yang dinilai (diangkat dari patch midtrans).
     orig = mod.shop_origins({"fo": "http://shop.local:8080/", "bo": "http://shop.local:8080/admin1"})
     sc = lambda u: mod.console_scope(u, orig)
+    font = ('[JavaScript Error: "downloadable font: download failed (font-family: \\"IBM Plex Sans\\" '
+            'style:normal weight:400 src index:0): status=2152398850 source: %s"]')
+    ok &= check("console_source: font Firefox tanpa location -> URL di pesan; font module tetap page",
+                sc(mod.console_source("", font % "https://fonts.gstatic.com/s/x.woff2")) == "third-party"
+                and sc(mod.console_source("", font % "http://shop.local:8080/modules/mymod/f.woff2")) == "page"
+                and mod.console_source("", "gagal, source: https://cdn.example/x.js") == ""
+                and mod.console_source("http://a/b.js", font % "https://c/d") == "http://a/b.js")
     ok &= check("console_scope: origin toko -> page; host/port/skema lain -> third-party",
                 sc("http://shop.local:8080/modules/midtrans/views/js/a.js") == "page"
                 and sc("https://app.sandbox.midtrans.com/snap/snap.js") == "third-party"
