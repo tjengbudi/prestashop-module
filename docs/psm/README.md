@@ -337,7 +337,7 @@ Menilai apakah module sehat di 1.7/8/9 lewat **lima lapis**, dari yang murah dan
 | 1 | Pindai statis terhadap `ps-rules.json` (API/hook/kelas/dependency yang dihapus per versi); panggilan yang dijaga cek versi/fitur jadi warning, bukan error | — |
 | 2 | Uji install di PrestaShop core asli via `prestashop-flashlight` + PHPStan | Docker |
 | 3 | Review adversarial e-commerce (uang, stok, pajak, multi-shop) — empat reviewer paralel, satu per lensa, dengan sumber core dari image lokal | subagent (atau fallback inline) |
-| 4 | Uji perilaku browser E2E (Playwright), spec di `tests/e2e/*.json` | Docker + browser |
+| 4 | Uji perilaku browser E2E (Playwright), spec di `tests/e2e/*.json` | Docker + image browser Playwright (`docker pull mcr.microsoft.com/playwright:v1.66.0-noble`, sekali per mesin) |
 | 5 | Skenario kondisi-rusak: `given` (SQL/shell) membentuk keadaan rusak, `when` menjalankan install/upgrade/uninstall/reset, `then` memeriksa DB. Spec di `tests/scenarios/*.json` | Docker |
 
 Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tidaknya bukti; `ready` baru `true` bila tiap lapis yang diwajibkan benar-benar terevaluasi. Runner tanpa Docker menghasilkan `ready: false` — itu jujur, bukan cacat module.

@@ -171,7 +171,7 @@ Alur: pahami existing → rancang → konfirmasi → terapkan → verifikasi.
 /psm-validate
 ```
 
-Lima lapis: pindai statis (selalu), uji flashlight Docker (bila Docker ada), review adversarial e-commerce (selalu), uji perilaku browser E2E Chromium+Firefox (bila Docker + Playwright ada), dan skenario kondisi-rusak (bila module mengapalkan `tests/scenarios/` dan Docker ada). Output: laporan JSON per versi di `_bmad-output/psm-validate/`.
+Lima lapis: pindai statis (selalu), uji flashlight Docker (bila Docker ada), review adversarial e-commerce (selalu), uji perilaku browser E2E Chromium+Firefox (bila Docker + image browser Playwright ada; browser jalan di container), dan skenario kondisi-rusak (bila module mengapalkan `tests/scenarios/` dan Docker ada). Output: laporan JSON per versi di `_bmad-output/psm-validate/`.
 
 ### Skenario 5 — Optimasi performa
 

@@ -12,15 +12,18 @@ yang di-authored module (`<module>/tests/e2e/*.json`). Output JSON temuan per ve
 setara lapis lain untuk ps-aggregate.py.
 
 Meniru pola ps-flashlight-run.py: SELF-CONTAINED — membangun DB+flashlight (dengan
-port HTTP terpublish agar Playwright di host bisa menjangkaunya), install module,
-drive browser, teardown. Orkestrasi Docker DIPAKAI-ULANG lewat impor sibling
+port HTTP terpublish agar Playwright bisa menjangkaunya), install module,
+drive browser, teardown. Browsernya juga di Docker: image resmi Playwright (BROWSER_IMAGE),
+satu container per pass engine, jadi pass yang serentak tak berebut browser; hanya `--headed`
+yang memakai browser host. Orkestrasi Docker DIPAKAI-ULANG lewat impor sibling
 ps-flashlight-run.py (satu implementasi, tak diduplikasi).
 
 DEGRADE JUJUR (tak pernah mengklaim lolos atas yang tak diuji):
   - Playwright tak terpasang           → status `skipped` (vonis jatuh ke lapis lain).
   - Docker tak tersedia                → status `skipped`.
   - image flashlight belum ada lokal   → `skipped_image` (tak auto-pull tanpa izin).
-  - binary browser belum di-`install`  → engine itu `skipped_browser` (tak auto-download).
+  - image browser belum ada lokal      → `skipped_browser` (tak auto-pull tanpa izin; browser
+                                         host TIDAK dipakai diam-diam sebagai gantinya).
   - container tak `healthy` / PS tak terjangkau / module gagal install / timeout
                                        → infra error (versi itu TAK KONKLUSIF, tak memblok).
 
@@ -40,8 +43,9 @@ VERIFIKASI VISUAL ("cek web asli" — lihat render seperti user, bukan cuma asse
     Tiap error diberi `scope`: hanya 'page' (origin toko, termasuk override module di
     /themes/<theme>/modules/, dan error tanpa URL sumber) yang dinilai; 'third-party' (origin
     lain) dan 'theme' (aset theme/core) tetap dilaporkan tapi tak memblok.
-  - `--headed` → browser TAMPIL live (headless=False) untuk inspeksi manual; butuh display,
-    opt-in eksplisit, JANGAN di headless/CI (tanpa display → skipped_browser).
+  - `--headed` → browser TAMPIL live (headless=False) untuk inspeksi manual; memakai browser
+    HOST (`--install-browsers`), butuh display, opt-in eksplisit, JANGAN di headless/CI (tanpa
+    display → skipped_browser).
 
 OUTPUT PER SEL & EXIT CODE (cell-contract.md > Evidence record, Runner):
   - tiap versi memancarkan `cells.<engine>` untuk tiap engine yang lolos probe (juga saat
@@ -174,11 +178,11 @@ SELEKSI `--scenarios <nama,...>` (diset ps-run-layer `--scenarios-from-failed`, 
   - Seed kosong / nama selain smoke yang tak cocok spec sah = set penuh (`full`), satu baris log
     kemajuan `END select-scenarios fallback-full: <alasan>` + stderr; tak pernah ke field rekaman.
 
-Prasyarat browser (sekali, host): `uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox`
-— memasang build browser lewat playwright env skrip INI. Versinya dikunci di header PEP723
-(PLAYWRIGHT_VERSION): tanpa kunci, env uv yang dibangun ulang kelak menarik playwright terbaru
-yang menuntut build browser lain, dan tiap sel jatuh `browser-unavailable` dalam hitungan detik
-(terjadi di autoai 2026-12-13: 1.66 menuntut chromium-1259, host punya 1255).
+Prasyarat browser (sekali per mesin): `docker pull mcr.microsoft.com/playwright:v<PLAYWRIGHT_VERSION>-noble`,
+atau `--allow-image-pull` sekali. Chromium, Firefox & WebKit sudah di dalamnya, dan tag-nya mengikuti
+versi playwright yang dikunci di header PEP723 (PLAYWRIGHT_VERSION), jadi build browser selalu cocok.
+Khusus `--headed`: `uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox` memasang build
+browser host lewat playwright env skrip INI (versi terkunci yang sama).
 """
 import argparse
 import contextlib
@@ -198,6 +202,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -211,8 +216,15 @@ _spec.loader.exec_module(fl)
 
 DEFAULT_BROWSERS = "chromium,firefox"
 # Kunci playwright = header PEP723 di atas (test menjaga keduanya sama). Naikkan keduanya
-# bersamaan, lalu jalankan `--install-browsers` sekali per host.
+# bersamaan, lalu tarik image browser versi baru sekali per mesin.
 PLAYWRIGHT_VERSION = "1.66.0"
+# Browsers run in the official Playwright image; its tag must match the client version. The limits
+# are fixed: one browser with one page stays far below them, and a kill is reported as infra.
+BROWSER_IMAGE = f"mcr.microsoft.com/playwright:v{PLAYWRIGHT_VERSION}-noble"
+BROWSER_PORT = 3000            # inside the container; the host port is ephemeral, loopback only
+BROWSER_MEMORY = "2g"
+BROWSER_CPUS = "2"
+BROWSER_START_TIMEOUT = 60     # seconds until the Playwright server answers
 INSTALL_BROWSERS_FLAG = "--install-browsers"
 RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")  # bentuk fl.RUN_ID (uuid4 hex 12)
 SUPPORTED_ENGINES = fl.SUPPORTED_ENGINES  # pemilik tunggal: ps-flashlight-run (normalizer sel)
@@ -1936,12 +1948,9 @@ def playwright_available():
         return False
 
 
-def browser_available(engine):
-    """True bila binary engine sudah di-`playwright install` — probe murah tanpa launch.
-
-    Gerbang prasyarat (analog image_present): dicek DULU sebelum membangun container,
-    supaya versi tak menghabiskan boot flashlight hanya untuk menemukan browser absen.
-    """
+def host_browser_available(engine):
+    """True bila binary engine HOST sudah di-`playwright install` — probe murah tanpa launch.
+    Hanya untuk `--headed`."""
     try:
         from playwright.sync_api import sync_playwright
     except Exception:  # noqa: BLE001
@@ -1955,6 +1964,114 @@ def browser_available(engine):
             return bool(path) and Path(path).exists()
     except Exception:  # noqa: BLE001
         return False
+
+
+def browser_available(engine, headed=False):
+    """Prerequisite gate for one engine, checked BEFORE the shop boots: a flashlight boot must not
+    be spent only to find out that there is no browser. Headless = the browser image is present
+    (it carries every supported engine); `--headed` = the host binary is installed."""
+    if headed:
+        return host_browser_available(engine)
+    return engine in SUPPORTED_ENGINES and fl.image_present(BROWSER_IMAGE)
+
+
+class BrowserServerError(Exception):
+    """The browser container did not start, or its Playwright server never answered."""
+
+
+def _browser_run_cmd(name, package_dir, secret):
+    """`docker run` command of one Playwright server.
+
+    The image ships browsers but no Playwright package, so the package of this script's own
+    environment is mounted read-only: server and client are then the same build, and nothing is
+    fetched from npm. Labels are the shared ownership labels (--stop-job, --cleanup-orphans);
+    never `psm.slots`, which counts shops. The random path keeps other local users out.
+    """
+    return ["docker", "run", "-d", "--pull", "never", "--init", "--name", name, *fl._label_flags(),
+            "--memory", BROWSER_MEMORY, "--memory-swap", BROWSER_MEMORY, "--cpus", BROWSER_CPUS,
+            "--shm-size", "1g", "--user", "pwuser", "-p", f"127.0.0.1::{BROWSER_PORT}",
+            "-v", f"{package_dir}:/opt/playwright:ro", BROWSER_IMAGE,
+            "node", "/opt/playwright/cli.js", "run-server", "--host", "0.0.0.0",
+            "--port", str(BROWSER_PORT), "--path", f"/{secret}"]
+
+
+def _docker_out(*args):
+    """(ok, stdout, stderr) of one short docker command; docker trouble = not ok."""
+    try:
+        r = subprocess.run(["docker", *args], capture_output=True, text=True,
+                           timeout=fl.DOCKER_CMD_TIMEOUT)
+    except (subprocess.SubprocessError, OSError) as e:
+        return False, "", str(e)
+    return r.returncode == 0, (r.stdout or "").strip(), (r.stderr or "").strip()
+
+
+def _answers_http(port):
+    """True once the server on this loopback port sends any HTTP response."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3):  # noqa: S310
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, ValueError):
+        return False
+    except Exception:  # noqa: BLE001 — half-open port while the server starts
+        return False
+
+
+def _wait_browser_server(name, timeout, poll=0.1, check_every=3.0):
+    """Host port of the running server. Exited or silent container -> BrowserServerError.
+
+    The port is polled over HTTP; docker itself is asked only every `check_every` seconds, because
+    one docker call can cost most of a second.
+    """
+    deadline = time.monotonic() + timeout
+    next_check = time.monotonic() + check_every
+    port = None
+    while time.monotonic() < deadline:
+        if port is None:
+            ok, out, _err = _docker_out("port", name, f"{BROWSER_PORT}/tcp")
+            m = re.search(r":([0-9]+)$", out.splitlines()[0]) if ok and out else None
+            port = int(m.group(1)) if m else None
+        if port is not None and _answers_http(port):
+            return port
+        if port is None or time.monotonic() >= next_check:
+            ok, running, _err = _docker_out("inspect", "--format", "{{.State.Running}}", name)
+            if ok and running != "true":
+                break
+            next_check = time.monotonic() + check_every
+        time.sleep(poll)
+    raise BrowserServerError(f"server Playwright di container tak menjawab: {fl._logs(name)[-120:]}")
+
+
+def browser_container_trouble(name):
+    """Why results of this container cannot be trusted, or None. A browser killed at the memory
+    limit makes steps fail in ways that look like module findings."""
+    ok, out, err = _docker_out("inspect", "--format", "{{.State.Running}} {{.State.OOMKilled}}", name)
+    if not ok:
+        return f"container browser hilang: {err[-120:]}"
+    running, _, oom = out.partition(" ")
+    if oom == "true":
+        return f"proses browser dimatikan karena batas memori container ({BROWSER_MEMORY})"
+    return None if running == "true" else "container browser berhenti di tengah run"
+
+
+@contextlib.contextmanager
+def browser_server(engine):
+    """One Playwright server container for one engine pass. Yields (container name, ws URL);
+    always removed on exit (stop signals included). Start failure -> BrowserServerError."""
+    import playwright
+    package_dir = Path(playwright.__file__).resolve().parent / "driver" / "package"
+    name = f"{fl.CONTAINER_PREFIX}-{fl._name_infix()}browser-{engine}-{uuid.uuid4().hex[:8]}"
+    secret = uuid.uuid4().hex
+    try:
+        cmd = _browser_run_cmd(name, package_dir, secret)
+        ok, _out, err = _docker_out(*cmd[1:])
+        if not ok:
+            raise BrowserServerError(f"container browser gagal start: {err[-150:]}")
+        port = _wait_browser_server(name, BROWSER_START_TIMEOUT)
+        yield name, f"ws://127.0.0.1:{port}/{secret}"
+    finally:
+        _docker_out(*fl._rm_command("container", name)[1:])
 
 
 def wait_http(url, timeout, poll=2.0):
@@ -2268,28 +2385,46 @@ def _drive_page(browser, engine, scenarios, ctx):
 
 
 def drive_engine(engine, scenarios, ctx, headed=False):
-    """Luncurkan satu engine Playwright, jalankan semua skenario. Return hasil per engine.
+    """Jalankan semua skenario di satu engine Playwright. Return hasil per engine.
 
-    `headed=True` menampilkan browser (headless=False) untuk inspeksi visual manual —
-    butuh display; opt-in eksplisit, JANGAN di headless/CI. Menangkap error console/JS
-    (`console`+`pageerror`) per skenario. Kegagalan luncur (binary belum di-`playwright
-    install`, atau headed tanpa display) ATAU kegagalan SETELAH launch (browser mati/display
-    flaky) -> launch_error (upstream: skipped_browser) — degrade engine ini, JANGAN crash
-    seluruh run multi-versi.
+    Tanpa `headed` browsernya jalan di container (browser_server); `headed=True` menampilkan
+    browser HOST untuk inspeksi visual manual — butuh display; opt-in eksplisit, JANGAN di
+    headless/CI. Menangkap error console/JS (`console`+`pageerror`) per skenario. Kegagalan
+    start (container/binary/display) ATAU browser mati sesudahnya -> launch_error (upstream:
+    skipped_browser) — degrade engine ini, JANGAN crash seluruh run multi-versi.
     """
+    result = {"browser": engine, "scenarios": [], "launch_error": None, "bo_authed": False}
+    if headed:
+        _drive_browser(result, engine, scenarios, ctx, lambda bt: bt.launch(headless=False))
+        return result
+    try:
+        with browser_server(engine) as (name, ws):
+            # expose_network="*": every request leaves through this process, so the browser sees
+            # the network exactly as a host browser would (shop on localhost:<port>, hosts file).
+            _drive_browser(result, engine, scenarios, ctx,
+                           lambda bt: bt.connect(ws, expose_network="*"))
+            trouble = browser_container_trouble(name)
+            if trouble:
+                result.update(launch_error=trouble, scenarios=[], bo_authed=False)
+    except BrowserServerError as e:
+        result["launch_error"] = str(e)[:300]
+    return result
+
+
+def _drive_browser(result, engine, scenarios, ctx, open_browser):
+    """Buka browser lewat `open_browser(browser_type)`, drive, tutup; mengisi `result`."""
     from playwright.sync_api import sync_playwright
 
-    result = {"browser": engine, "scenarios": [], "launch_error": None, "bo_authed": False}
     with sync_playwright() as p:
         btype = getattr(p, engine, None)
         if btype is None:
             result["launch_error"] = f"engine tak dikenal: {engine}"
-            return result
+            return
         try:
-            browser = btype.launch(headless=not headed)
+            browser = open_browser(btype)
         except Exception as e:  # noqa: BLE001 — binary absent / gagal luncur / headed tanpa display
             result["launch_error"] = str(e)[:200]
-            return result
+            return
         try:
             result["scenarios"], result["bo_authed"] = _drive_page(browser, engine, scenarios, ctx)
         except Exception as e:  # noqa: BLE001 — gagal SETELAH launch -> degrade engine ini, jangan crash
@@ -2300,7 +2435,6 @@ def drive_engine(engine, scenarios, ctx, headed=False):
                 browser.close()
             except Exception:  # noqa: BLE001 — menutup browser mati bisa raise; abaikan
                 pass
-    return result
 
 
 # Timestamp sel: UTC ISO-8601 bermikrodetik (`+00:00`) — writer tunggal milik ps-flashlight-run
@@ -3165,8 +3299,9 @@ def _launch_note(res, engine, launch_error, headed):
     # Gagal luncur SATU engine = masalah per-browser -> browser_notes (BUKAN errors). Jangan
     # cemari kanal infra version-level: temuan konklusif engine lain harus tetap.
     _add_note(res, [engine],
-              f"browser {engine} gagal diluncurkan: {launch_error} "
-              f"(jalankan '{install_hint([engine])}'{'' if not headed else ' / --headed butuh display'})")
+              f"browser {engine} gagal diluncurkan: {launch_error}"
+              + (f" (jalankan '{install_hint([engine], True)}' / --headed butuh display)"
+                 if headed else ""))
 
 
 def _child_state(cell, reason, errors=None):
@@ -3482,7 +3617,7 @@ def _run_one_version_inner(module_dir, mod_name, full_ver, tag, browsers, scenar
     parallel = len(browsers) >= 2 and not sequential_browsers
     fl.progress_version(full_ver)
     res = _version_res(full_ver, tag, browsers, parallel, boot="cold", boot_id=fl.RUN_ID)
-    if _browser_gate(res, browsers, requested_browsers):
+    if _browser_gate(res, browsers, requested_browsers, headed):
         return res
 
     keep = {}
@@ -3519,20 +3654,20 @@ def _version_res(full_ver, tag, browsers, parallel, *, boot, boot_id):
             "cells": {e: _new_cell() for e in browsers}}
 
 
-def _browser_gate(res, browsers, requested_browsers):
+def _browser_gate(res, browsers, requested_browsers, headed=False):
     """Catat engine yang di-drop probe; True bila TAK ada engine sama sekali (versi selesai)."""
-    # Engine diminta tapi binary-nya tak lolos probe (di-drop di main) — catat coverage, tak memblok.
+    # Engine diminta tapi tak lolos probe (di-drop di main) — catat coverage, tak memblok.
     probe_missed = [e for e in requested_browsers if e not in browsers]
     if probe_missed:
         _add_note(res, probe_missed,
-             f"engine tak dijalankan (binary belum terpasang — jalankan '{install_hint(probe_missed)}'): "
+             f"engine tak dijalankan (browser belum tersedia — jalankan '{install_hint(probe_missed, headed)}'): "
              f"{','.join(probe_missed)}")
 
-    # Gerbang browser DULU (termurah): tanpa binary browser sama sekali, boot container sia-sia.
+    # Gerbang browser DULU (termurah): tanpa browser sama sekali, boot container sia-sia.
     if not browsers:
         res["skipped_browser"] = True
         res["browser_notes"].append(
-            f"tak ada binary browser terpasang — jalankan '{install_hint(requested_browsers)}'")
+            f"tak ada browser yang bisa dipakai — jalankan '{install_hint(requested_browsers, headed)}'")
         return True
     return False
 
@@ -3982,7 +4117,7 @@ def _warm_iteration_inner(mod_name, full_ver, tag, browsers, scenarios, *, warm_
     if valid:
         res["orchestrator"] = warm["resolved"].get("orchestrator")
         res["ps_domain"] = warm["resolved"]["ps_domain"]
-    if _browser_gate(res, browsers, requested_browsers):
+    if _browser_gate(res, browsers, requested_browsers, headed):
         return res
     if not valid:
         print(f"versi {full_ver}: session.json keeper {warm_id} tak ada / rusak — container "
@@ -4119,7 +4254,8 @@ def build_parser():
     ap.add_argument("--allow-image-pull", action="store_true",
                     help="Izinkan unduh image bila belum ada lokal (default: lewati versi itu, degrade jujur).")
     ap.add_argument("--headed", action="store_true",
-                    help="Tampilkan browser (headless=False) utk inspeksi visual manual — butuh display. "
+                    help="Tampilkan browser HOST (headless=False) utk inspeksi visual manual — butuh display "
+                         f"dan `{INSTALL_BROWSERS_FLAG}`; tanpa flag ini browser jalan di container. "
                          "Opt-in eksplisit; JANGAN dipakai di headless/CI. Tanpa display -> skipped_browser.")
     ap.add_argument("--screenshot-dir", help="Bila diset, simpan screenshot per halaman & pada kegagalan ke "
                                              "folder ini (artefak visual '<ver>/<engine>-<scenario>-...png').")
@@ -4262,15 +4398,18 @@ def warm_input_error(args, requested):
     return None
 
 
-def install_hint(engines):
-    """Perintah pasang build browser yang cocok dgn playwright skrip ini (env uv-nya sendiri)."""
+def install_hint(engines, headed=False):
+    """The command that makes the browsers available: pull the image, or for `--headed` install the
+    host builds that match this script's own playwright."""
+    if not headed:
+        return f"docker pull {BROWSER_IMAGE}"
     return f"uv run {Path(__file__).resolve()} {INSTALL_BROWSERS_FLAG} {','.join(engines)}"
 
 
 def install_browsers(raw):
     """`--install-browsers [engine,...]`: `playwright install` lewat interpreter skrip ini —
     playwright PLAYWRIGHT_VERSION yang sama yang men-drive run, jadi build browser pasti cocok.
-    Return exit code."""
+    Browser host ini hanya dipakai `--headed`. Return exit code."""
     try:
         engines = parse_browsers(raw or DEFAULT_BROWSERS, INSTALL_BROWSERS_FLAG)
     except ValueError as e:
@@ -4339,7 +4478,7 @@ def main(argv=None):
 
     if not playwright_available():
         _emit({"module": mod_name, "e2e_available": False, "status": "skipped",
-               "reason": f"Playwright tak terpasang — lewati Lapis 4 (jalankan skrip ini lewat `uv run`, lalu '{install_hint(SUPPORTED_ENGINES)}'). "
+               "reason": "Playwright tak terpasang — lewati Lapis 4 (jalankan skrip ini lewat `uv run`). "
                          "Vonis bersandar pada lapis lain.",
                "versions": {}}, args.output)
         return 0  # degrade terkontrol
@@ -4350,8 +4489,12 @@ def main(argv=None):
                "versions": {}}, args.output)
         return 0
 
-    # Probe binary browser SEKALI di muka — versi mewarisi daftar yang benar-benar terpasang.
-    usable = [e for e in requested if browser_available(e)]
+    # Probe browser SEKALI di muka — versi mewarisi daftar yang benar-benar tersedia.
+    if args.allow_image_pull and not args.headed and not fl.image_present(BROWSER_IMAGE):
+        perr = fl.pull_image(BROWSER_IMAGE, args.timeout)
+        if perr:
+            print(f"peringatan: {perr}", file=sys.stderr)
+    usable = [e for e in requested if browser_available(e, args.headed)]
     if not slot_cost:
         # Run langsung tanpa --slot-cost: label = engine yang di-drive PARALEL, else 1.
         slot_cost = len(usable) if len(usable) >= 2 and not args.sequential_browsers else 1
@@ -4403,7 +4546,7 @@ def main(argv=None):
     for full_ver in _versions_list(args.versions):
         tag = fl.resolve_tag(tag_map, full_ver)
         if args.verbose:
-            print(f"versi {full_ver} -> {fl.IMAGE}:{tag} | browser terpasang: {','.join(usable) or '(none)'}",
+            print(f"versi {full_ver} -> {fl.IMAGE}:{tag} | browser tersedia: {','.join(usable) or '(none)'}",
                   file=sys.stderr)
         r = run_one_version(module_dir, mod_name, full_ver, tag, usable, scenarios,
                             requested_browsers=requested,

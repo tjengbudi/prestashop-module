@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -806,7 +807,7 @@ def _main(argv, plan=None, playwright=True, docker=True, usable=True, specs=None
         try:
             mod.playwright_available = lambda: playwright
             mod.fl.docker_available = lambda: docker
-            mod.browser_available = lambda e: usable
+            mod.browser_available = lambda e, headed=False: usable
             if plan is not None:
                 mod.run_one_version = fake_rov
             mod.fl.job_start = lambda *a, **k: True
@@ -954,7 +955,7 @@ def test_sequential_browsers():
             try:
                 mod.playwright_available = lambda: True
                 mod.fl.docker_available = lambda: True
-                mod.browser_available = lambda e: True
+                mod.browser_available = lambda e, headed=False: True
                 mod.run_one_version = fake_rov
                 mod.fl.job_start = lambda *a, **k: True
                 with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(err):
@@ -1026,7 +1027,7 @@ def test_child_flags():
                     argv.append("--progress-append")
                 mod.playwright_available = lambda: True
                 fl.docker_available = lambda: True
-                mod.browser_available = lambda e: True
+                mod.browser_available = lambda e, headed=False: True
                 mod.run_one_version = fake_rov
                 with mock.patch.object(sys, "argv", argv), \
                         contextlib.redirect_stderr(io.StringIO()):
@@ -1090,7 +1091,7 @@ def test_slot_labels():
             try:
                 mod.playwright_available = lambda: True
                 fl.docker_available = lambda: True
-                mod.browser_available = lambda e: True
+                mod.browser_available = lambda e, headed=False: True
                 fl.job_start = lambda *a, **k: True
                 with _infra(fl_over={"_bring_up_compose": fl.__dict__["_bring_up_compose"],
                                      "wait_healthy": lambda c, t, poll=3.0: (True, "healthy"),
@@ -2898,7 +2899,7 @@ def _warm_cli(argv, with_o=True, playwright=True, cfg=None):
         try:
             mod.playwright_available = lambda: playwright
             mod.fl.docker_available = lambda: True
-            mod.browser_available = lambda e: True
+            mod.browser_available = lambda e, headed=False: True
             mod.fl.job_start = lambda *a, **k: True
             mod.run_one_version = lambda *a, **k: (called.append("cold"), {
                 "errors": [], "install": {"ok": True}, "cells": {}, "pass": False})[1]
@@ -3423,7 +3424,7 @@ def _iter_run(td, warm=None, raw=None, fl_over=None, mod_over=None, exec_fail=()
           "docker_available": lambda: True}
     fo.update(fl_over or {})
     mo = {"install_module": install, "drive_engine": drive,
-          "playwright_available": lambda: True, "browser_available": lambda e: usable}
+          "playwright_available": lambda: True, "browser_available": lambda e, headed=False: usable}
     mo.update(mod_over or {})
     saved_js = fl.job_start
     argv = [str(mdir), "--versions", "9.1", "--engines", "chromium", "--use-warm", _WID,
@@ -4554,8 +4555,14 @@ def test_playwright_pinned():
     m = re.search(r'dependencies = \["playwright==([0-9.]+)"\]', head)
     ok &= check("header PEP723 mengunci playwright == PLAYWRIGHT_VERSION",
                 bool(m) and m.group(1) == mod.PLAYWRIGHT_VERSION)
-    hint = mod.install_hint(["firefox"])
-    ok &= check("install_hint: uv run <skrip ini> --install-browsers firefox",
+    ok &= check("browser image tag == the pinned client version, and it is the headless hint",
+                mod.BROWSER_IMAGE == f"mcr.microsoft.com/playwright:v{mod.PLAYWRIGHT_VERSION}-noble"
+                and mod.install_hint(["firefox"]) == f"docker pull {mod.BROWSER_IMAGE}")
+    quickstart = MOD_PATH.parents[1] / "references" / "e2e-quickstart.md"
+    ok &= check("quickstart names the same browser image",
+                f"docker pull {mod.BROWSER_IMAGE}\n" in quickstart.read_text(encoding="utf-8"))
+    hint = mod.install_hint(["firefox"], True)
+    ok &= check("install_hint --headed: uv run <skrip ini> --install-browsers firefox",
                 hint.startswith("uv run ") and str(MOD_PATH) in hint
                 and hint.endswith("--install-browsers firefox"))
     saved = mod.subprocess.run
@@ -4574,9 +4581,138 @@ def test_playwright_pinned():
     return ok
 
 
+class _FakeDocker:
+    """Stands in for `docker` in the browser-container functions: records every command and
+    answers run/port/inspect/rm/logs from the given state."""
+
+    def __init__(self, run_rc=0, running="true", oom="false", port=True):
+        self.cmds, self.run_rc, self.running, self.oom, self.port = [], run_rc, running, oom, port
+
+    def __call__(self, cmd, **kw):
+        self.cmds.append(list(cmd))
+        rc, out, err, verb = 0, "", "", cmd[1]
+        if verb == "run":
+            rc, err = self.run_rc, "Unable to find image" if self.run_rc else ""
+        elif verb == "port":
+            rc, out = (0, "127.0.0.1:45678\n") if self.port else (1, "")
+        elif verb == "inspect":
+            out = self.running if "OOMKilled" not in cmd[3] else f"{self.running} {self.oom}"
+        elif verb == "logs":
+            out = "boom"
+        return subprocess.CompletedProcess(cmd, rc, out, err)
+
+    def verbs(self):
+        return [c[1] for c in self.cmds]
+
+
+def test_browser_container():
+    """Headless browsers run in a container: command, lifecycle, and results that are dropped
+    when the container did not survive the pass."""
+    ok = True
+    print("\n[browser container]")
+    cmd = mod._browser_run_cmd("psm-fl-browser-x", "/pkg", "s3cret")
+    text = " ".join(cmd)
+    ok &= check("run command: never pulls, loopback-only port, own package read-only, memory and "
+                "swap limit, unprivileged user, secret path",
+                "--pull never" in text and f"-p 127.0.0.1::{mod.BROWSER_PORT}" in text
+                and "-v /pkg:/opt/playwright:ro" in text and "--user pwuser" in text
+                and f"--memory {mod.BROWSER_MEMORY} --memory-swap {mod.BROWSER_MEMORY}" in text
+                and text.endswith("--path /s3cret") and mod.BROWSER_IMAGE in cmd)
+    ok &= check("run command: ownership labels, but never a shop slot label",
+                f"{mod.fl.LABEL_RUN}={mod.fl.RUN_ID}" in cmd and mod.fl.LABEL_SLOTS not in text)
+
+    with mock.patch.object(mod.fl, "image_present", lambda i: i == mod.BROWSER_IMAGE), \
+            mock.patch.object(mod, "host_browser_available", lambda e: e == "firefox"):
+        ok &= check("availability: headless asks for the image, --headed for the host binary",
+                    mod.browser_available("chromium") and not mod.browser_available("netscape")
+                    and mod.browser_available("firefox", True)
+                    and not mod.browser_available("chromium", True))
+    with mock.patch.object(mod.fl, "image_present", lambda i: False), \
+            mock.patch.object(mod, "host_browser_available", lambda e: True):
+        ok &= check("no image: a host browser is not used as a silent replacement",
+                    not mod.browser_available("chromium"))
+
+    def drive(docker, page=None, answers=True, headed=False):
+        seen = {}
+
+        class Browser:
+            def close(self):
+                seen["closed"] = True
+
+        class Type:
+            def launch(self, **kw):
+                seen["launch"] = kw
+                return Browser()
+
+            def connect(self, ws, **kw):
+                seen["connect"] = (ws, kw)
+                return Browser()
+
+        @contextlib.contextmanager
+        def fake_pw():
+            yield mock.Mock(chromium=Type())
+
+        # The unit tests run without the playwright package: stand-ins for the two imports.
+        pkg = types.ModuleType("playwright")
+        pkg.__file__ = "/env/playwright/__init__.py"
+        api = types.ModuleType("playwright.sync_api")
+        api.sync_playwright = fake_pw
+        page = page or (lambda b, e, sc, ctx: ([{"name": "x"}], True))
+        with mock.patch.object(mod.subprocess, "run", docker), \
+                mock.patch.dict(sys.modules, {"playwright": pkg, "playwright.sync_api": api}), \
+                mock.patch.object(mod, "_answers_http", lambda port: answers), \
+                mock.patch.object(mod, "BROWSER_START_TIMEOUT", 1), \
+                mock.patch.object(mod, "_drive_page", page):
+            try:
+                return mod.drive_engine("chromium", [], {}, headed=headed), seen
+            except mod.fl.JobStopped:
+                return "stopped", seen
+
+    d = _FakeDocker()
+    r, seen = drive(d)
+    name = d.cmds[0][d.cmds[0].index("--name") + 1]
+    secret = d.cmds[0][-1]
+    ok &= check("pass: connects to the published port with the secret path and tunnels the network",
+                r["launch_error"] is None and r["scenarios"] == [{"name": "x"}] and r["bo_authed"]
+                and seen["connect"] == (f"ws://127.0.0.1:45678{secret}", {"expose_network": "*"})
+                and "launch" not in seen and seen["closed"])
+    ok &= check("pass: exactly this container is removed at the end",
+                d.cmds[-1] == ["docker", "rm", "-f", "-v", name] and d.verbs().count("rm") == 1
+                and name.startswith(mod.fl.CONTAINER_PREFIX + "-"))
+    d = _FakeDocker(oom="true")
+    r, _ = drive(d)
+    ok &= check("browser killed at the memory limit: results dropped, launch_error names it",
+                r["scenarios"] == [] and r["bo_authed"] is False and "batas memori" in r["launch_error"])
+    d = _FakeDocker(running="false")
+    r, _ = drive(d)
+    ok &= check("container gone after the pass: results dropped",
+                r["scenarios"] == [] and "berhenti" in (r["launch_error"] or ""))
+    d = _FakeDocker(run_rc=125)
+    r, seen = drive(d)
+    ok &= check("start failure: launch_error, no connection, container still removed",
+                "gagal start" in r["launch_error"] and not seen and d.verbs() == ["run", "rm"])
+    d = _FakeDocker(running="false", port=False)
+    r, seen = drive(d, answers=False)
+    ok &= check("server exits at start: launch_error carries the container log, removed",
+                "boom" in r["launch_error"] and not seen and d.verbs()[-1] == "rm")
+
+    def stop(*a):
+        raise mod.fl.JobStopped()
+    d = _FakeDocker()
+    r, _ = drive(d, page=stop)
+    ok &= check("stop signal during the pass: propagates and the container is removed",
+                r == "stopped" and d.verbs()[-1] == "rm")
+    d = _FakeDocker()
+    r, seen = drive(d, headed=True)
+    ok &= check("--headed: host browser, no container", d.cmds == [] and "connect" not in seen
+                and seen["launch"] == {"headless": False} and r["launch_error"] is None)
+    return ok
+
+
 def main():
     ok = True
     ok &= test_playwright_pinned()
+    ok &= test_browser_container()
 
     # --- parse_browsers ---
     ok &= check("browsers 'chromium,firefox'", mod.parse_browsers("chromium,firefox") == ["chromium", "firefox"])

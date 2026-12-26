@@ -9,7 +9,7 @@ cell-contract.md > paragraf pembuka (uji live), Parallel browsers (CAP-7) incl. 
 findings, Runner, Evidence record. Dijalankan: `uv run scripts/tests/live/test-cap7-live.py`.
 
 SKIP (satu baris `SKIPPED: <alasan>`, exit 0) kecuali SEMUA ada lokal: Docker, playwright +
-binary chromium & firefox, image flashlight bertag default (`1.7.8.11`, `8.1.6-nginx`,
+image browser Playwright (`e2e.BROWSER_IMAGE`), image flashlight bertag default (`1.7.8.11`, `8.1.6-nginx`,
 `9.1.4-nginx`) dan image DB `mariadb:lts`. Tak pernah pull (tanpa `--allow-image-pull`).
 
 Semua run memakai salinan temp POLOS (bukan git) `{project-root}/modules/bankwire` dengan satu
@@ -34,6 +34,7 @@ Per versi target (`PSM_LIVE_VERSIONS=9.1,...` boleh menyempitkan):
 
 Exit 0 = semua lolos (atau SKIPPED); 1 = ada yang gagal (folder kerja dipertahankan).
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -96,7 +97,7 @@ def skip_reason():
         return "paket playwright tak terpasang"
     missing_b = [b for b in BROWSERS if not e2e.browser_available(b)]
     if missing_b:
-        return f"binary browser Playwright belum di-install: {', '.join(missing_b)}"
+        return f"browser belum tersedia ({', '.join(missing_b)}): {e2e.install_hint(missing_b)}"
     tags = fl.parse_tag_map(TAG_MAP)
     images = [f"{fl.IMAGE}:{fl.resolve_tag(tags, v)}" for v in DEFAULT_VERSIONS] + [DB_IMAGE]
     missing_i = [i for i in images if not fl.image_present(i)]
@@ -201,11 +202,12 @@ def bo_sessions_check(ver, module):
         e2e.wait_http(f"{bo}/index.php?controller=AdminLogin", STARTUP_TIMEOUT)  # warm-up BO
         ctx = {"bo": bo, "admin_email": e2e.DEFAULT_ADMIN_EMAIL,
                "admin_password": e2e.DEFAULT_ADMIN_PASSWORD}
-        with sync_playwright() as p:
+        with contextlib.ExitStack() as servers, sync_playwright() as p:
             launched, pages = [], {}
             try:
                 for eng in BROWSERS:
-                    b = getattr(p, eng).launch(headless=True)
+                    _name, ws = servers.enter_context(e2e.browser_server(eng))
+                    b = getattr(p, eng).connect(ws, expose_network="*")
                     launched.append(b)
                     page = b.new_context(ignore_https_errors=True).new_page()
                     page.set_default_timeout(NAV_TIMEOUT_MS)

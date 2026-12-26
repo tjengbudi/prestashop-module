@@ -10,8 +10,8 @@ spec-psm-e2e-cap5-warm-container.md > Acceptance Criteria > Live. Dijalankan:
 `uv run scripts/tests/live/test-cap5-live.py`.
 
 SKIP persis seperti test-cap7-live.py (gerbang skip-nya dipakai ulang): satu baris
-`SKIPPED: <alasan>`, exit 0, kecuali SEMUA ada lokal — Docker, playwright + binary chromium &
-firefox, image flashlight bertag default (`1.7.8.11`, `8.1.6-nginx`, `9.1.4-nginx`) dan image DB
+`SKIPPED: <alasan>`, exit 0, kecuali SEMUA ada lokal — Docker, playwright + image browser
+(`e2e.BROWSER_IMAGE`), image flashlight bertag default (`1.7.8.11`, `8.1.6-nginx`, `9.1.4-nginx`) dan image DB
 `mariadb:lts`. Tak pernah pull (tanpa `--allow-image-pull`).
 
 Semua run DAN keeper memakai satu salinan temp POLOS (bukan git) `{project-root}/modules/bankwire`

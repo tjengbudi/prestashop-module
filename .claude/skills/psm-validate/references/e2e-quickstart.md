@@ -17,8 +17,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 # skrip membangun DB+flashlight berpasangan otomatis)
 docker info && docker compose version
 
-# Browser Playwright — sekali per host; terpasang ke ~/.cache/ms-playwright
-uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox
+# Browser — image resmi Playwright, sekali per mesin (±1 GB unduhan; Chromium, Firefox, WebKit)
+docker pull mcr.microsoft.com/playwright:v1.66.0-noble
 
 # (opsional, hemat waktu first-run) pra-tarik image
 docker pull mariadb:lts
@@ -28,11 +28,15 @@ for t in 1.7.8.11 8.1.6-nginx 9.1.5-nginx 9.2.1-nginx; do
 done
 ```
 
-Catatan versi browser: `ps-e2e-run.py` mengunci `playwright` di header PEP723
-(`PLAYWRIGHT_VERSION`), dan `--install-browsers` memasang build browser lewat env skrip itu
-sendiri — jadi build-nya pasti cocok. Tanpa kunci, env uv yang dibangun ulang menarik playwright
-terbaru yang menuntut build lain, dan semua sel jatuh `browser-unavailable` dalam hitungan detik.
-Menaikkan versi = ubah header + konstanta bersamaan, lalu `--install-browsers` sekali per host.
+**Browser jalan di Docker, bukan di host.** Tiap pass engine menyalakan container browsernya
+sendiri (`psm-fl-…browser-<engine>-…`: nama unik, port acak khusus loopback, batas 2g memori /
+2 CPU) dan menghapusnya sesudah selesai — sel, versi, dan sesi yang berbeda jalan serentak tanpa
+berebut browser. Image belum ada → `browser-unavailable` beserta perintah `docker pull`-nya; browser
+host tak pernah dipakai diam-diam. Hanya `--headed` memakai browser host, dan hanya untuk itu
+`uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox` diperlukan.
+
+Catatan versi: tag image mengikuti `playwright` yang dikunci di header PEP723 `ps-e2e-run.py`
+(`PLAYWRIGHT_VERSION`). Menaikkan versi = ubah header + konstanta bersamaan, lalu tarik image-nya.
 
 ## 2. Verifikasi toolchain sebelum menyentuh module
 
@@ -48,8 +52,8 @@ uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium,firefox
 
 Baca `e2e-probe.json`:
 
-- `browsers_available: ["chromium","firefox"]` → browser siap. Firefox absen → `browser_notes`
-  menyebut perintah `--install-browsers firefox`; versi jalan dgn chromium saja (coverage tak lengkap, jujur dicatat).
+- `browsers_available: ["chromium","firefox"]` → image browser siap. Kosong → `browser_notes`
+  menyebut perintah `docker pull` image browser yang perlu dijalankan.
 - top-level `status: "skipped"` + reason Docker → Docker belum aktif.
 - per-versi `skipped_image` → image belum ada lokal; tambah `--allow-image-pull` **sekali**
   (interaktif) untuk menariknya, atau pra-tarik seperti langkah 1.
@@ -316,6 +320,7 @@ uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium \
 
 # 3) --headed: browser tampil live untuk inspeksi manual langsung (butuh display/GUI)
 uv run scripts/ps-e2e-run.py <module> --versions 9.1 --browsers chromium --headed
+#   memakai browser HOST: sekali `uv run scripts/ps-e2e-run.py --install-browsers chromium`.
 #   opt-in eksplisit; jangan di headless/CI. Tanpa display -> skipped_browser (degrade jujur).
 ```
 
@@ -358,7 +363,7 @@ agregat (SKILL.md > Lapis 4). Aturan menulisnya (berlaku untuk kedua file):
   Untuk melihat halamannya lagi, jalankan ulang dengan `--headed` (memilih port baru), jangan
   klik link di laporan.
 - **Headless / CI.** Jalankan **tanpa** `--allow-image-pull` (tak akan auto-tarik image) →
-  pra-tarik dulu; browser juga wajib sudah di-`install` (tak auto-download di headless).
+  pra-tarik dulu, termasuk image browser (langkah 1).
 - **Login BO.** Default flashlight `admin@prestashop.com` / `prestashop`, folder `admin-dev`
   (override: `--admin-email` / `--admin-password` / `--admin-path`). Login gagal → assertion
   area BO ditandai tak konklusif (tak memblok), assertion FO tetap konklusif.
