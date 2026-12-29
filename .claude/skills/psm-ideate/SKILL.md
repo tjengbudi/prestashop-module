@@ -77,7 +77,7 @@ Disiplin isi:
 
 Tampilkan backlog terkini ke Budi (`list --module-path <module-path>` untuk bentuk JSON-nya) — ide `dipilih` di depan, sisanya sebagai peta jalan. Skill ini **tak pernah menyentuh file module dan tak menulis rencana**: satu-satunya file yang ditulisnya adalah `<module-path>/.psm-ideas.md` (plus `.memlog.md` di mode headless).
 
-Tutup dengan menyarankan **psm-plan** atas ide berstatus `dipilih` — psm-plan yang menjalankan validasi rencana terhadap inventaris dan punya gerbang persetujuannya sendiri; teruskan key ide + catatannya sebagai maksud. Setelah rencana itu diterapkan psm-develop, jalankan `sync` lagi di sesi berikutnya agar statusnya naik ke `terwujud`.
+Tutup dengan menyarankan **psm-plan** atas ide berstatus `dipilih` — psm-plan yang menjalankan validasi rencana terhadap inventaris dan punya gerbang persetujuannya sendiri; teruskan key ide + catatannya sebagai maksud. Ide `dipilih` lebih banyak daripada yang muat di satu siklus → sebut bahwa psm-plan akan membaginya jadi fase di `.psm-roadmap.md` (`<skills-dir>/psm-develop/references/roadmap.md`). Setelah rencana itu diterapkan psm-develop, jalankan `sync` lagi di sesi berikutnya agar statusnya naik ke `terwujud`.
 
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-ideate --type note --text "<satu baris>"` (auto-init bila belum ada). Satu entri per run — ini bukan laporan. Keputusan menolak sebuah ide beserta alasannya layak masuk `## Keputusan` lewat **psm-module-context**; backlog memegang statusnya, konteks memegang alasan yang mengikat lintas module.
 

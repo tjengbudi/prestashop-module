@@ -79,6 +79,7 @@ Tiga subperintah:
       - .psm-develop-plan.json : per item `function`; `verify_attempts` = yang terbesar.
       - .psm-develop-plan.archive.md / .archive.json : blok arsip kedua sisi dipertahankan.
       - .psm-plan-facts.json   : per `id`.
+      - .psm-roadmap.md        : per seksi fase, aturan sama dengan .psm-develop-plan.md.
       - .memlog.md             : entri kedua sisi dipertahankan.
       - konteks module (_bmad/psm/memory/projects/<module>.md): lewat
         `ps-module-context.py merge` (jurnal & keputusan digabung, fakta per kunci).
@@ -129,6 +130,7 @@ PLAN_JSON = ".psm-develop-plan.json"
 ARCHIVE_MD = ".psm-develop-plan.archive.md"
 ARCHIVE_JSON = ".psm-develop-plan.archive.json"
 FACTS_JSON = ".psm-plan-facts.json"
+ROADMAP_MD = ".psm-roadmap.md"
 MEMLOG = ".memlog.md"
 MAX_SESSIONS = 3
 RESOURCE_KINDS = (("insert_files", "file"), ("create_files", "file"), ("add_tables", "table"),
@@ -1157,6 +1159,7 @@ def cmd_merge(args):
     simple = {f"{prefix}{PLAN_MD}": lambda b, o, t: merge_plan_md(b, o, t, labels, report["notes"]),
               f"{prefix}{PLAN_JSON}": lambda b, o, t: merge_plan_json(b, o, t, report["notes"]),
               f"{prefix}{FACTS_JSON}": merge_facts_json,
+              f"{prefix}{ROADMAP_MD}": lambda b, o, t: merge_plan_md(b, o, t, labels),
               f"{prefix}{ARCHIVE_JSON}": merge_archive_json,
               f"{prefix}{ARCHIVE_MD}": lambda b, o, t: (merge_log_text(b, o, t), []),
               f"{prefix}{MEMLOG}": lambda b, o, t: (merge_memlog(b, o, t), [])}
@@ -1298,7 +1301,8 @@ def cmd_merge(args):
             report["notes"].append("ikut dinomori ulang: " + "; ".join(followed))
         # Catatan riwayat (memlog, arsip, jurnal konteks) menyebut nomor saat kejadiannya: dibiarkan.
         skip = {plan_json_path, plan_md_path, main_file, config_xml, *context_paths,
-                *(f"{prefix}{f}" for f in (MEMLOG, ARCHIVE_MD, ARCHIVE_JSON, FACTS_JSON))}
+                *(f"{prefix}{f}" for f in (MEMLOG, ARCHIVE_MD, ARCHIVE_JSON, FACTS_JSON,
+                                              ROADMAP_MD))}
         changed = git(root, "diff", "--name-only", "-z", base_ref, move_ref, "--", rel,
                       ok=None).stdout.split("\0")
         stale = sorted(dict.fromkeys(by_hand + [

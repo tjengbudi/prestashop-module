@@ -15,7 +15,7 @@ Satu agent konsultan + sembilan workflow, berbagi knowledge base PrestaShop yang
 | 🛒 **psm-agent-expert** | Agent hub: konsultan PrestaShop & e-commerce, pintu masuk + router | `/psm-agent-expert` | jawaban & arahan (+ KB tumbuh) |
 | **psm-scaffold** | Bikin module PrestaShop baru cross-version dari nol | `/psm-scaffold <nama>` | folder module baru |
 | **psm-ideate** | Gali & rawat backlog ide untuk memperdalam module dalam domainnya sendiri | `/psm-ideate <module>` | `.psm-ideas.md` |
-| **psm-plan** | Rencanakan fungsi e-commerce tanpa menerapkan; dilanjutkan psm-develop | `/psm-plan <module>` | `.psm-develop-plan.md` + `.json` |
+| **psm-plan** | Rencanakan fungsi e-commerce tanpa menerapkan; dilanjutkan psm-develop | `/psm-plan <module>` | `.psm-develop-plan.md` + `.json`, dan `.psm-roadmap.md` untuk module berfase |
 | **psm-develop** | Tambah fungsi e-commerce ke module existing tanpa regresi | `/psm-develop <module>` | module + fungsi baru |
 | **psm-cross-version** | Buat module existing kompatibel 1.7/8/9 sekaligus | `/psm-cross-version <module>` | module cross-version + `.psm-cross-plan.md` |
 | **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas, plus ramping code mati & usang | `/psm-optimize <module>` | module teroptimasi + metrik sebelum/sesudah |
@@ -240,6 +240,15 @@ Rencananya divalidasi terhadap inventaris nyata sebelum ditampilkan: hook yang s
      dan memberi perintah siap salin: /psm-develop modules/ps_banner
 ```
 
+**Roadmap untuk module besar.** Pekerjaan yang lebih dari satu siklus dibagi jadi fase di `<module-path>/.psm-roadmap.md`, sesudah kamu setujui pembagiannya. Tiap fase = satu rencana, satu validate, satu commit, dan module tetap jalan di akhirnya. Sejak itu psm-plan dan psm-develop menutup run dengan posisi dan perintah siap salin:
+
+```
+3 dari 10 fase selesai. Berikutnya: rencanakan Fase 4, Diskon.
+/psm-plan modules/ps_banner — phase 4: Discounts
+```
+
+`/psm-develop <module>` tanpa menyebut fungsi langsung mengambil fase berikutnya. "Sampai mana?" dan "selanjutnya apa?" dijawab dari file itu di sesi mana pun, juga lewat psm-agent-expert. Fase hanya bisa ditandai selesai bila fungsinya memang `diterapkan` di rencana. Melihatnya sendiri: `uv run .claude/skills/psm-develop/scripts/ps-roadmap.py status modules/ps_banner`. Punya dokumen fase buatan sendiri? psm-plan membuat roadmap yang menunjuk ke sana, isinya tak disalin. Aturannya: `psm-develop/references/roadmap.md`.
+
 **Hasil:** pasangan artefak `<module-path>/.psm-develop-plan.md` (naratif untuk kamu) + `.psm-develop-plan.json` (terstruktur untuk skrip). psm-develop melanjutkan dari keduanya lewat mekanisme resume-nya, tanpa modifikasi.
 
 ---
@@ -433,7 +442,8 @@ psm-module-context <module>  # (sekali) endapkan konvensi & keputusan module
         ↓
 psm-ideate <module>          # gali lima arah → backlog .psm-ideas.md
         ↓ (ide berstatus `dipilih`)
-psm-plan <module>            # rancang + validasi rencana → BERHENTI
+psm-plan <module>            # (module besar: bagi jadi fase → .psm-roadmap.md)
+                             # rancang + validasi rencana → BERHENTI
         ↓ (pasangan artefak rencana)
 psm-develop <module>         # resume dari rencana → terapkan
         ↓
@@ -480,6 +490,7 @@ Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting.
 | `ps-module-context.py` | `psm-module-context` | `psm-scaffold`, `psm-ideate`, `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize`, `psm-validate` | `init`/`note`/`reconcile` atas profil per-module. Tiap workflow mencatat **satu baris** per run. |
 | `ps-static-scan.py` | `psm-validate` | `psm-plan`, `psm-develop`, `psm-cross-version` | Lapis 1. Dipakai sebagai **baseline** sebelum menyentuh file — supaya error pra-eksisting tak salah dituduhkan ke perubahan run ini. |
 | `ps-idea-backlog.py` | `psm-ideate` | `psm-plan` | Membaca ide berstatus `dipilih` sebagai masukan rencana. |
+| `ps-roadmap.py` | `psm-develop` | `psm-plan`, `psm-agent-expert` | Posisi di roadmap ("3 dari 10"), fase berikutnya dan perintahnya; menandai fase. |
 | `ps-plan-archive.py` | `psm-develop` | `psm-plan`, `psm-cross-version`, `psm-optimize` | Memindah siklus rencana yang sudah tertutup ke `.archive.md`/`.json` supaya rencana aktif tak membengkak. |
 | `review-round.py` | `psm-review-loop` | `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize` | `reviewed` (perlu review lagi?) dan `approve` (catat persetujuanmu atas isi persis rencana). |
 | `ps-fact-probe.py` | `psm-validate` | `psm-plan`, `psm-develop` | Menguji fakta rencana di core asli sebelum review. |
@@ -500,6 +511,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 |---|---|---|---|
 | `<module>/.psm-ideas.md` | `psm-ideate` | `psm-plan` | Backlog ide. Hanya yang berstatus `dipilih` yang menyeberang. |
 | `<module>/.psm-develop-plan.md` + `.json` | `psm-plan` *dan* `psm-develop` | keduanya + `psm-module-context` | Kontrak bersama — namanya sengaja berprefix `psm-develop` meski psm-plan yang biasanya melahirkannya. psm-plan menulis status `direncanakan`; psm-develop yang mengubahnya jadi `diterapkan`. |
+| `<module>/.psm-roadmap.md` | `psm-plan` (isi), `psm-develop` (status fase) | keduanya + `psm-agent-expert` | Fase module besar dan posisinya. `ps-roadmap.py` menghitung "3 dari 10" dan memberi perintah berikutnya; `done` ditolak tanpa bukti di rencana. |
 | `_bmad/psm/memory/projects/<module>.md` | `psm-module-context` (+ satu baris dari tiap workflow) | **semua** workflow & agent-expert | Memori lintas sesi: konvensi, keputusan, jurnal. |
 | `_bmad/psm/memory/tech/` + `ecommerce/` | `psm-agent-expert` | semua workflow | Knowledge base bersama. |
 | `_bmad/psm/memory/project-index.md` + file yang didaftarnya | `psm-agent-expert` | semua workflow kecuali `psm-module-context` (di `psm-validate` juga peninjau Lapis 3; di `psm-review-loop` lensa implementer) | Pengetahuan khusus project di luar bibit (mis. sistem luar yang dihubungkan module, fakta toko live). |
@@ -560,9 +572,9 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-scaffold/          # + ps-scaffold.py (generator kerangka)
   psm-ideate/            # + ps-idea-backlog.py (backlog ide per-module + sync ke rencana)
   psm-plan/              # perencanaan tanpa apply; artefak dilanjutkan psm-develop
-  psm-develop/           # + ps-module-inventory.py, ps-plan-archive.py,
+  psm-develop/           # + ps-module-inventory.py, ps-plan-archive.py, ps-roadmap.py (fase & posisi),
                          #   ps-parallel.py (worktree per fungsi), ps-snapshot.py (snapshot validate di latar),
-                         #   references/ecommerce-function-catalog.md, plan-facts.md
+                         #   references/ecommerce-function-catalog.md, plan-facts.md, roadmap.md
   psm-optimize/          # + ps-hotspot-scan.py, ps-dead-code.py, references/optimization-catalog.md,
                          #   perf-probes.md, lean-code.md
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)

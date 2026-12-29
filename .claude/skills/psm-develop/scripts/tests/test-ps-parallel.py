@@ -993,7 +993,17 @@ def test_merge_bookkeeping():
                         {"date": "2026-02-01T10:00", "label": slug, "plan": ".psm-develop-plan.md",
                          "items": [{"function": f"Lama {slug}"}]}]}, indent=1) + "\n",
                     f"{REL}/.psm-plan-facts.json": json.dumps([
-                        {"id": f"fakta-{slug}", "claim": slug, "probe": {"sh": "true"}, "expect": ""}]) + "\n"}
+                        {"id": f"fakta-{slug}", "claim": slug, "probe": {"sh": "true"}, "expect": ""}]) + "\n",
+                    f"{REL}/.psm-roadmap.md": roadmap(slug)}
+
+        def roadmap(done=None):
+            phases = [(1, "qr"), (2, "cron"), (3, "later"), *([(f"3{done[0]}", f"follow-up of {done}")] if done else [])]
+            return "# Roadmap\n\n" + "\n".join(
+                f"## Phase {n} — {s} <!-- psm:phase {n} -->\nStatus: {'done' if s == done else 'open'}\n"
+                for n, s in phases)
+        (root / REL / ".psm-roadmap.md").write_text(roadmap(), encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "roadmap")
         feature(root, "psm/mymod/qr", "QR", "qr")
         commit_on(root, "psm/mymod/qr", extra("qr"))
         feature(root, "psm/mymod/cron", "Pengingat", "cron", hooks=("actionCronJob",))
@@ -1008,6 +1018,10 @@ def test_merge_bookkeeping():
                     and archive.index("Lama qr") < archive.index("Lama cron")
                     and [a["label"] for a in json.loads(read(root, f"{REL}/.psm-develop-plan.archive.json"))["archives"]] == ["qr", "cron"]
                     and [f["id"] for f in json.loads(read(root, f"{REL}/.psm-plan-facts.json"))] == ["fakta-qr", "fakta-cron"])
+        roadmap_text = read(root, f"{REL}/.psm-roadmap.md")
+        ok &= check("roadmap: phases finished and added by each branch are all kept",
+                    f"{REL}/.psm-roadmap.md" in out["resolved"] and roadmap_text.count("Status: done") == 2
+                    and "follow-up of qr" in roadmap_text and "follow-up of cron" in roadmap_text)
     with tempfile.TemporaryDirectory() as td:
         root = make_repo(td)
         feature(root, "psm/mymod/qr", "QR", "qr", base_section="banner diubah oleh qr", multistore="ya")

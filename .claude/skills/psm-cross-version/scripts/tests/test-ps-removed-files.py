@@ -61,7 +61,8 @@ def main():
         write(mdir / "controllers/front/address.php", "v1")
         write(mdir / "override/classes/Cart.php", "<?php class Cart extends CartCore {}")
         write(mdir / "views/js/old.js", "js")
-        write(mdir / ".psm-cross-plan.md", "rencana")
+        for name in (".psm-cross-plan.md", ".psm-roadmap.md", ".psm-plan-facts.json"):
+            write(mdir / name, "rencana")
         sh(repo, "add", "-A")
         sh(repo, "commit", "-q", "-m", "v1")
         write(mdir / "controllers/front/address.php", "v1.1")   # versi historis kedua
@@ -73,6 +74,8 @@ def main():
         (mdir / "controllers/front/address.php").unlink()
         (mdir / "override/classes/Cart.php").unlink()
         (mdir / "views/js/old.js").unlink()
+        for name in (".psm-cross-plan.md", ".psm-roadmap.md", ".psm-plan-facts.json"):
+            (mdir / name).unlink()
         write(mdir / "mymod.php", "<?php class MyMod { function __construct() { $this->version = '2.0.0'; } }")
         write(mdir / "upgrade/upgrade-1.5.0.php", "<?php")
 
@@ -81,8 +84,8 @@ def main():
         ok &= check("tiga file dibuang terdeteksi (module di subfolder repo)",
                     set(got) == {"controllers/front/address.php", "override/classes/Cart.php",
                                  "views/js/old.js"})
-        ok &= check("artefak kerja (.psm-cross-plan.md) tak dianggap file sisa",
-                    ".psm-cross-plan.md" not in got)
+        ok &= check("psm's own files (.psm-*) are never leftovers in a shop, also after they were deleted",
+                    not any(path.startswith(".psm-") for path in got))
         addr = got.get("controllers/front/address.php", {})
         ok &= check("md5 memuat KEDUA versi historis front controller",
                     sorted(addr.get("md5", [])) == sorted([md5("v1"), md5("v1.1")]))

@@ -44,8 +44,8 @@ from pathlib import Path, PurePosixPath
 
 # Artefak kerja & metadata yang tak pernah dikapalkan ke toko — bukan "file sisa".
 IGNORED_PARTS = {".git", "__pycache__", "node_modules", ".idea", ".vscode"}
-IGNORED_NAMES = {".DS_Store", "Thumbs.db", ".psm-cross-plan.md", ".psm-develop-plan.md",
-                 ".psm-develop-plan.json", ".memlog.md"}
+IGNORED_NAMES = {".DS_Store", "Thumbs.db", ".memlog.md"}
+IGNORED_PREFIX = ".psm-"  # plans, archives, facts, ideas, roadmap: files of the psm skills
 
 # Folder pengembangan: biasanya tak dikapalkan, jadi tak pernah jadi sisa di toko. Tetap
 # dilaporkan (bisa saja ikut ter-zip) tapi dengan kategori sendiri supaya tak membesarkan risiko.
@@ -60,7 +60,8 @@ VERSION_RE = re.compile(r"""\$this->version\s*=\s*['"]([^'"]+)['"]""")
 
 def ignored(rel):
     p = PurePosixPath(rel)
-    return p.name in IGNORED_NAMES or any(part in IGNORED_PARTS for part in p.parts)
+    return (p.name in IGNORED_NAMES or p.name.startswith(IGNORED_PREFIX)
+            or any(part in IGNORED_PARTS for part in p.parts))
 
 
 def categorize(rel):
