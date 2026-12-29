@@ -373,6 +373,14 @@ Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tida
 
 > **Sebut versi minor.** Sejak 2026-07-30 aturan bisa khas-minor (mis. theme di-hardcode = error di 9.1 karena instalasi baru 9.1 default ke Hummingbird). Aturan itu hanya menyala bila target menyebut minornya: pakai `9.1`, bukan `9`. Target telanjang melewatinya dan melaporkannya sebagai `minor_rules_skipped` → Lapis 1 tak konklusif → `ready` jatuh.
 
+**ZIP rilis.** psm-validate menilai folder module, sedangkan toko menerima ZIP. Minta "buat ZIP rilis" (atau terima tawarannya sesudah validate mode rilis lolos), maka `ps-release-zip.py`:
+
+1. merakit ZIP dari commit terakhir, dengan aturan `export-ignore` yang sama seperti CI yang memakai `git archive`, ditambah `.zipignore` dan daftar tetap (`tests/`, `.psm-*`, `.memlog.md`, file alat);
+2. menolak bila ada file yang diuji tetapi belum di-commit, versi yang tak sama di `config.xml`/`upgrade/`, versi yang sudah pernah dirilis dengan isi lain, kunci rahasia, atau paket pengembangan di `vendor/`;
+3. memasang module **dari ZIP itu** di toko bersih tiap versi target.
+
+Nama `<module>-<versi>.zip` (+ `.sha256`) hanya diberikan bila semuanya terbukti dan vonis rilisnya masih segar; selain itu `-draft`. Hasilnya di `_bmad-output/psm-release/`. Tag, push, dan unggah tetap menunggu perintahmu. Aturannya: `references/release-zip.md`.
+
 **Hasil:** JSON per versi di `psm_reports_dir` + ringkasan yang bisa ditindaklanjuti. Dipanggil otomatis sebagai gerbang mutu oleh scaffold, develop, cross-version, dan optimize.
 
 ---
@@ -565,7 +573,8 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-validate/          # 5 lapis: ps-static-scan.py + assets/ps-rules.json, ps-flashlight-run.py,
                          #   ps-e2e-run.py, ps-scenario-run.py; orkestrasi ps-plan-layers.py,
                          #   ps-run-layer.py, ps-watch.py, ps-wrap-up.py, ps-aggregate.py;
-                         #   ps-spec-lint.py, ps-fact-probe.py, ps-perf-probe.py, ps-verdict-fresh.py;
+                         #   ps-spec-lint.py, ps-fact-probe.py, ps-perf-probe.py, ps-verdict-fresh.py,
+                         #   ps-release-zip.py (ZIP rilis);
                          #   references/caller-contract.md (kontrak skill pemanggil)
   psm-cross-version/     # + references/version-safe-patterns.md, core-api-traps.md,
                          #   upgrade-cleanup.md; scripts/ps-removed-files.py

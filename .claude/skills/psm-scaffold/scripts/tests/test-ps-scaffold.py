@@ -55,6 +55,11 @@ def main():
         main_src = (mod / "ps_mybanner.php").read_text()
         ok &= check("ps_versions_compliancy = ada", "ps_versions_compliancy =" in main_src)
         ok &= check("guard _PS_VERSION_", "_PS_VERSION_" in main_src)
+        ok &= check("main class equals the module name apart from case (else PrestaShop cannot install it)",
+                    "class Ps_Mybanner extends Module" in main_src and res["class"] == "Ps_Mybanner"
+                    and res["class"].lower() == "ps_mybanner")
+        ok &= check("translation domain without the ps_ prefix and underscores",
+                    main_src.count("'Modules.Mybanner.Admin'") == 2 and "PsMybanner.Admin" not in main_src)
 
         # BUKTI INTI: lolos ps-static-scan di 3 versi
         if SCAN.is_file():

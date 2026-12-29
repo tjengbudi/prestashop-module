@@ -60,6 +60,12 @@ why = "Menguji tiap versi dan browser terkonfigurasi; bukan bmad-qa-generate-e2e
 
 [[routes]]
 kind = "intent"
+when = "Membuat ZIP rilis module"
+recommend = "psm-validate"
+why = "Merakit ZIP dari commit terakhir, memeriksa isinya, dan memasangnya di tiap versi target sebelum disebut rilis."
+
+[[routes]]
+kind = "intent"
 when = "Review spec atau rencana berulang sampai bersih"
 recommend = "psm-review-loop"
 why = "Sudah menjalankan lensa adversarial dan edge-case; bukan bmad-review pada dokumen yang sama."

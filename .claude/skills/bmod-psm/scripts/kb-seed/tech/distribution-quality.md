@@ -577,6 +577,9 @@ autoindex prestashop:add:index "build/$NAME"        # prestashop/autoindex, inst
 unzip -Z1 "build/$NAME.zip" | grep -cx "$NAME/$NAME.php"   # must print 1
 ```
 
+psm does this with `ps-release-zip.py` (psm-validate, `references/release-zip.md`): it builds from the
+last commit, checks the content and installs the ZIP in every target version.
+
 Then verify the artifact, not the working copy: unzip it into a clean shop of each target version and
 install from there → [[flashlight]].
 

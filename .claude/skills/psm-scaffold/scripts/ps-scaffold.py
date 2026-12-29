@@ -38,8 +38,20 @@ exit;
 
 
 def to_class_name(module_name):
-    """ps_mymodule -> PsMymodule (PascalCase nama kelas main file)."""
+    """ps_mymodule -> PsMymodule: namespace and display name, not the main class."""
     return "".join(part.capitalize() for part in re.split(r"[_\-]", module_name) if part)
+
+
+def to_main_class(module_name):
+    """ps_mymodule -> Ps_Mymodule. PrestaShop loads the class whose name equals the module name, upper
+    and lower case aside (Module::coreLoadModule), so the underscores must stay: with `PsMymodule` the
+    module cannot be installed on any version."""
+    return "_".join(part.capitalize() for part in module_name.split("_"))
+
+
+def to_domain_name(module_name):
+    """ps_mymodule -> Mymodule, my_module -> Mymodule: the module part of a translation domain."""
+    return re.sub(r"^ps_", "", module_name).replace("_", "").capitalize()
 
 
 def version_key(v):
@@ -62,7 +74,8 @@ def compliancy_from_targets(raw):
     return ".".join(low), f"{version_key(versions[-1])[0]}.99.99", versions
 
 
-def main_file_php(module_name, class_name, author, display_name, ps_min, ps_max):
+def main_file_php(module_name, author, display_name, ps_min, ps_max):
+    domain = to_domain_name(module_name)
     # Namespace dipakai via composer (PSR-4), bukan di main file.
     return f"""<?php
 /**
@@ -73,7 +86,7 @@ if (!defined('_PS_VERSION_')) {{
     exit;
 }}
 
-class {class_name} extends Module
+class {to_main_class(module_name)} extends Module
 {{
     public function __construct()
     {{
@@ -88,8 +101,8 @@ class {class_name} extends Module
 
         parent::__construct();
 
-        $this->displayName = $this->trans('{display_name}', [], 'Modules.{class_name}.Admin');
-        $this->description = $this->trans('Module {display_name}.', [], 'Modules.{class_name}.Admin');
+        $this->displayName = $this->trans('{display_name}', [], 'Modules.{domain}.Admin');
+        $this->description = $this->trans('Module {display_name}.', [], 'Modules.{domain}.Admin');
     }}
 
     public function install()
@@ -176,7 +189,7 @@ def main():
 
     php_require = php_require_for(args.ps_min)
     files = {
-        module_dir / f"{name}.php": main_file_php(name, class_name, args.author, display_name, args.ps_min, args.ps_max),
+        module_dir / f"{name}.php": main_file_php(name, args.author, display_name, args.ps_min, args.ps_max),
         module_dir / "composer.json": composer_json(name, namespace, args.author, php_require),
     }
     for path, content in files.items():
@@ -188,7 +201,7 @@ def main():
         (d / "index.php").write_text(INDEX_PHP, encoding="utf-8")
 
     result = {
-        "module": name, "class": class_name, "namespace": namespace,
+        "module": name, "class": to_main_class(name), "namespace": namespace,
         "path": str(module_dir), "php_require": php_require,
         "ps_compliancy": {"min": args.ps_min, "max": args.ps_max},
         "target_versions": targets,

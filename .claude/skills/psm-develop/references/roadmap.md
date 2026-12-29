@@ -38,7 +38,8 @@ tak jelas dari dokumen dan kodenya.
 - `Depends:` hanya untuk fase yang sudah diperiksa: `none` atau nomor fase yang benar-benar dibutuhkan. Tanpa
   baris itu fase dianggap butuh semua fase sebelumnya.
 - **Fase terakhir = perbaikan & rilis**: warning **nanti** yang terkumpul
-  (`<skills-dir>/psm-validate/references/failure-routing.md` > Warning) dan validate mode rilis. Fase lain
+  (`<skills-dir>/psm-validate/references/failure-routing.md` > Warning) validate mode rilis, dan ZIP rilis
+  (`<skills-dir>/psm-validate/references/release-zip.md`). Fase lain
   ditutup dengan validate harian; jangan menawarkan rilis di tiap akhir fase, kecuali Budi memintanya.
 
 Tampilkan pembagiannya ke Budi sebagai tabel (nomor, nama, yang bisa ia lihat sesudahnya) dan minta
@@ -77,7 +78,7 @@ kode `/psm-plan modules/mymodule — phase 4: Discounts`.
 
 `also_ready` tak kosong → satu kalimat tambahan: fase itu tak menunggu apa pun, jadi bisa direncanakan sekarang
 atau dikerjakan paralel (`references/parallel.md`). `step: release` → sebut bahwa semua fase selesai; bila
-validate mode rilis juga sudah lolos, katakan roadmap-nya tuntas dan jangan memberi perintah.
+validate mode rilis dan ZIP rilisnya juga sudah jadi, katakan roadmap-nya tuntas dan jangan memberi perintah.
 
 ## Menjawab "sampai mana" dan "selanjutnya apa"
 
