@@ -2712,7 +2712,8 @@ def adversarial_status(reports_dir, module_name, requested, src_mtime, rel, laye
     entry.update(mode=mode, delta=delta, delta_reason=why)
     # Ronde DELTA (baru di-spawn atau lensanya masih bekerja): Lapis 2/5 versi tuan rumah boleh
     # jalan bersamaan dengan lensa; E2E & versi lain tetap menunggu. Delta = tambalan kecil atas
-    # isi yang sudah ditinjau, peluang lensa memaksa tambalan rendah; ronde penuh tetap serial.
+    # isi yang sudah ditinjau, peluang lensa memaksa tambalan rendah; di ronde penuh
+    # hanya Lapis 2 (entri pertama `host_layers`) yang boleh; Lapis 5 menunggu lensa.
     # Inferensi lensa memakai model lokal di mesin lain, jadi container tak memperlambatnya.
     entry["docker_concurrent"] = mode == "delta"
     if delta and delta.get("cross_session"):
@@ -2780,8 +2781,13 @@ def build_next_commands(ctx, per_version, tier, adversarial):
     (flag eksplisit: tag_map, extra_tag_map, rules, extra_rules, browsers), requested,
     cfg_versions, host. Lapis 1 = satu pass `--per-version` atas SEMUA versi terkonfigurasi
     (per-versi + kanonik). Lapis 2/5 basi: perintah versi tuan rumah (`host_layers`) dan
-    perintah versi lain (`other_layers`): versi yang Lapis 2 DAN 5-nya basi dapat satu run gabungan
-    `flashlight,scenario` (satu container), sisanya satu perintah per lapis; masing-masing dengan `watch`.
+    perintah versi lain (`other_layers`). Tiap entri membawa `watch`-nya sendiri.
+    Host version: one entry per layer, Layer 2 first, run in that order. A phpstan error in a test
+    fixture used to surface only after 150+ sharded scenarios had run (carousel, Dec 2026: 7
+    times); on its own Layer 2 answers in a minute or two and may run beside the lenses. The price
+    is one extra boot (~60 s). `host_watch` = the watch of the entry that runs first.
+    Other versions: Layer 2 and 5 both stale -> one combined run `flashlight,scenario` (one
+    container); by then the host version has already proven the content.
     `e2e` = langkah tier plan ini (null bila `e2e_cells_arg` null); flag interaktif-saja
     (`--scenarios-from-failed`, `--warm`, `--screenshot-dir`) hilang dengan `--headless`.
     """
@@ -2807,10 +2813,12 @@ def build_next_commands(ctx, per_version, tier, adversarial):
                           "--reports-dir", r, "--per-version", *common, *_rule_flags(ex))
                      if stale_static else None)
 
-    def layer_cmds(versions):
+    def layer_cmds(versions, combine=True):
         # Versi yang Lapis 2 DAN 5-nya basi -> satu run gabungan `flashlight,scenario` (satu
         # container per versi; log kemajuannya = log `flashlight`). Sisanya satu perintah per lapis.
-        both = [v for v in versions if all(x in per_version[v]["rerun"] for x in DOCKER_RUN_LAYERS)]
+        # combine=False (host version): never combined, Layer 2 comes first in the list.
+        both = [v for v in versions if combine
+                and all(x in per_version[v]["rerun"] for x in DOCKER_RUN_LAYERS)]
         groups = [(COMBINED_RUN_LAYER, both)] + [
             (layer, [v for v in versions if layer in per_version[v]["rerun"] and v not in both])
             for layer in DOCKER_RUN_LAYERS]
@@ -2825,16 +2833,18 @@ def build_next_commands(ctx, per_version, tier, adversarial):
                          ((per_version[v].get("layers") or {}).get("scenario") or {})
                          .get("scenario_reuse")
                          for v in vers) else [])
-            cmds.append({"layer": layer, "versions": vers,
+            log_layer = "flashlight" if layer == COMBINED_RUN_LAYER else layer
+            own = [(log_layer, v) for v in vers]
+            cmds.append({"layer": layer, "versions": vers, "watch": _watch_cmd(r, m, own),
                          "cmd": _cmd("ps-run-layer.py", "--layer", layer, "--module", m,
                                      "--versions", ",".join(vers), "--reports-dir", r,
                                      "--per-version", *reuse, *common,
                                      *(["--", *tags] if tags else []))})
-            log_layer = "flashlight" if layer == COMBINED_RUN_LAYER else layer
-            pairs += [(log_layer, v) for v in vers]
+            pairs += own
         return cmds, _watch_cmd(r, m, pairs)
 
-    out["host_layers"], out["host_watch"] = layer_cmds([host] if host in per_version else [])
+    out["host_layers"], _all = layer_cmds([host] if host in per_version else [], combine=False)
+    out["host_watch"] = out["host_layers"][0]["watch"] if out["host_layers"] else None
     out["other_layers"], out["other_watch"] = layer_cmds([v for v in per_version if v != host])
 
     cells = tier.get("e2e_cells_arg")

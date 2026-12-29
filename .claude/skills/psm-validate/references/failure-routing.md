@@ -33,8 +33,16 @@ Temuan `severity: warning` (Lapis 1, 2, 3) tidak dirute, tidak ditambal di jalur
 Yang dilakukan dengan warning:
 
 - Catat ke `<plan>`: `uv run <skills-dir>/psm-validate/scripts/ps-warning-notes.py <module-path> --reports-dir <psm_reports_dir> --plan <plan>` sesudah wrap-up. Skrip mengganti utuh seksi `Warning validate` (membuatnya bila belum ada) dengan daftar warning vonis terakhir — satu baris per temuan: id, lokasi, kalimat pertama pesannya, lapis. Jangan menulis atau menambal seksi itu dengan tangan, dan jangan mempertahankan baris lama: lensa Lapis 3 memberi id baru untuk cacat yang sama di tiap run, jadi daftar yang diakumulasi membengkak dan tanda "tak muncul lagi" menyesatkan (bankwire 2026-12-23). Riwayatnya ada di file vonis berstempel waktu dan di git. Seksi ini catatan hasil, bukan revisi rencana: ditulis juga pada rencana yang sudah disetujui dan diterapkan, dan sesudah merge kerja paralel (atas hasil gabungan). Hash persetujuan yang bergeser karenanya dicatat sebagai `carried over` menurut `<skills-dir>/psm-review-loop/references/callers.md` > Wording-only revisions — hanya bila `reviewed` sebelum penulisan ber-status `clean` atau `approved`; status lain tak mencatat apa pun — bukan diulang lewat review loop.
-- Sebutkan jumlah dan daftarnya di ringkasan ke Budi sebagai backlog, terpisah dari kegagalan.
+- **Pilah jadi dua kelompok**, dengan membaca temuannya, bukan dari nama lensanya:
+  - **sekarang** — bisa terjadi di toko biasa dan akibatnya nyata: uang (harga, diskon, total, stok, pesanan), keamanan (akses, token, data yang bocor), atau data toko yang hilang atau rusak;
+  - **nanti** — selebihnya: performa, tampilan, kasus tepi yang langka, saran phpstan. Ragu → nanti, dan sebutkan ragunya.
+- Sebutkan keduanya di ringkasan ke Budi, terpisah dari kegagalan: tiap warning **sekarang** satu baris berisi akibatnya bagi toko; **nanti** cukup jumlahnya dan tempat daftarnya. Sebut trennya dari `previous` → `warnings` keluaran `ps-warning-notes.py`.
 - Memperbaikinya adalah keputusan Budi: diambil sebagai item baru skill pemanggil (rencana, persetujuan), bukan tambalan jalur cepat. Headless: tak pernah ditambal; daftarnya ikut kembalian.
+- **Tawarkan sekali, sebagai satu paket.** Semua warning **sekarang** ditawarkan sebagai satu item perbaikan: satu rencana, satu persetujuan, satu validate. Kelompok **nanti** tak ditawarkan di sini; saran bawaannya: lanjut ke pekerjaan berikutnya.
+- **Tanpa ronde kedua.** Warning yang baru muncul dari validate sebuah paket perbaikan warning masuk **nanti**; hanya yang tergolong **sekarang** yang disebut lagi, satu per satu. Memperbaiki warning melahirkan warning baru: prestawp 2026-12-29, tujuh dari sepuluh validate penuh hari itu hanya untuk perbaikan, jumlahnya 7 → 5 → 7 → 4 tanpa satu pun error.
+- **Nanti dibereskan di akhir fase**: ditawarkan sebagai satu paket sebelum validate mode rilis, atau saat Budi memintanya.
+- Budi meminta semua warning diperbaiki di tengah fase → sebutkan sekali tren itu dan saran di atas, lalu ikuti jawabannya. Jangan mengulang saran yang sama di permintaan berikutnya dalam sesi itu.
+- Catat pilahannya satu baris memlog (`--type event`): `warning triage: now=<id, …|-> later=<jumlah> previous=<jumlah|-> repair-package=<yes|no>` (`repair-package` = vonis ini milik paket perbaikan warning). Baris itulah yang dibaca sesi berikutnya untuk aturan tanpa ronde kedua.
 
 Satu pengecualian: warning yang terbukti menyebabkan sebuah kegagalan (error/sel gagal) ikut dirute bersama kegagalan itu.
 

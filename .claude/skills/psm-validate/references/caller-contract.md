@@ -28,8 +28,8 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    terbaca (skill absen, crash, non-JSON) → jangan tafsir "tak ada error" sebagai hijau. Tulis
    kondisinya ke rencana dan serahkan (headless: `gagal`).
 5. **Rute per kelas kegagalan.** Sebelum menyentuh rencana, klasifikasikan tiap kegagalan baru
-   (yang menjatuhkan `pass`/`ready`; `warning` bukan kegagalan — dicatat sebagai backlog, tak
-   ditambal, `failure-routing.md` > Warning) sebagai `infra`, `spec`, `kode`, atau `desain` dan ikuti jalurnya persis menurut
+   (yang menjatuhkan `pass`/`ready`; `warning` bukan kegagalan — dicatat, dipilah **sekarang** /
+   **nanti**, dan ditawarkan paling banyak sekali, `failure-routing.md` > Warning) sebagai `infra`, `spec`, `kode`, atau `desain` dan ikuti jalurnya persis menurut
    `references/failure-routing.md` (dengan `<plan>`/`<by>` skill pemanggil). Hanya `desain` yang
    kembali ke jalur rancang-ulang skill pemanggil dan dihitung `verify_attempts`; jalur cepat
    (`infra`, `spec`, `kode`) jalan tanpa review loop dan tanpa gerbang persetujuan selama perilaku
@@ -53,3 +53,22 @@ apa yang dibandingkan — tetap di bagian Verifikasi skill itu; yang di sini sam
    membuktikan apa pun tentang folder kerja — `pass`-nya bukan lolos, `ready`-nya selalu false,
    buktinya tak dipakai ulang, dan ia tak pernah ditulis ke rencana atau konteks module sebagai
    status. Status module tetap hanya dari vonis penuh atas isi sekarang (butir 2 dan 7).
+9. **Satu pertanyaan penutup untuk commit dan merge** (keputusan Budi 2026-12-29). Sesudah lolos dan
+   vonisnya segar (butir 7), tanyakan sekali, dengan pilihan: **commit lalu merge ke `<garis utama>`**,
+   **commit saja**, atau **belum**. Satu jawaban berlaku untuk keduanya; jangan bertanya lagi di
+   antaranya. Pilihan merge ditawarkan hanya bila semua ini benar, selain itu tawarkan commit saja dan
+   sebut sebabnya dalam satu kalimat:
+   - `ready` true di tiap versi target, dan sesi ini bukan sesi paralel (`own` null di
+     `ps-parallel.py check`; branch paralel digabung menurut psm-develop `references/parallel.md`);
+   - branch sekarang bukan garis utama. Garis utama = `git symbolic-ref --short
+     refs/remotes/origin/HEAD` tanpa `origin/`; tak ada remote → `main`, lalu `master`; tetap tak jelas
+     → jangan menebak, tawarkan commit saja;
+   - garis utama tak punya commit yang belum ada di branch ini (`git merge-base --is-ancestor
+     <garis utama> HEAD`). Kalau punya, hasil gabungannya isi baru yang belum divonis.
+
+   Commit dulu (pesan menyebut apa yang ditambah; warning **nanti** tak menahannya), lalu
+   `git fetch . HEAD:<garis utama>`: memajukan garis utama tanpa berpindah branch, dan git sendiri
+   menolaknya bila bukan fast-forward atau garis utama sedang dibuka di worktree lain — sampaikan
+   penolakan itu apa adanya, jangan memaksanya. Isinya sama persis dengan yang divonis, jadi tak
+   perlu validate ulang. Push tak pernah ikut: hanya atas permintaan Budi. Jawaban itu berlaku untuk
+   run ini saja. Headless: jangan commit dan jangan merge.

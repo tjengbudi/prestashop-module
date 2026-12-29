@@ -32,8 +32,8 @@ menolak (exit 2) bila `<psm_reports_dir>/psm-config.json` ada tapi `--config` ta
 | `plan` | plan cakupan-run berikutnya (menyematkan `--host <host>`) |
 | `host` | versi tuan rumah yang dipakai perintah di bawah |
 | `static` | Lapis 1 satu pass `--per-version` atas semua versi terkonfigurasi (file per-versi + kanonik); null = segar |
-| `host_layers` / `host_watch` | Lapis 2/5 basi versi tuan rumah — keduanya basi → satu run gabungan `--layer flashlight,scenario` (satu container per versi, tiap lapis tetap menulis file buktinya sendiri; log = log `flashlight`), satu saja basi → perintah lapis itu + satu `ps-watch.py` |
-| `other_layers` / `other_watch` | sama, atas versi lain (`--versions` semua versi itu) + watch |
+| `host_layers` / `host_watch` | Lapis 2/5 basi versi tuan rumah: satu entri per lapis, **Lapis 2 dulu**, dijalankan berurutan; tiap entri membawa `watch`-nya sendiri (`host_watch` = watch entri pertama) |
+| `other_layers` / `other_watch` | Lapis 2/5 basi versi lain — keduanya basi → satu run gabungan `--layer flashlight,scenario` (satu container per versi, tiap lapis tetap menulis file buktinya sendiri; log = log `flashlight`), satu saja basi → perintah lapis itu (`--versions` semua versi itu) + watch |
 | `e2e` | `{cmd, watch}` langkah tier plan ini; null = tak ada run |
 | `spec_lint`, `lenses_merge`, `wrap_up`, `lens_files` | cek spec, gabung Lapis 3, wrap-up, path kembalian lensa |
 | `lens_save` | `{lensa: perintah}` simpan kembalian lensa (stdin) ke `lens_files`-nya, sesudah cek bentuk & identitas |
@@ -294,13 +294,15 @@ ditemukan Lapis 3 diperbaiki sebelum bukti Docker dibayar.
    `adversarial.delta.diff_path` dan lensa meninjau diff-nya saja (`adversarial-lens.md` >
    Delegasi, Gabung 6); sebutkan mode-nya di ringkasan.
 2. Selagi lensa bekerja (tanpa meneruskan output ke mereka): `next_commands.static` dan
-   `next_commands.spec_lint`. Jangan mulai lapis Docker sebelum langkah 4 memutuskan — kecuali
-   `adversarial.docker_concurrent` true (hanya ronde **delta**): `next_commands.host_layers`
-   (Lapis 2/5 versi tuan rumah saja, beserta `host_watch`) boleh jalan bersamaan dengan lensa;
-   E2E dan Lapis 2/5 versi lain tetap menunggu langkah 4. Lensa memberi error sementara run itu
-   masih jalan → biarkan selesai lalu tambal temuan keduanya dalam satu putaran (menambal di
-   tengah run membuat hasilnya atas isi campuran); buktinya basi oleh tambalan dan plan
-   berikutnya menjadwalkannya ulang. Ronde penuh tetap serial. Cek sintaks
+   `next_commands.spec_lint`, lalu **Lapis 2 versi tuan rumah**: entri `flashlight` di
+   `next_commands.host_layers`, beserta `watch`-nya, di latar. Ia selesai dalam satu-dua menit dan
+   phpstan-nya juga menilai fixture `tests/`, jadi kesalahan di sana ketahuan sebelum skenario mana
+   pun dibayar (carousel, Des 2026: tujuh kali baru ketahuan sesudah 150+ skenario jalan). Entri
+   `scenario` (Lapis 5) menunggu langkah 4, kecuali `adversarial.docker_concurrent` true (hanya ronde
+   **delta**) dan Lapis 2 sudah bersih; E2E dan versi lain selalu menunggu langkah 4. Temuan Lapis 2
+   atau lensa tak ditambal selagi yang lain masih jalan: tunggu keduanya, gabung lensa dulu (langkah
+   3), lalu tambal semuanya dalam satu putaran (menambal di tengah run membuat hasilnya atas isi
+   campuran); buktinya basi oleh tambalan dan plan berikutnya menjadwalkannya ulang. Cek sintaks
    PHP cepat sesudah tambalan: host bisa tak punya `php` (atau versinya lain) — pakai image versi target,
    `docker run --rm --entrypoint php -v <module-path>:/m:ro prestashop/prestashop-flashlight:<tag> -l /m/<file>`
    (`<tag>` dari tag map config untuk versi itu); Lapis 2 tetap penentunya.
@@ -332,12 +334,14 @@ Tiap iterasi: satu plan (`next_commands.plan`), lalu jalankan yang basi. Error p
 diperbaiki **per versi** (dari `per_version[V]`), tapi run versi-versi itu tumpang-tindih:
 
 1. **Lapis 1** basi di versi mana pun → `next_commands.static` (sekali, semua versi).
-2. **Tuan rumah H belum bersih** → jalankan tiap perintah `next_commands.host_layers` di latar
-   (Lapis 2+5 H basi bersama = satu run gabungan, satu container) + `host_watch`; sesudah `ALL-DONE`, plan lagi. H tak
+2. **Tuan rumah H belum bersih** → jalankan entri `next_commands.host_layers` di latar **berurutan**,
+   masing-masing dengan `watch`-nya: Lapis 2 dulu; ada galat → tambal, jangan mulai Lapis 5. Lapis 2
+   bersih → langsung entri `scenario` (isi module tak berubah, tak perlu plan di antaranya). Sesudah
+   entri terakhir `ALL-DONE`, plan lagi. H tak
    bersih → patch temuan pemblokir H (atau stop konvergensi), ulangi iterasi. Run yang gagal
    mencetak sebabnya di stderr, satu baris per sebab: `GAGAL <lapis> <versi>: …` (error phpstan
    + 3 pesan pertama, skenario gagal + langkah pertamanya, galat) — baca itu, buka file bukti
-   hanya untuk rincian; jangan merakit jq sendiri. Di run gabungan, error phpstan yang memblok
+   hanya untuk rincian; jangan merakit jq sendiri. Di run gabungan (versi lain), error phpstan yang memblok
    membuat skenario di container itu **dilewati** (Lapis 5 tak konklusif, galat `skenario
    dilewati: …`): tambalannya toh membasikan Lapis 5 atas isi itu, dan plan sesudah patch
    menjadwalkannya ulang (midtrans 2026-12-15: 29 skenario ~7,7 menit di atas 7 error phpstan).

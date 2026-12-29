@@ -237,8 +237,9 @@ mode rilis selalu penuh di review pertama sesinya. Selain itu `full` dengan `del
 bankwire 1.0.37 menjalankan 4 review penuh atas module 17 ribu baris dalam satu hari hanya karena
 tambalan kecil di antaranya; pengiriman 2026-12-15: tiap ronde psm-develop membuka sesi baru, jadi
 Lapis 3 penuh 28 menit atas diff 3 % sejak review sesi sebelumnya (delta: 5-7 menit).
-Ronde delta juga membawa `docker_concurrent: true`: Lapis 2/5 versi tuan rumah boleh jalan
-bersamaan dengan lensa (`references/run-phases.md` > Fase 0 langkah 2); ronde penuh tetap serial.
+Ronde delta juga membawa `docker_concurrent: true`: Lapis 5 versi tuan rumah pun boleh jalan
+bersamaan dengan lensa, sesudah Lapis 2-nya bersih (`references/run-phases.md` > Fase 0 langkah 2).
+Di ronde penuh hanya Lapis 2 versi tuan rumah yang boleh.
 
 Plan me-reuse adversarial (tak ada spawn) → tak ada gabung: file dan temuannya dibiarkan. Jangan
 menilai ulang, menurunkan `severity`, atau membuang temuan peninjau sesi ini — kamu penyalur,

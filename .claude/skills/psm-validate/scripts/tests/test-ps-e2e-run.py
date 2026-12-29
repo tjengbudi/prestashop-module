@@ -2635,6 +2635,110 @@ def test_viewport_actions():
     return ok
 
 
+def test_leave_page_between_scenarios():
+    """The page of the previous scenario is left before the next one plants its data."""
+    ok = True
+    print("\n[page left between scenarios]")
+    log = []
+
+    class _Shared(FakePage):
+        viewport_size = {"width": 1280, "height": 720}
+
+        def goto(self, url):
+            log.append(("goto", url))
+            if url == "about:blank" and self._handlers.get("console"):
+                # what the browser still had to say about the old page arrives during this call
+                self._handlers["console"](type("M", (), {
+                    "type": "error", "text": "late 404 of the old page",
+                    "location": {"url": "http://localhost:8000/old.png"}})())
+            return super().goto(url)
+
+        def set_viewport_size(self, size):
+            self.viewport_size = dict(size)
+            log.append(("viewport", size["width"]))
+
+    def given(_shop, entries):
+        log.append(("given", entries[0]))
+        return []
+    scs = [{"name": "one", "source": "one.json",
+            "steps": [{"action": "goto", "path": "/a"},
+                      {"action": "viewport", "width": 375, "height": 812}]},
+           {"name": "two", "source": "two.json", "given": ["UPDATE x"],
+            "steps": [{"action": "reset_console_baseline"}, {"action": "goto", "path": "/b"},
+                      {"action": "expect_no_console_error"}]},
+           {"name": "inherits", "source": "three.json", "steps": [{"action": "screenshot"},
+                                                                  {"action": "goto", "path": "/c"}]}]
+    with mock.patch.object(mod, "apply_given", given):
+        out, _a = mod._drive_page(_FakeBrowser(_Shared()), "chromium", scs,
+                                  dict(_ctx(), nav_timeout=1000))
+    urls = [x[1].rsplit("/", 1)[-1] if x[0] == "goto" else x for x in log]
+    ok &= check("order: old page left, viewport reset, `given`, then the goto of the scenario",
+                urls == ["a", ("viewport", 375), "about:blank", ("viewport", 1280),
+                         ("given", "UPDATE x"), "b", "c"])
+    ok &= check("a late console error of the old page is not charged to the next scenario",
+                out[1]["console_errors"] == [] and out[1]["results"][-1]["ok"] is True)
+    ok &= check("a scenario that does not begin with goto keeps the page it inherits",
+                urls.count("about:blank") == 1)
+
+    class _Dead(FakePage):
+        def goto(self, url):
+            if url == "about:blank":
+                raise RuntimeError("page crashed")
+            return super().goto(url)
+    out, _a = mod._drive_page(_FakeBrowser(_Dead()), "chromium", scs[:1] * 2,
+                              dict(_ctx(), nav_timeout=1000))
+    ok &= check("leaving fails -> the scenario still runs and reports for itself", len(out) == 2)
+    return ok
+
+
+def test_goto_expected_status():
+    """`goto.status`: the status the page must answer; a requested 5xx is not a finding."""
+    ok = True
+    print("\n[goto.status]")
+    sp = mod.step_problems
+    ok &= check("shape: integer 100..599 only",
+                sp({"action": "goto", "path": "/x", "status": 503}) == []
+                and all(sp({"action": "goto", "path": "/x", "status": bad})
+                        for bad in ("503", 99, 600, True, 503.0)))
+
+    def drive(status, asked=None, sink=None, raw="<html><body>closed</body></html>", retries=None):
+        pg = StatusSeqPage([status] if isinstance(status, int) else status, raw_body=raw)
+        ctx = _wired(pg)
+        step = {"action": "goto", "path": "/x"}
+        if asked is not None:
+            step["status"] = asked
+        if retries is not None:
+            step["retries"] = retries
+        ctx.update(console_sink=sink if sink is not None else [], console_base=0)
+        r = mod.run_steps(pg, [step, {"action": "expect_no_fatal"},
+                               {"action": "expect_no_console_error"}], ctx)
+        return [x["ok"] for x in r], r, pg
+    url = mod._resolve_url({"path": "/x"}, _ctx(), "fo")
+    noise = {"type": "error", "scope": "page", "source": url,
+             "text": "Failed to load resource: the server responded with a status of 503 ()"}
+    ok &= check("503 without `status` stays a finding (goto and expect_no_fatal)",
+                drive(503)[0][:2] == [False, False])
+    oks, r, _pg = drive(503, 503, [dict(noise)])
+    ok &= check("503 asked for: goto, expect_no_fatal and the browser's own status line pass",
+                oks == [True, True, True] and "diminta 503" in r[0]["message"])
+    ok &= check("any other answer fails, 200 included",
+                drive(200, 503)[0][0] is False and drive(500, 503)[0][:2] == [False, False])
+    ok &= check("asked 404 against 200 fails, against 404 passes",
+                drive(200, 404)[0][0] is False and drive(404, 404)[0][0] is True)
+    ok &= check("a fatal in the body of the requested 503 is still a finding",
+                drive(503, 503, raw="<b>Fatal error</b>: Uncaught Error: x in y.php")[0][1] is False)
+    ok &= check("other console errors of that page still block, also a 503 of another address",
+                drive(503, 503, [dict(noise, text="TypeError x")])[0][2] is False
+                and drive(503, 503, [dict(noise, source=url + "/ajax")])[0][2] is False)
+    ok &= check("retries stop at the requested status", drive([503, 200], 503, retries=3)[2].gotos == 1)
+    # the next goto without `status` judges normally again
+    pg = StatusSeqPage([503, 503])
+    r = mod.run_steps(pg, [{"action": "goto", "path": "/x", "status": 503},
+                           {"action": "goto", "path": "/y"}, {"action": "expect_no_fatal"}], _wired(pg))
+    ok &= check("`status` holds for its own goto only", [x["ok"] for x in r] == [True, False, False])
+    return ok
+
+
 def test_cap4_discover():
     ok = True
     print("\n[CAP-4: discover_scenarios — requires, urutan Kahn, catatan]")
@@ -5705,6 +5809,8 @@ def main():
     ok &= test_step_problems()
     ok &= test_ported_actions()
     ok &= test_viewport_actions()
+    ok &= test_leave_page_between_scenarios()
+    ok &= test_goto_expected_status()
     ok &= test_pointer_upload_request()
     ok &= test_cascade_skip()
     ok &= test_browser_slow_after()

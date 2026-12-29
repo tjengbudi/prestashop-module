@@ -120,7 +120,7 @@ lain = spec dilewati dgn catatan). Aksi yang didukung:
 
 | action | field | arti |
 |---|---|---|
-| `goto` | `area` (`fo`\|`bo`), `path` atau `url`, `retries` 0..5 opsional | navigasi; area `bo` konklusif hanya bila login admin sukses; `retries` mengulang HANYA balasan 5xx |
+| `goto` | `area` (`fo`\|`bo`), `path` atau `url`, `retries` 0..5 opsional, `status` 100..599 opsional | navigasi; area `bo` konklusif hanya bila login admin sukses; `retries` mengulang HANYA balasan 5xx; `status` = status yang **harus** dibalas (halaman tutup sementara 503, halaman terhapus 404): balasan lain gagal, dan 5xx yang diminta tak lagi temuan — body-nya tetap dinilai `expect_no_fatal` |
 | `expect_no_fatal` | — | halaman tanpa PHP fatal / white-screen / HTTP ≥ 500 |
 | `expect_visible` | `selector`, `timeout_ms` opsional | elemen tampak; skrip menunggu `load` settle lalu mem-poll sampai batas (engine yang lambat menyelesaikan navigasi tak lagi gagal palsu) |
 | `expect_text` | `text` | teks TERLIHAT di halaman — locator teks ter-render, bukan substring HTML (teks yang cuma ada di `<script>`/atribut tak dihitung); skrip menunggu `load` settle dulu |
@@ -159,6 +159,14 @@ masing-masing menunggu timeout. Assertion (`expect_*`, `wait_for_text`) dan `got
 tidak memotong. Konsekuensi untuk penulis spec: skenario yang membuat beberapa data berurutan
 (blok A, lalu blok B) harus mengulang penanganan interstitial token sesudah **setiap** `goto` BO
 — yang terlewat di data kedua memotong sisa skenario di sana.
+
+**Antar-skenario: halaman ditinggalkan, sesi tidak.** Semua skenario satu engine berbagi satu
+halaman. Sebelum `given` skenario yang dibuka dengan `goto` ditanam, runner meninggalkan halaman
+skenario sebelumnya (`about:blank`), jadi permintaan telat, layar penuh, atau dialognya tak
+terhitung ke skenario ini. Skenario yang langkah pertamanya bukan `goto` memakai halaman yang ia
+warisi. Cookie sengaja dibiarkan (rantai `requires` bisa butuh login atau keranjangnya): skenario
+yang menyentuh keranjang atau login **dimulai dan diakhiri** sebagai pengunjung baru, `goto`
+`/index.php?mylogout=` (`e2e-selectors.md`).
 
 Placeholder yang disubstitusi di `path`/`url`/`text`/`value`: `{mod}` `{fo}` `{bo}` `{browser}`
 (`{browser}` = nama engine aktif — pakai untuk nama data unik per-browser; hanya di pass

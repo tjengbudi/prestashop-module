@@ -1686,7 +1686,8 @@ def test_scenario_spec_reuse():
                     and "scenario_reuse" not in canon["layers"]["scenario"])
         cmds = [x["cmd"] for x in plan["next_commands"]["host_layers"]]
         ok &= check("CLI: next_commands Lapis 5 membawa --scenario-reuse",
-                    any("--scenario-reuse" in c and "flashlight,scenario" in c for c in cmds))
+                    [("--layer scenario " in c, "--scenario-reuse" in c) for c in cmds]
+                    == [(False, False), (True, True)])
         ok &= check("CLI: kelas mati -> Lapis 2 bayangan would_reuse [scenario-spec], Lapis 3 "
                     "bayangan, sel E2E bayangan; semuanya tetap rerun",
                     lay["flashlight"]["shadow"]["would_reuse"] is True

@@ -125,7 +125,9 @@ Format spec skenario authored (`<module>/tests/e2e/*.json`):
      {"action": "expect_visible", "selector": "#header"}
    ]}
 Kunci per aksi (selain `action`, dan `note` = komentar bebas): goto [area fo|bo, path '/...'
-| url, retries 0..5 opsional = ulangi HANYA bila 5xx]; expect_visible [selector, timeout_ms opsional], click, click_optional,
+| url, retries 0..5 opsional = ulangi HANYA bila 5xx, status 100..599 opsional = status yang HARUS
+dibalas: selain itu gagal, dan 5xx yang diminta bukan kegagalan — juga bagi expect_no_fatal (body
+tetap dinilai) dan expect_no_console_error (baris browser tentang status itu saja)]; expect_visible [selector, timeout_ms opsional], click, click_optional,
 dispatch_click, click_force, hover [selector, hover: timeout_ms opsional; `no_retry: true`
 mematikan retry], press [value = nama tombol, selector opsional]; pointer [selector, points =
 list [x, y] dalam persen kotak elemen (-50..150), press opsional = false]: satu titik = klik di
@@ -320,7 +322,7 @@ CASCADE_ACTIONS = ("click", "click_optional", "dispatch_click", "click_force", "
 # pernah: `text` kosong cocok dgn halaman mana pun. Kunci di luar daftar aksinya = salah ketik
 # atau aksi yang salah pilih (mis. `text` pada expect_visible), jadi ditolak, tak diabaikan.
 STEP_KEYS = {
-    "goto": ((), ("area", "path", "url", "retries")),
+    "goto": ((), ("area", "path", "url", "retries", "status")),
     "expect_no_fatal": ((), ()),
     "expect_visible": (("selector",), ("timeout_ms",)),
     "expect_absent": (("selector",), ("timeout_ms",)),
@@ -763,8 +765,8 @@ def step_problems(step):
             # upload "" = berkas diambil kembali
             out.append(f"`{k}` kosong")
     for k in opt:
-        # `timeout_ms`/`retries` bilangan, `no_retry` boolean — masing-masing punya cek sendiri.
-        if k in step and k not in ("timeout_ms", "retries", "no_retry", "press") and not isinstance(step[k], str):
+        # `timeout_ms`/`retries`/`status` bilangan, `no_retry` boolean — punya cek sendiri.
+        if k in step and k not in ("timeout_ms", "retries", "status", "no_retry", "press") and not isinstance(step[k], str):
             out.append(f"`{k}` harus string")
         if k in step and k == "press" and not isinstance(step[k], bool):
             out.append(f"`press` harus boolean (dapat {step[k]!r})")
@@ -782,6 +784,10 @@ def step_problems(step):
             r = step["retries"]
             if isinstance(r, bool) or not isinstance(r, int) or not 0 <= r <= GOTO_MAX_RETRIES:
                 out.append(f"`retries` harus bilangan bulat 0..{GOTO_MAX_RETRIES} (dapat {r!r})")
+        if "status" in step:
+            s = step["status"]
+            if isinstance(s, bool) or not isinstance(s, int) or not 100 <= s <= 599:
+                out.append(f"`status` harus bilangan bulat 100..599 (dapat {s!r})")
     if action == "select" and "by" in step:
         if step["by"] not in SELECT_BY:
             out.append(f"`by` {step['by']!r} tak dikenal (sah: {', '.join(SELECT_BY)})")
@@ -1196,6 +1202,14 @@ def _res(action, ok, conclusive, message, location):
             "message": message, "location": location}
 
 
+def _is_expected_status_error(entry, expected):
+    """The browser's own "Failed to load resource ... status of 503" for a document whose status
+    the spec asked for (`goto.status`). Nothing else on that page is excused."""
+    text = entry.get("text") or ""
+    return any(entry.get("source") == url and f"status of {status}" in text
+               for url, status in expected)
+
+
 def _fatal_message(status, raw_body):
     if status is not None and status >= 500:
         return f"HTTP {status} (server error)"
@@ -1443,6 +1457,8 @@ def run_steps(page, steps, ctx):
     results = []
     area = "fo"
     last_status = None
+    expected_status = None  # `status` of the last goto, when the spec asks for one
+    expected_errors = set()  # (url, status) the browser logs as an error although the spec asked for it
     blocked = None  # (idx, aksi) penggerak pertama yang gagal
     for idx, step in enumerate(steps):
         first = len(results)
@@ -1471,6 +1487,9 @@ def run_steps(page, steps, ctx):
                 # dilaporkan supaya retry tak menyamarkan halaman yang memang lambat. Sengaja
                 # tak otomatis: retry diam-diam di semua goto menelan 500 module yang flaky.
                 attempts = int(step.get("retries", 0)) + 1
+                # `status`: a page that must answer 503 (maintenance, a paused connection) used to
+                # be a finding on every goto, so specs reached it with a click (prestawp, Dec 2026).
+                expected_status = step.get("status")
                 tried = []
                 if ctx.get("request_sink") is not None:
                     ctx["request_base"] = len(ctx["request_sink"])
@@ -1479,16 +1498,23 @@ def run_steps(page, steps, ctx):
                     last_status = getattr(resp, "status", None) if resp is not None else None
                     _capture_body(ctx, resp)
                     tried.append(last_status)
-                    if last_status is None or last_status < 500:
+                    if last_status is None or last_status < 500 or last_status == expected_status:
                         break
-                ok = last_status is None or last_status < 500
                 detail = f"status={last_status}"
+                if expected_status is None:
+                    ok = last_status is None or last_status < 500
+                else:
+                    ok = last_status == expected_status
+                    detail += f" (diminta {expected_status})"
+                    if ok and last_status >= 400:
+                        expected_errors.add((getattr(resp, "url", None) or url, last_status))
                 if len(tried) > 1:
                     detail += " (percobaan: " + ", ".join(str(t) for t in tried) + ")"
                 results.append(_res(action, ok, conclusive, detail, url))
                 _snap(page, ctx, f"{idx:02d}-goto")
             elif action == "expect_no_fatal":
-                if last_status is not None and last_status >= 500:
+                unasked = last_status if last_status != expected_status else None
+                if unasked is not None and unasked >= 500:
                     results.append(_res(action, False, conclusive, f"HTTP {last_status} (server error)", area))
                 else:
                     try:
@@ -1510,7 +1536,7 @@ def run_steps(page, steps, ctx):
                                             "body respons mentah tak tertangkap — fatal tak dinilai", area))
                     else:
                         results.append(_res(action, fatal_sign_in(body) is None, conclusive,
-                                            _fatal_message(last_status, body) + via, area))
+                                            _fatal_message(unasked, body) + via, area))
             elif action == "expect_visible":
                 # Satu baca `is_visible()` kalah balapan: `expect_text` dan `expect_absent`
                 # sudah settle/mem-poll duluan, `expect_visible` belum — Firefox 9.1
@@ -1705,7 +1731,8 @@ def run_steps(page, steps, ctx):
                                         f"markup present={present} (diharapkan={want}): {txt[:50]}",
                                         area))
             elif action == "expect_no_console_error":
-                window = ctx.get("console_sink", [])[ctx.get("console_base", 0):]
+                window = [e for e in ctx.get("console_sink", [])[ctx.get("console_base", 0):]
+                          if not _is_expected_status_error(e, expected_errors)]
                 # Hanya error milik halaman/module yang dinilai; yang bersumber dari origin
                 # pihak ketiga atau aset theme/core tetap tercatat di console_errors (advisory)
                 # dan disebut jumlahnya di pesan — tak ada yang lenyap tanpa jejak.
@@ -2421,6 +2448,28 @@ def pageerror_scope(err, origins, module=None):
     return scopes[0]
 
 
+# Steps that touch neither the page nor its address: they may stand before the first `goto`.
+PAGE_FREE_ACTIONS = ("php", "viewport", "console_error_mark", "reset_console_baseline")
+
+
+def _leave_page(page, steps):
+    """Leave the previous scenario's page before this one plants its data.
+
+    All scenarios of an engine share one page. Left open, the old one keeps loading while the next
+    scenario replaces its data: its late 404s count as console errors of the next scenario, and an
+    open full screen makes `set_viewport_size` fail (carousel, Dec 2026). Cookies stay: a chain of
+    `requires` may need the login or the cart. A scenario that does not begin with a `goto` works
+    on the page it inherits and keeps it.
+    """
+    first = next((s.get("action") for s in steps if s.get("action") not in PAGE_FREE_ACTIONS), None)
+    if first != "goto" or getattr(page, "url", "") in ("", "about:blank"):
+        return
+    try:
+        page.goto("about:blank")
+    except Exception:  # noqa: BLE001 - best effort: the scenario's own goto reports a dead page
+        pass
+
+
 def _drive_page(browser, engine, scenarios, ctx):
     """Setup context/page + listener console + jalankan semua skenario. Return (scenarios, bo_authed).
 
@@ -2472,6 +2521,7 @@ def _drive_page(browser, engine, scenarios, ctx):
     default_vp = getattr(page, "viewport_size", None)
     out = []
     for k, sc in enumerate(scenarios):
+        _leave_page(page, sc["steps"])
         if isinstance(default_vp, dict) and getattr(page, "viewport_size", None) != default_vp:
             page.set_viewport_size(dict(default_vp))
         start = len(console_sink)

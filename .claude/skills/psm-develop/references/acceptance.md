@@ -45,6 +45,25 @@ Isinya, empat bagian:
    Kegagalannya vonis, tetapi runner tak menghitungnya assertion: spec itu tetap memuat satu
    assertion terlihat, dan perilakunya didaftar di sini dengan nama spec-nya.
 
+**Hitungan uang dan pembagian wajib diuji dengan data acak.** Berlaku bila fungsi menghitung atau
+membagi harga, diskon, pajak, ongkir, stok, atau memilih kombinasi terbaik (mis. barang mana masuk set
+mana). Contoh tetap tak cukup: pembagian diskon carousel (Des 2026) lolos semua contohnya, lalu
+diperbaiki delapan kali berturut-turut, dan baru stabil sesudah dibandingkan atas 20.000 keranjang
+acak. Tulis satu skenario Lapis 5 (`acc-<function-slug>-<n>`, fixture PHP di
+`tests/scenarios/fixtures/`) yang:
+- membuat kasus acak dengan **benih tetap** (`mt_srand(<angka>)`) supaya kegagalan bisa diulang:
+  beberapa ribu kasus kecil, mencakup nol, satu, jumlah besar, harga berpecahan, dan mata uang tanpa
+  desimal;
+- membandingkan tiap hasil dengan **acuan sederhana**: hitungan paling lugas atau coba semua
+  kemungkinan, ditulis terpisah di fixture dan tak memanggil kode yang diuji. Acuan tak mungkin
+  ditulis → nyatakan sifat yang harus selalu benar, mis. jumlah bagian = total, keranjang dan
+  pesanannya memberi angka sama, tak pernah lebih rendah dari nol, urutan barang tak mengubah hasil;
+- mencetak satu kasus gagal terkecil beserta masukannya, bukan hanya "gagal".
+
+Batas yang disengaja (mis. selisih pembulatan satu satuan terkecil) ditulis di skenario sebagai
+angka. Hitungan intinya dirancang sebagai fungsi yang bisa dipanggil dengan angka saja, tanpa
+keranjang sungguhan, supaya ribuan kasus selesai dalam hitungan detik.
+
 **Kemampuan browser yang belum terbukti di runner.** *Then* yang baru muncul bila sebuah kemampuan
 browser berhasil di runner headless (clipboard, izin, unduhan, geolokasi, notifikasi) tak boleh
 bersandar pada asumsi `(belum terverifikasi)`: langkah itu bisa merah pada kode yang benar, lalu
@@ -60,6 +79,11 @@ skrip pada hasil mana pun (mis. sesudah klik, atribut `data-<module>-copy-state`
 pun isinya). Tanpa itu skenario tetap hijau pada module yang skripnya tak pernah termuat.
 Asumsi selector core (butir 2.3) tetap boleh: itu salah alamat yang ketahuan di percobaan pertama,
 bukan kemampuan yang tak ada.
+
+**Jangan mematok jumlah yang tumbuh bersama module** — jumlah hook, setelan, tabel, tab. Test
+semacam `26 hook terdaftar` merah tiap kali fungsi baru menambah satu, padahal tak ada yang rusak
+(carousel, Des 2026: tiga siklus). Bandingkan dengan sumbernya (daftar hook yang didaftarkan module
+sendiri = yang ada di database sesudah install atau reset), atau cek nama yang dibutuhkan fungsi ini.
 
 Skenario menyatakan **apa** yang dicek (*Then*); spec JSON memegang **cara** mengeceknya. Patokan
 ini yang dipakai `<skills-dir>/psm-validate/references/failure-routing.md` untuk membedakan

@@ -74,8 +74,10 @@ persis `--cells <e2e_cells_arg> --tier <e2e_tier>` plan cakupan-run.
 ## Review dini: berhenti sebelum Docker
 
 Fase 0 (`run-phases.md` > Fase 0) jalan seperti interaktif, tanpa patch. Gabungan lensa memuat
-temuan `severity: error` → **jangan jalankan lapis Docker** (Lapis 2, 4, 5): vonisnya pasti
-`ready: false`, dan pemanggil harus mematch source dulu, yang membasikan bukti Docker itu.
+temuan `severity: error` → **jangan jalankan lapis Docker berikutnya** (Lapis 4, 5): vonisnya pasti
+`ready: false`, dan pemanggil harus mematch source dulu, yang membasikan bukti Docker itu. Lapis 2
+versi tuan rumah yang sudah jalan bersama lensa ditunggu selesai; ia gagal → sertakan path file
+buktinya di `flashlight_report`, supaya pemanggil menambal keduanya sekaligus.
 Langsung wrap-up tanpa boot: `next_commands.wrap_up --no-docker-layers` (Lapis 1 kanonik lalu
 agregat `--session <t>`; langkah wrap-up yang butuh file lapis Docker dilewati). Kembalian: `status: blocked`, plus
 `stopped_at: "fase-0"`, `adversarial_errors` (jumlah temuan `error`), dan path file adversarial —
@@ -92,7 +94,7 @@ plus `e2e_smoke_only` bila E2E jalan), plus:
 - `release` (flag mode, bukan hasil; `release_mode` = `rilis`|`harian`) dan `release_grade`
   (disalin dari agregat; null di mode harian).
 - `spec_notes`: catatan `ps-spec-lint.py` Fase 0 (`e2e.notes` + `scenario.notes`), daftar kosong bila bersih — pemanggil memperbaikinya sebagai kelas `spec` sebelum memanggil validate lagi.
-- Berhenti di review dini: `stopped_at: "fase-0"`, `adversarial_errors`, dan path file adversarial (Review dini, di atas). Tanpa itu kedua field absen.
+- Berhenti di review dini: `stopped_at: "fase-0"`, `adversarial_errors`, dan path file adversarial (Review dini, di atas), plus `flashlight_report` bila Lapis 2 di sana gagal. Tanpa itu semua field ini absen.
 - `versions: {<ver>: {e2e_state, reason}}` dan `not_run_cells`, disalin dari agregat ber-`--session
   <t>`; versi ber-`reached: false` mempertahankan `e2e_state`-nya dan, kecuali `fail`, mendapat
   `reason` `not reached: stopped at <step>`.

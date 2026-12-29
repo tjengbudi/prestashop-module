@@ -235,6 +235,7 @@ Rencananya divalidasi terhadap inventaris nyata sebelum ditampilkan: hook yang s
 ```
 /psm-plan modules/ps_banner
    → inventaris + baseline static scan → tawarkan fungsi → rancang → validasi → konfirmasi → STOP
+     dan memberi perintah siap salin: /psm-develop modules/ps_banner
 ```
 
 **Hasil:** pasangan artefak `<module-path>/.psm-develop-plan.md` (naratif untuk kamu) + `.psm-develop-plan.json` (terstruktur untuk skrip). psm-develop melanjutkan dari keduanya lewat mekanisme resume-nya, tanpa modifikasi.
@@ -253,6 +254,10 @@ Bisa mulai dari nol (merancang sendiri) atau melanjutkan rencana psm-plan — bi
 ```
 
 **Hasil:** module bertambah fungsi + artefak rencana ter-update (item jadi `diterapkan`) + vonis psm-validate. Tak ada yang disebut selesai sebelum validate hijau di tiap versi target.
+
+**Penutup: satu pertanyaan.** Sesudah lolos, psm-develop (juga psm-optimize) bertanya sekali untuk commit dan merge sekaligus: commit lalu merge ke garis utama, commit saja, atau belum. Merge hanya ditawarkan bila isinya pasti sama dengan yang divonis (garis utama tak punya commit baru); push tak pernah ikut.
+
+**Warning tidak dikejar satu per satu.** Sesudah tiap validate, warning dipilah: **sekarang** (uang, keamanan, data toko) ditawarkan sekali sebagai satu paket perbaikan; **nanti** dikumpulkan di seksi `Warning validate` rencana dan ditawarkan di akhir fase, sebelum validate rilis. Warning baru dari paket perbaikan tak memicu ronde perbaikan berikutnya. Kamu tetap boleh meminta mana pun dikerjakan lebih awal.
 
 **Review dan arsip rencana.** Rencana berisiko (data yang sudah ada atau multistore, atau kamu memintanya) direview `psm-review-loop` (satu ronde secara default) sebelum diterapkan; rencana berisiko rendah melewatinya dan mencatat `review-loop skipped: low risk — <alasan>`. Saat resume, siklus yang sudah tertutup (semua item `diterapkan`/`batal`) dipindah dulu ke `.psm-develop-plan.archive.md` + `.archive.json` lewat `ps-plan-archive.py`, jadi rencana aktif tak terus membengkak. psm-plan, psm-cross-version, dan psm-optimize memakai aturan yang sama.
 
@@ -343,6 +348,8 @@ Menilai apakah module sehat di 1.7/8/9 lewat **lima lapis**, dari yang murah dan
 Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tidaknya bukti; `ready` baru `true` bila tiap lapis yang diwajibkan benar-benar terevaluasi. Runner tanpa Docker menghasilkan `ready: false` — itu jujur, bukan cacat module.
 
 **Lapis 5 menggerbang hanya module yang mengapalkan skenario.** Module tanpa `tests/scenarios/` tak dihukum; module yang punya, wajib lolos. Nol skenario tak pernah dihitung lolos, dan file skenario yang **dilewati** karena bentuknya salah ikut menjatuhkan `ready` — satu file rusak tak menggagalkan lapis, tapi skenario itu juga tak boleh diklaim teruji. Cek spec Lapis 4/5 tanpa Docker dengan `scripts/ps-spec-lint.py`: ia menolak bentuk salah dan SQL yang pasti salah — nama tabel `ps_` diketik langsung (pakai `{prefix}`), `TABLE_NAME` information_schema tanpa `{prefix}` (selalu 0, hijau palsu), atau `INSERT` ke `{prefix}configuration` tanpa `date_add`/`date_upd` (ERROR 1364).
+
+**Urutan di versi utama.** Lapis 2 (install + PHPStan, satu-dua menit) jalan sendiri lebih dulu, bersamaan dengan review Lapis 3; Lapis 5 dan browser baru jalan sesudah keduanya bersih. Salah ketik di file uji jadi ketahuan sebelum ratusan skenario dibayar.
 
 **Vonis basi.** Sebelum skill pemanggil menyatakan lolos atau meng-commit, `ps-verdict-fresh.py` memastikan vonis itu masih atas isi module yang sekarang. Aturan lengkap untuk skill yang memakai psm-validate sebagai gerbang: `references/caller-contract.md`.
 

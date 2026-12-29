@@ -43,7 +43,8 @@ def plan(phase1_reuse=False, cells=(), step="cold-canary", tier=0, causes=None):
                 "spec_lint": "uv run lint.py m",
                 "static": None if phase1_reuse else "uv run static.py m --versions 8.1,9.1",
                 "host_layers": [] if phase1_reuse else [
-                    {"layer": "flashlight,scenario", "versions": ["9.1"], "cmd": "uv run layer.py --versions 9.1"}],
+                    {"layer": "flashlight", "versions": ["9.1"], "cmd": "uv run layer.py --versions 9.1"},
+                    {"layer": "scenario", "versions": ["9.1"], "cmd": "uv run layer.py --versions 9.1"}],
                 "other_layers": [] if phase1_reuse else [
                     {"layer": "flashlight,scenario", "versions": ["8.1"], "cmd": "uv run layer.py --versions 8.1"}]}}
 
@@ -150,11 +151,11 @@ def test_layers():
         d.run = fake
         out = d.docker_layers()
         ok &= check("stale evidence: lint, static, host layer, other layers, then a new plan",
-                    fake.steps() == ["plan-1", "spec-lint", "static", "flashlight,scenario",
+                    fake.steps() == ["plan-1", "spec-lint", "static", "flashlight", "scenario",
                                      "flashlight,scenario", "plan-2"])
         ok &= check("the plan's own command strings are run as they are",
-                    [c for s, c in fake.calls if s == "flashlight,scenario"]
-                    == [["uv", "run", "layer.py", "--versions", "9.1"],
+                    [c for s, c in fake.calls if s in ("flashlight", "scenario", "flashlight,scenario")]
+                    == [["uv", "run", "layer.py", "--versions", "9.1"]] * 2 + [
                         ["uv", "run", "layer.py", "--versions", "8.1"]])
         ok &= check("the fresh plan is handed on (it holds the E2E cells)",
                     out["phase1_reuse"] is True and len(out["rerun_matrix"]) == 2)

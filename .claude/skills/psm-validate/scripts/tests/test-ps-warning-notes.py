@@ -63,6 +63,32 @@ W_91 = finding("adversarial", "adv-xver-y", "warning", "Hanya di 9.1!\nBaris ber
 ERR = finding("adversarial", "adv-cart-z", "error", "Pemblokir.")
 
 
+def test_previous_count():
+    ok = True
+    ok &= check("previous_count: marker of the section, None without section or marker",
+                mod.previous_count("# p\n## Warning validate\n<!-- psm:warning-validate verdict=a.json "
+                                   "ready=true warnings=7 -->\n- x\n") == 7
+                and mod.previous_count("# p\n") is None
+                and mod.previous_count("## Warning validate\n- by hand\n") is None
+                and mod.previous_count("## Warning validate") is None)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "mymod").mkdir()
+        plan = root / "plan.md"
+        plan.write_text("# plan\n", encoding="utf-8")
+        name = "mymod-20260101-00000{}.json"
+        (root / name.format(1)).write_text(json.dumps(verdict(both=[W_ADV, W_STATIC])), encoding="utf-8")
+        _rc, out, _e = run(root / "mymod", "--reports-dir", root, "--plan", plan)
+        first = json.loads(out)
+        (root / name.format(2)).write_text(json.dumps(verdict(both=[W_ADV])), encoding="utf-8")
+        _rc, out, _e = run(root / "mymod", "--reports-dir", root, "--plan", plan)
+        second = json.loads(out)
+        ok &= check("the output names the trend: null -> 2, then 2 -> 1",
+                    (first["previous"], first["warnings"]) == (None, 2)
+                    and (second["previous"], second["warnings"]) == (2, 1))
+    return ok
+
+
 def test_render():
     ok = True
     lines, count = mod.render(verdict(both=[W_ADV, W_STATIC], only_91=[W_91], errors=[ERR]), "mymod-1.json")
@@ -174,7 +200,7 @@ def test_cli():
 
 
 def main():
-    results = [test_render(), test_replace(), test_cli()]
+    results = [test_previous_count(), test_render(), test_replace(), test_cli()]
     print("\nSEMUA TEST LOLOS" if all(results) else "\nADA TEST GAGAL")
     return 0 if all(results) else 1
 

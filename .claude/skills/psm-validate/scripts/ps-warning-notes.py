@@ -17,7 +17,10 @@ Pemakaian (rute warning: references/failure-routing.md > Warning):
       [--plan <rencana.md>]     # ganti seksi itu di file ini (dibuat di akhir bila belum ada)
 
 Tanpa --plan: seksi dicetak ke stdout. Dengan --plan: stdout satu baris JSON
-{"plan", "verdict", "warnings", "replaced", "written"} (`replaced` false = seksi baru ditambahkan).
+{"plan", "verdict", "warnings", "previous", "replaced", "written"} (`replaced` false = seksi baru
+ditambahkan). `previous` = the warning count of the section that was there (null = none): the trend
+that the summary names, since repairing warnings tends to bring new ones (prestawp 2026-12-29:
+7 -> 5 -> 7 -> 4 over four full validations).
 
 A verdict in which Layer 3 did not run (`layers_run.adversarial` false: no Docker-less runner
 review, a snapshot verdict, lenses skipped) holds none of the review's warnings. Replacing the
@@ -41,6 +44,7 @@ from pathlib import Path
 SECTION_TITLE = "Warning validate"
 HEADING_RE = re.compile(r"^## " + re.escape(SECTION_TITLE) + r"\s*$")
 H2_RE = re.compile(r"^## \S")
+MARKER_RE = re.compile(r"<!-- psm:warning-validate [^>]*\bwarnings=(\d+)")
 LAYER_ORDER = ("static", "flashlight", "adversarial", "e2e", "scenario")
 SENTENCE_CAP = 240
 VERDICT_NAME = r"-\d{8}-\d{6}\.json$"
@@ -119,6 +123,14 @@ def replace_section(text, section_lines):
     return eol.join(out) + eol, True
 
 
+def previous_count(text):
+    """Warning count in the marker of the section now in the plan; None = no section or marker."""
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if HEADING_RE.match(ln)), None)
+    m = MARKER_RE.match(lines[start + 1]) if start is not None and start + 1 < len(lines) else None
+    return int(m.group(1)) if m else None
+
+
 def main(argv=None):
     doc = __doc__ or ""
     ap = argparse.ArgumentParser(description=doc.split("\n\n")[0], epilog=doc,
@@ -153,19 +165,20 @@ def main(argv=None):
     if not plan.is_file():
         print(f"error: rencana tak ada: {args.plan}", file=sys.stderr)
         return 2
+    raw = plan.read_bytes().decode("utf-8", errors="surrogateescape")
+    previous = previous_count(raw)
     layers_run = verdict.get("layers_run")
     if ((isinstance(layers_run, dict) and layers_run.get("adversarial") is False)
             or "adversarial" in (verdict.get("skipped_by_design") or [])):
         print(json.dumps({"plan": str(plan), "verdict": str(verdict_path), "warnings": count,
-                          "replaced": False, "written": False,
+                          "previous": previous, "replaced": False, "written": False,
                           "reason": "Layer 3 did not run in this verdict; the section keeps the "
                                     "warnings of the last full verdict"}, ensure_ascii=False))
         return 0
-    raw = plan.read_bytes().decode("utf-8", errors="surrogateescape")
     new_text, replaced = replace_section(raw, section)
     plan.write_bytes(new_text.encode("utf-8", errors="surrogateescape"))
     print(json.dumps({"plan": str(plan), "verdict": str(verdict_path), "warnings": count,
-                      "replaced": replaced, "written": True}, ensure_ascii=False))
+                      "previous": previous, "replaced": replaced, "written": True}, ensure_ascii=False))
     return 0
 
 

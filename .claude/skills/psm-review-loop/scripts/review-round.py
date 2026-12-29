@@ -86,7 +86,9 @@ ID_RE = re.compile(r"\[(\d{8}-\d{6}(?:-\d+)?\.r\d+-q\d+)\]")
 ROUND_RE = re.compile(r"^round-(\d+)$")
 TAG_RE = re.compile(r"^\[doc:([^\]]+)\] ?(.*)$")
 RESULT_RE = re.compile(r"^review-loop result: (.+?) \((.+?)\) for (.+) sha256=([0-9a-f]{64})$")
-APPROVAL_RE = re.compile(r"^plan approved(?: (\d{4}-\d{2}-\d{2}))? sha256=([0-9a-f]{64})$")
+# A remark behind the hash is allowed: agents add one ("... sha256=<h> (the user chose option A)"),
+# and rejecting the line made a real approval unreadable (prestawp, 2026-12-29).
+APPROVAL_RE = re.compile(r"^plan approved(?: (\d{4}-\d{2}-\d{2}))? sha256=([0-9a-f]{64})(?:\W.*)?$")
 # bookkeeping lines left out of the document hash: apply/resume edits them, triage never does
 STATUS_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+)?Status\s*:\s*\S+\s*$", re.IGNORECASE)
 VERIFY_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+)?verify_attempts\s*:\s*\d+\s*$", re.IGNORECASE)

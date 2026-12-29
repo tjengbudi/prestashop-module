@@ -26,6 +26,17 @@ Tiap fakta mendapat `id` dan dikutip di rencana tepat di kalimat yang bersandar 
 - `expect` (string persis) atau `expect_re` (regex): **yang diasumsikan rencana**, bukan yang kamu kira benar. Probe yang dirancang agar selalu lolos tak membuktikan apa pun.
 - `versions` bila klaimnya khusus versi; tanpa itu berlaku untuk semua versi target.
 
+**Jebakan probe.** `refuted` pada run pertama sering berasal dari probe, bukan dari rencana (prestawp,
+Des 2026: lima rencana). Sebelum menjalankan, cek:
+- **Cache kode PHP**: file yang sama ditulis ulang dengan isi lain masih dibaca versi lamanya (OPcache).
+  Tiap varian memakai nama file sendiri.
+- **Cache core dalam satu permintaan**: bahasa, konfigurasi, atau objek yang baru dibuat belum termuat
+  di konteks yang sama. Muat ulang secara eksplisit, atau ukur di permintaan berikutnya.
+- **Alamat yang dialihkan**: core mengalihkan ke alamat kanonik (slug, bahasa, friendly URL). Minta
+  alamat lengkapnya, atau ikuti pengalihannya dan cetak alamat akhirnya.
+- **Keadaan toko uji**: fitur yang mati, data contoh yang sudah ada, atau baris log lama ikut terhitung.
+  Cetak keadaan awalnya di samping hasilnya.
+
 ## Menjalankan
 
 Buat config run dulu, tiap kali, juga bila filenya sudah ada: `uv run <skills-dir>/psm-validate/scripts/ps-run-config.py --project-root "{project-root}"` → field `config` keluarannya = `<cfg>` (selalu dari config project sekarang; versi yang diuji = `psm_target_versions`-nya, tanpa `--versions`). Lalu:
