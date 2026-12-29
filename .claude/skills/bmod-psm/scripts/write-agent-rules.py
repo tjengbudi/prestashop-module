@@ -79,6 +79,8 @@ ROUTING = (
     ("Browser / E2E tests of a module", "psm-validate",
      "its E2E layer runs each configured PrestaShop version and browser;"
      " not `bmad-qa-generate-e2e-tests`"),
+    ("Fixing one small fault in a module", "psm-fix",
+     "one approval, no plan files, checks only what changed; not `bmad-build`"),
 )
 GUARD_FILE = ".omp/rules/psm-language-guard.md"
 GUARD_MARK_PREFIX = "<!-- psm:language-guard"
@@ -129,7 +131,8 @@ def build_block(comm, doc, compact=False):
             " `bmad-brainstorming` or `bmad-forge-idea`); reviewing a spec or plan -> `psm-review-loop`"
             " (it already runs the adversarial and edge-case lenses; do not run"
             " `bmad-review` on the same document);"
-            " browser or E2E tests of a module -> `psm-validate` (not `bmad-qa-generate-e2e-tests`).",
+            " browser or E2E tests of a module -> `psm-validate` (not `bmad-qa-generate-e2e-tests`);"
+            " fixing one small fault in a module -> `psm-fix` (not `bmad-build`).",
             END,
         ])
     lines = [

@@ -23,6 +23,7 @@ Some generic BMad skills overlap psm skills. For PrestaShop module work use the 
 - Ideas to deepen a module -> `psm-ideate` (it borrows `bmad-brainstorming` techniques itself when wilder ideas are wanted; not `bmad-brainstorming` or `bmad-forge-idea`)
 - Reviewing a spec or plan -> `psm-review-loop` (it already runs the adversarial and edge-case lenses until no high findings remain; do not also run `bmad-review` on the same document)
 - Browser / E2E tests of a module -> `psm-validate` (its E2E layer runs each configured PrestaShop version and browser; not `bmad-qa-generate-e2e-tests`)
+- Fixing one small fault in a module -> `psm-fix` (one approval, no plan files, checks only what changed; not `bmad-build`)
 <!-- psm:agent-rules:end -->
 
 <!-- psm:reviewer-agents:start (managed by psm; change it in the psm repo, install-psm.py copies it) -->

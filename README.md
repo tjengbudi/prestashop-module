@@ -14,7 +14,7 @@ Mulai cepat:
 
 > Sintaks perintah mengikuti harness: `/psm-develop` di Claude Code, `/skill:psm-develop` di pi.
 
-## Sepuluh skill
+## Sebelas skill
 
 | Skill | Fungsi | Panggil |
 |---|---|---|
@@ -23,6 +23,7 @@ Mulai cepat:
 | **psm-ideate** | Gali & rawat backlog ide untuk memperdalam module dalam domainnya sendiri | `/psm-ideate <module>` |
 | **psm-plan** | Rencanakan fungsi tanpa menyentuh file; rencananya dilanjutkan psm-develop | `/psm-plan <module>` |
 | **psm-develop** | Tambah fungsi e-commerce ke module existing tanpa regresi | `/psm-develop <module>` |
+| **psm-fix** | Fix one small fault: one approval, no plan files, checks only what changed | `/psm-fix <module> <what is wrong, what it should be>` |
 | **psm-cross-version** | Ubah module lama jadi satu codebase yang jalan di 1.7/8/9 | `/psm-cross-version <module>` |
 | **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas | `/psm-optimize <module>` |
 | **psm-validate** | Vonis berbasis bukti lewat 4 lapis (statis, flashlight, adversarial, E2E) | `/psm-validate <module>` |
@@ -38,9 +39,10 @@ Module baru       psm-scaffold → psm-develop → psm-validate
 Module lama       psm-cross-version → psm-validate
 Memperdalam       psm-ideate → psm-plan → psm-develop → psm-validate
 Module lambat     psm-optimize (profil → terapkan → validate + metrik)
+Small fix         psm-fix → (before the next release) psm-validate
 ```
 
-Tiap panah boleh jadi sesi terpisah — backlog dan artefak rencana bertahan lintas sesi. Semua workflow yang mengubah source bekerja **rencana → konfirmasi → terapkan → verifikasi**; tak ada yang disebut selesai sebelum `psm-validate` hijau di ketiga versi — dan vonis itu bukan penilaian mereka sendiri, melainkan JSON dari `psm-validate` yang dibaca apa adanya.
+Tiap panah boleh jadi sesi terpisah — backlog dan artefak rencana bertahan lintas sesi. Semua workflow yang mengubah source bekerja **rencana → konfirmasi → terapkan → verifikasi**; tak ada yang disebut selesai sebelum `psm-validate` hijau di ketiga versi — dan vonis itu bukan penilaian mereka sendiri, melainkan JSON dari `psm-validate` yang dibaca apa adanya. The one exception is `psm-fix`: it checks only what the fix touches and leaves the full `psm-validate` to the release.
 
 Rencana yang **berisiko** (menyentuh data yang sudah ada — tabel/kolom/index/`$definition`, upgrade/uninstall yang menulis ulang data — atau multistore) direview dulu oleh `psm-review-loop` sebelum diterapkan. Jumlah ronde dikunci skrip (default 3, `max_rounds` di `psm-review-loop/customize.toml`); rencana berisiko rendah melewatinya dan mencatat alasannya. Siklus rencana yang sudah tertutup dipindah ke `<rencana>.archive.md` (`ps-plan-archive.py`), jadi rencana aktif tetap kecil.
 

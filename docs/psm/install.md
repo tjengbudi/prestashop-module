@@ -191,7 +191,7 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 
 ---
 
-## Sepuluh skill
+## Sebelas skill
 
 | Skill | Perintah | Fungsi |
 |---|---|---|
@@ -200,6 +200,7 @@ Tanya apa saja soal PrestaShop cross-version, brainstorm fungsi e-commerce, atau
 | psm-ideate | `/psm-ideate` | Gali & rawat backlog ide untuk memperdalam module (dilanjutkan psm-plan) |
 | psm-plan | `/psm-plan` | Rencanakan fitur tanpa menerapkan (dilanjutkan psm-develop) |
 | psm-develop | `/psm-develop` | Tambah fitur ke module existing |
+| psm-fix | `/psm-fix` | Fix one small fault in an existing module, by a short path |
 | psm-cross-version | `/psm-cross-version` | Jadikan satu codebase kompatibel 1.7/8/9 |
 | psm-validate | `/psm-validate` | Validasi & audit kompatibilitas (5 lapis) |
 | psm-optimize | `/psm-optimize` | Optimasi performa module |

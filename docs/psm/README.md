@@ -8,7 +8,7 @@ Module BMad untuk membuat, mengembangkan, meng-cross-version-kan, memvalidasi, d
 
 ## Apa isinya
 
-Satu agent konsultan + sembilan workflow, berbagi knowledge base PrestaShop yang hidup.
+Satu agent konsultan + sepuluh workflow, berbagi knowledge base PrestaShop yang hidup.
 
 | Skill | Peran | Panggil | Menghasilkan |
 |---|---|---|---|
@@ -17,6 +17,7 @@ Satu agent konsultan + sembilan workflow, berbagi knowledge base PrestaShop yang
 | **psm-ideate** | Gali & rawat backlog ide untuk memperdalam module dalam domainnya sendiri | `/psm-ideate <module>` | `.psm-ideas.md` |
 | **psm-plan** | Rencanakan fungsi e-commerce tanpa menerapkan; dilanjutkan psm-develop | `/psm-plan <module>` | `.psm-develop-plan.md` + `.json`, dan `.psm-roadmap.md` untuk module berfase |
 | **psm-develop** | Tambah fungsi e-commerce ke module existing tanpa regresi | `/psm-develop <module>` | module + fungsi baru |
+| **psm-fix** | Fix one small fault: one approval, no plan files, checks only what changed | `/psm-fix <module> <what is wrong, what it should be>` | the repaired module |
 | **psm-cross-version** | Buat module existing kompatibel 1.7/8/9 sekaligus | `/psm-cross-version <module>` | module cross-version + `.psm-cross-plan.md` |
 | **psm-optimize** | Percepat module via cache/service tanpa memecah kompatibilitas, plus ramping code mati & usang | `/psm-optimize <module>` | module teroptimasi + metrik sebelum/sesudah |
 | **psm-validate** | Validasi module di 1.7/8/9 (5 lapis bukti) | `/psm-validate <module>` | laporan JSON per versi |
@@ -301,6 +302,24 @@ Skripnya `psm-develop/scripts/ps-snapshot.py` (`start`, `status`, `drop`) dan `p
 
 ---
 
+### psm-fix — one small fault, a short path
+
+For something that shows or behaves wrong while you know what it should be. psm-plan and psm-develop are built for new functions; this one goes **finish line → proven cause → one approval → smallest change → check**, with no plan files, no psm-review-loop and no psm-validate run.
+
+```
+/psm-fix modules/ps_banner on a phone the product choices drop below each other, they should stay in one row
+```
+
+Name what happens now and what should happen instead: that sentence is what the result is held against. When it can be read in two ways, psm-fix asks before it looks for the cause.
+
+**Checks.** PHP syntax, the static scan (Layer 1) before and after, and for anything visible the page itself in a test shop, whose address you get. What could not be proven is named.
+
+**Hands over to psm-develop** when the fix needs a new function, table, column, hook or setting, or changes data the shop already holds. After two failed fixes it stops and reports instead of patching on.
+
+**Result:** the repaired module and one line in the module's context. Run `psm-validate` before the next release, or at once when the fix touches prices, stock, orders, payment or access.
+
+---
+
 ### psm-cross-version — satu codebase, tiga versi
 
 Mengubah module existing — sering ditulis untuk versi lawas — jadi **satu codebase yang jalan di semua versi target sekaligus** (bawaan 1.7.x, 8.x, dan 9.x). Bukan upgrade satu arah, bukan dua codebase. Butuh minimal dua versi: bila `psm_target_versions` hanya berisi satu, skill menanyakan versi run saat dipanggil. Memetakan API berisiko per versi, merancang cabang `version_compare`/shim yang aman, lalu membuktikannya.
@@ -444,6 +463,13 @@ psm-optimize <module>        # triase probe → rencana → terapkan
                              # verifikasi GANDA: kompatibilitas + angka probe membaik
 ```
 
+**Small fix**
+```
+psm-fix <module> <what is wrong, what it should be>   # one approval → fixed and checked
+        ↓ (before the next release)
+psm-validate <module>
+```
+
 **Memperdalam module yang sudah jalan** — rantai penuh, tiap panah boleh jadi sesi terpisah
 ```
 psm-module-context <module>  # (sekali) endapkan konvensi & keputusan module
@@ -462,13 +488,13 @@ psm-validate <module>        # vonis 5 lapis
 
 > **Titik aman untuk ganti sesi.** Alur panjang (develop, cross-version, optimize, validate) menyebut sendiri tiap kali mencapai titik aman: rencana disetujui, semua item diterapkan, Fase 0 tergabung, satu versi bersih, vonis keluar. Di titik itu agen menampilkan satu baris berisi apa yang tersimpan dan perintah untuk melanjutkan. Mau berhenti? Ketik "simpan dan berhenti": agen menyelesaikan langkah yang sedang jalan, mencatat status, lalu berhenti. Setelah itu buka sesi baru (`omp`, bukan `omp -c`) dan jalankan perintah tadi. Jangan memutus agen di tengah edit file atau uji Docker. Aturannya: `bmod-psm/scripts/safe-stop.md`.
 
-> **Pola keamanan:** semua workflow yang mengubah source (cross-version, develop, optimize) bekerja **rencana → konfirmasi → terapkan → verifikasi**. Perubahan tak diterapkan tanpa persetujuanmu, dan tak ada yang dinyatakan "selesai" sebelum lolos `psm-validate` di ketiga versi. Gunakan git untuk pembatalan.
+> **Pola keamanan:** semua workflow yang mengubah source (cross-version, develop, optimize) bekerja **rencana → konfirmasi → terapkan → verifikasi**. Perubahan tak diterapkan tanpa persetujuanmu, dan tak ada yang dinyatakan "selesai" sebelum lolos `psm-validate` di ketiga versi. Gunakan git untuk pembatalan. `psm-fix` also waits for your approval, but checks only what the fix touches; it says so and leaves `psm-validate` to the release.
 
 ---
 
 ## Bagaimana skill saling memanggil
 
-Sepuluh skill ini bukan sepuluh alat terpisah yang kebetulan senama. Sebagian besar pekerjaan tiap workflow justru dikerjakan **milik skill lain** — dan itu disengaja: satu kemampuan punya satu pemilik, sisanya memakai, supaya tak ada dua implementasi yang boleh berbeda jawaban.
+Sebelas skill ini bukan sebelas alat terpisah yang kebetulan senama. Sebagian besar pekerjaan tiap workflow justru dikerjakan **milik skill lain** — dan itu disengaja: satu kemampuan punya satu pemilik, sisanya memakai, supaya tak ada dua implementasi yang boleh berbeda jawaban.
 
 Ada **tiga bentuk keterkaitan** yang berbeda, dan membedakannya penting saat kamu memodifikasi skill:
 
@@ -480,7 +506,7 @@ Ada tiga arah, semuanya searah:
 |---|---|---|
 | `psm-scaffold`, `psm-develop`, `psm-cross-version`, `psm-optimize` | **`psm-validate`** | Di fase verifikasi, otomatis. Vonis lolos/gagal **bukan** penilaian mereka sendiri — mereka membaca JSON psm-validate apa adanya. Tak satu pun boleh menyatakan "selesai" tanpa vonis itu. |
 | `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize` | **`psm-review-loop`** | Untuk rencana berisiko (data existing atau multistore, atau atas permintaanmu). Rencana berisiko rendah melewatinya dan mencatat alasannya. |
-| `psm-agent-expert` | tujuh workflow (scaffold, ideate, plan, develop, cross-version, optimize, validate) | Sebagai router. Memetakan maksud → workflow (`references/route-workflow.md`), menyiapkan konteks (path module, versi target, hasil brainstorm) lebih dulu, lalu meringkas hasilnya kembali. |
+| `psm-agent-expert` | delapan workflow (scaffold, ideate, plan, develop, fix, cross-version, optimize, validate) | Sebagai router. Memetakan maksud → workflow (`references/route-workflow.md`), menyiapkan konteks (path module, versi target, hasil brainstorm) lebih dulu, lalu meringkas hasilnya kembali. |
 
 Tiga workflow juga **mengarahkan ke `psm-scaffold` lalu berhenti** bila targetnya ternyata bukan module (`looks_like_module: false`): `psm-develop`, `psm-plan`, `psm-ideate`. Itu gerbang target — mereka menolak merancang di atas ketiadaan, alih-alih menghasilkan scan kosong yang menyerupai sukses.
 
@@ -492,11 +518,11 @@ Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting.
 
 | Skrip | Pemilik | Dipakai juga oleh | Untuk apa |
 |---|---|---|---|
-| `resolve-psm-config.py` | `bmod-psm` | **kesepuluh skill** | Satu-satunya cara membaca config. Tak ada skill yang boleh mem-parse file config sendiri. |
+| `resolve-psm-config.py` | `bmod-psm` | **kesebelas skill** | Satu-satunya cara membaca config. Tak ada skill yang boleh mem-parse file config sendiri. |
 | `memlog.py` | `bmod-psm` | workflow yang mencatat memlog | Menambah catatan ke `.memlog.md`. |
 | `ps-module-inventory.py` | `psm-develop` | `psm-plan`, `psm-ideate`, `psm-optimize`, `psm-module-context`, `psm-review-loop` | Fakta module yang terderivasi dari kode: hook terdaftar, ObjectModel + tabel, controller, daftar file. Juga sumber gerbang `looks_like_module`. |
-| `ps-module-context.py` | `psm-module-context` | `psm-scaffold`, `psm-ideate`, `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize`, `psm-validate` | `init`/`note`/`reconcile` atas profil per-module. Tiap workflow mencatat **satu baris** per run. |
-| `ps-static-scan.py` | `psm-validate` | `psm-plan`, `psm-develop`, `psm-cross-version` | Lapis 1. Dipakai sebagai **baseline** sebelum menyentuh file — supaya error pra-eksisting tak salah dituduhkan ke perubahan run ini. |
+| `ps-module-context.py` | `psm-module-context` | `psm-scaffold`, `psm-ideate`, `psm-plan`, `psm-develop`, `psm-fix`, `psm-cross-version`, `psm-optimize`, `psm-validate` | `init`/`note`/`reconcile` atas profil per-module. Tiap workflow mencatat **satu baris** per run. |
+| `ps-static-scan.py` | `psm-validate` | `psm-plan`, `psm-develop`, `psm-fix`, `psm-cross-version` | Lapis 1. Dipakai sebagai **baseline** sebelum menyentuh file — supaya error pra-eksisting tak salah dituduhkan ke perubahan run ini. |
 | `ps-idea-backlog.py` | `psm-ideate` | `psm-plan` | Membaca ide berstatus `dipilih` sebagai masukan rencana. |
 | `ps-roadmap.py` | `psm-develop` | `psm-plan`, `psm-agent-expert` | Posisi di roadmap ("3 dari 10"), fase berikutnya dan perintahnya; menandai fase. |
 | `ps-plan-archive.py` | `psm-develop` | `psm-plan`, `psm-cross-version`, `psm-optimize` | Memindah siklus rencana yang sudah tertutup ke `.archive.md`/`.json` supaya rencana aktif tak membengkak. |
@@ -509,7 +535,7 @@ Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting.
 
 Sisanya milik satu skill saja: `ps-scaffold.py` (scaffold), `ps-hotspot-scan.py` + `ps-profile-summary.py` + `ps-dead-code.py` (optimize), dan skrip lapis lain di psm-validate (`ps-run-layer`, `ps-flashlight-run`, `ps-e2e-run`, `ps-scenario-run`, `ps-aggregate`, `ps-core-src`, `ps-lens-index`, `ps-lens-save`, `ps-visual-save`, `ps-verdict-fresh`, plus `ps-watch`, `ps-wrap-up`, dan `ps-validate-docker` — penggerak lapis Docker tanpa agen untuk mode *validate di latar*). Plan `--per-version` memancarkan `adversarial` (reuse Lapis 3, dengan `--multistore`) dan `next_commands` (baris perintah persis langkah berikutnya: Lapis 1 satu pass, Lapis 2/5 versi tuan rumah serentak lalu versi lain di latar bersama langkah E2E, watch, gabung lensa, wrap-up); `ps-watch.py` memblokir atas log kemajuan dan hanya mencetak START/END gagal/SLOW/STALL/DONE (pengganti polling); `ps-wrap-up.py` menjalankan aturan Gabung Lapis 3, visual-pending, `--merge-only`, Lapis 1 kanonik, dan agregat. Kontrak bersama untuk skill yang memanggil psm-validate sebagai gerbang: `psm-validate/references/caller-contract.md`.
 
-> Konsekuensi praktis: **mengubah output sebuah skrip berarti mengubah kontrak untuk setiap pemakainya.** `ps-module-inventory.py` punya lima pemakai di luar pemiliknya; `resolve-psm-config.py` punya sepuluh.
+> Konsekuensi praktis: **mengubah output sebuah skrip berarti mengubah kontrak untuk setiap pemakainya.** `ps-module-inventory.py` punya lima pemakai di luar pemiliknya; `resolve-psm-config.py` punya sebelas.
 
 ### 3. Artefak sebagai jembatan (satu menulis, lain membaca)
 
@@ -523,7 +549,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 | `_bmad/psm/memory/projects/<module>.md` | `psm-module-context` (+ satu baris dari tiap workflow) | **semua** workflow & agent-expert | Memori lintas sesi: konvensi, keputusan, jurnal. |
 | `_bmad/psm/memory/tech/` + `ecommerce/` | `psm-agent-expert` | semua workflow | Knowledge base bersama. |
 | `_bmad/psm/memory/project-index.md` + file yang didaftarnya | `psm-agent-expert` | semua workflow kecuali `psm-module-context` (di `psm-validate` juga peninjau Lapis 3; di `psm-review-loop` lensa implementer) | Pengetahuan khusus project di luar bibit (mis. sistem luar yang dihubungkan module, fakta toko live). |
-| `psm-agent-expert/assets/ui-standards.md`, `js-libraries.md` | repo psm (dirawat lewat agent-expert) | scaffold, ideate, plan, develop, cross-version, optimize | Standar UI dan daftar library JS. Satu sumber; salinan lama `tech/ui-standards.md` di KB diabaikan. |
+| `psm-agent-expert/assets/ui-standards.md`, `js-libraries.md` | repo psm (dirawat lewat agent-expert) | scaffold, ideate, plan, develop, fix, cross-version, optimize | Standar UI dan daftar library JS. Satu sumber; salinan lama `tech/ui-standards.md` di KB diabaikan. |
 | `<module>/.psm-plan-facts.json` | `psm-plan` / `psm-develop` | `ps-fact-probe.py`, `psm-review-loop` | Fakta rencana berprobe; yang `holds` tak digugat lagi di review. |
 | `<module>/.psm-perf-probes.json` | `psm-optimize` | `ps-perf-probe.py` | Alur yang diukur untuk triase porsi dan baseline. |
 | `<module>/.memlog.md` | skill pemanggil + `psm-review-loop` | keduanya | Jejak ronde review, persetujuan rencana (`plan approved … sha256=`), dan asumsi run headless. |
@@ -584,6 +610,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
   psm-develop/           # + ps-module-inventory.py, ps-plan-archive.py, ps-roadmap.py (fase & posisi),
                          #   ps-parallel.py (worktree per fungsi), ps-snapshot.py (snapshot validate di latar),
                          #   references/ecommerce-function-catalog.md, plan-facts.md, roadmap.md
+  psm-fix/               # SKILL.md only: it runs the scripts of psm-validate and psm-module-context
   psm-optimize/          # + ps-hotspot-scan.py, ps-dead-code.py, references/optimization-catalog.md,
                          #   perf-probes.md, lean-code.md
   psm-module-context/    # + ps-module-context.py (konteks per-module + rekonsiliasi)

@@ -11,6 +11,7 @@ Pemetaan maksud → workflow (panggil dengan nama skill-nya):
 | "perkaya module ini", "kembangkan lebih jauh dalam topik yang sama" | `psm-ideate` |
 | "rencanakan saja, jangan terapkan", rencana fungsi untuk direview dulu | `psm-plan` (lalu `psm-develop` menerapkannya) |
 | "tambah fitur/fungsi ke module yang ada" | `psm-develop` |
+| "perbaiki ini", "tampilannya salah", "harusnya begini": one small fault, no new function | `psm-fix` |
 | module besar yang dibangun bertahap, "buatkan roadmap", "bagi jadi fase" | `psm-plan` (menulis `.psm-roadmap.md`, lalu merencanakan fase pertama) |
 | "sampai mana", "ada berapa fase", "selanjutnya apa" | jawab langsung: `<skills-dir>/psm-develop/references/roadmap.md` > Menjawab |
 | "cek/validasi module", audit sebelum rilis | `psm-validate` |

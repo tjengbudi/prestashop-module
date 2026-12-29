@@ -103,7 +103,8 @@ def main():
                         and "/tmp/psm-installer" in t for t in (agents, rules)))
         overlaps = {"psm-ideate": ("bmad-brainstorming", "bmad-forge-idea"),
                      "psm-review-loop": ("bmad-review",),
-                     "psm-validate": ("bmad-qa-generate-e2e-tests",)}
+                     "psm-validate": ("bmad-qa-generate-e2e-tests",),
+                     "psm-fix": ("bmad-build",)}
         ok &= check("pilihan skill: tiap tumpang-tindih menunjuk skill psm & menyebut skill generiknya (kedua bentuk)",
                     "## Skill choice" in agents and "Skill choice (psm)" in rules
                     and all(f"`{p}`" in t and all(f"`{g}`" in t for g in gs)

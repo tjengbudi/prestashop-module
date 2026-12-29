@@ -42,6 +42,13 @@ why = "psm-develop melanjutkan rencana yang ditulis psm-plan."
 
 [[routes]]
 kind = "intent"
+when = "Fixing one small fault in a module: something shows or behaves wrong and the user knows what it should be"
+recommend = "psm-fix"
+alt = ["psm-develop (needs a new function, table, column or hook)"]
+why = "One approval, no plan files, checks only what changed; not bmad-build, and not psm-plan, which is for new functions."
+
+[[routes]]
+kind = "intent"
 when = "Module besar dibangun bertahap: roadmap, fase, atau langkah berikutnya"
 recommend = "psm-plan"
 why = "Membagi pekerjaan jadi fase di .psm-roadmap.md; psm-plan dan psm-develop menutup tiap run dengan posisi dan perintah fase berikutnya."

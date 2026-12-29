@@ -1,0 +1,11 @@
+[skill]
+bmod = "bmod-psm"
+source = "github:tjengbudi/prestashop-module/.claude/skills"
+required_skills = ["psm-validate", "psm-module-context", "psm-cross-version", "psm-agent-expert"]
+
+[skill.help]
+phase = "implement"
+when = "Fix one small fault in an existing module: one approval, no plan files, checks only what changed"
+not_when = "New function, table, column or hook (psm-develop)"
+writes = "module"
+after = ["psm-validate"]
