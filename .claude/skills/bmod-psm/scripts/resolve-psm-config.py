@@ -75,6 +75,11 @@ PSM_DEFAULTS = {
     # di bawah psm_e2e_slots (default); `shared` = mode CAP-7 lama, browser satu versi berbagi
     # satu toko (snapshot/lock/barrier + konfirmasi sekuensial). Selaras DEFAULT_E2E_BROWSER_MODE.
     "psm_e2e_browser_mode": "isolated",
+    # Containers per Layer 4 cell (isolated mode): `auto` = split a long cell over the free part of
+    # psm_e2e_slots, or a whole number >= 1; 1 = never split. Read by ps-run-layer.py.
+    "psm_e2e_shards": "auto",
+    # Memory limit of one Layer 4 browser container; same form as psm_flashlight_ps_memory.
+    "psm_e2e_browser_memory": "4g",
     # Module PENDAMPING Lapis 4 (prasyarat runtime module yang diuji, mis. bankwire bagi module
     # konfirmasi pembayaran): folder module dipisah koma, relatif terhadap root project atau
     # absolut (root checkout ber-`modules/<nama>` diterima). ps-e2e-run me-mount & meng-install

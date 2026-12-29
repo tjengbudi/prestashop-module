@@ -126,6 +126,30 @@ flashlight,scenario` jadi Lapis 2 saja, `--layer scenario` selesai tanpa anak (e
 Lapis 5 tak disentuh. Dulu jatuh ke run penuh (bankwire: 223 skenario diulang tiga menit sesudah
 run sebagian menyegarkannya). Paksa run ulang = tanpa `--scenario-reuse`.
 
+### Bagi dan pakai ulang spec E2E (Lapis 4)
+
+Mode browser `isolated` saja. Spec satu sel berbagi satu toko dan satu sesi browser, jadi keduanya
+bersandar pada satu aturan: yang dibutuhkan sebuah spec = `requires`-nya (transitif); spec **tanpa**
+kunci `requires` dianggap butuh setiap spec yang nama filenya lebih kecil.
+
+- **Bagi** (`psm_e2e_shards`, default `auto`): sel yang lama dipecah ke beberapa container, tiap
+  bagian lengkap dengan prasyaratnya, dibagi rata menurut lama spec di histori. Hasilnya satu
+  rekaman per sel seperti biasa (`shards` di rekaman menyebut tiap bagian), sah juga untuk rilis.
+  Bagian tanpa hasil tak pernah meloloskan sel. Runner mencetak perkiraan waktunya dan, bila ada,
+  jumlah spec tanpa kunci `requires` yang menahan pembagian: tulis `"requires": []` di spec yang
+  memang mandiri. Sel yang sudah mulai menyelesaikan semua bagiannya walau ada `fail`.
+- **Merah hanya saat dibagi** = spec itu memakai sisa keadaan spec lain tanpa menyebutnya. Perbaiki
+  spec-nya (tulis prasyaratnya di `requires`, atau siapkan keadaannya sendiri lewat `given`), bukan
+  source module. Belum sempat → `psm_e2e_shards = "1"` untuk project itu.
+- **Pakai ulang** (mode harian): bila sejak rekaman dingin penuh terakhir hanya `tests/e2e/*.json`
+  yang berubah, plan membawa `e2e_scenario_reuse` per sel (`run`, `reuse`, `changed`; sel lain →
+  `e2e_scenario_reuse_skipped` beralasan) dan perintahnya `--scenario-reuse`. Yang dijalankan: spec
+  berubah/baru, spec yang dulu gagal, spec yang bergantung padanya, dan prasyarat mereka. Sisanya
+  diambil dari rekaman lama; rekaman baru ber-`scenario_reuse` dan dihitung lulus di mode harian.
+  Jalan penuh bila: kode module, fixture, atau image berubah; ada spec yang dulu gagal tapi filenya
+  dan prasyaratnya tak berubah (hanya keberuntungan atau urutan yang bisa menghijaukannya); atau lebih dari
+  70% waktu tetap harus dijalankan. Mode rilis tak pernah memakainya.
+
 ## Pantau run Docker
 
 **Jangan edit module selagi lapis Docker jalan.** Bukti dicap isi saat run mulai; edit di tengah
@@ -136,9 +160,9 @@ tak memuat `next_commands`; alur ini selalu `--per-version`.
 
 **Batas sumber daya container.** Tiap container uji dibatasi: flashlight `psm_flashlight_ps_memory`
 (2g) dan `psm_flashlight_ps_cpus` (2), DB `psm_flashlight_db_memory` (1g) dan `psm_flashlight_db_cpus`
-(1); swap sama dengan memori. Container browser Lapis 4 berbatas tetap 2g / 2 CPU; browser yang
-dimatikan karenanya membuat selnya `inconclusive` (`launch_error` menyebut batas memori), tak pernah
-temuan module. Proses yang melewati batas memori dimatikan kernel, dan run-nya
+(1), container browser Lapis 4 `psm_e2e_browser_memory` (4g; CPU tetap 2); swap sama dengan memori.
+Browser yang dimatikan karenanya membuat selnya `inconclusive` (`launch_error` menyebut key itu), tak
+pernah temuan module; biasanya karena module memuat hal berat di halaman (mis. model AI). Proses yang melewati batas memori dimatikan kernel, dan run-nya
 menutup dengan `END teardown oom(<ps|db>: …)` plus `PERINGATAN` di stderr. Hasil run itu bisa tak
 lengkap (phpstan, install atau snippet PHP yang terputus): jangan dibaca sebagai bersih dan jangan
 diperbaiki di source. Sampaikan ke Budi key mana yang perlu dinaikkan di config project (headless:

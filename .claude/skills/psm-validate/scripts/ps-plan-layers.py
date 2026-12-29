@@ -36,7 +36,8 @@ menang: `done`, `blocked-not-gradeable`, `blocked-infra`, `gate` (tier 1), `cold
 cakupan saja; absen -> --config, else default skrip) — langkah ber-tier yang tersaring kosong
 jadi `blocked-by-scope`. Kedua mode memancarkan `e2e_step`, `e2e_tier`, `e2e_focus_cell`,
 `e2e_focus_recorded_failure`, `e2e_next_cells`, `e2e_required_cells`, `e2e_cells_arg` (nilai
-`ps-run-layer.py --cells`), `e2e_blocked_causes`, `e2e_scenarios`, `e2e_warm` dan
+`ps-run-layer.py --cells`), `e2e_blocked_causes`, `e2e_scenarios`, `e2e_warm`, bila hanya spec E2E
+yang berubah `e2e_scenario_reuse` (+ `e2e_scenario_reuse_skipped`; perintahnya `--scenario-reuse`), dan
 `phase1_reuse`; mode `--per-version` juga `per_version[V].phase1_reuse`/`clean` (Lapis 1/2/5
 V dinilai lewat fungsi lapis ps-aggregate, dimuat malas). Orkestrator menjalankan PERSIS
 `e2e_cells_arg` dgn `--tier <e2e_tier>`, tak pernah memilih tier dgn judgment. Canary
@@ -255,6 +256,76 @@ def e2e_code_fingerprint(module_dir, reports_dir=None, extra_modules=None, class
         ["extra", e["name"], source_fingerprint(e["path"], scope="layers")]
         for e in sorted(extra_modules, key=lambda e: e["name"])]
     return _fingerprint_of(parts)
+
+
+def e2e_spec_split(module_dir, reports_dir=None, extra_modules=None, classes=None):
+    """(spec_files, spec_free_fingerprint) of the module as it is now.
+
+    `spec_files` = {file name: short content hash} of the specs in `tests/e2e/*.json`;
+    `spec_free_fingerprint` = the E2E fingerprint without those specs and without the classes that
+    never make Layer 4 stale. Every history record carries both, so a later run knows which specs
+    changed and that nothing else did (ps-e2e-parts.reuse_subset)."""
+    classes = load_change_classes() if classes is None else classes
+    inert = e2e_inert_classes(classes)
+    parts = e2e_parts()
+    files = {}
+
+    def skip(rel):
+        return bool(inert) and classify_file(rel, classes) in inert
+    entries = _manifest_entries(module_dir, reports_dir, "e2e", skip_file=skip)
+    rest = []
+    for entry in entries:
+        if parts.is_e2e_spec(entry[0]):
+            files[entry[0][len(parts.E2E_SPEC_DIR):]] = str(entry[2])[:16]
+        else:
+            rest.append(entry)
+    base = _fingerprint_of(rest)
+    if extra_modules:
+        base = _fingerprint_of([["module", "", base]] + [
+            ["extra", e["name"], source_fingerprint(e["path"], scope="layers")]
+            for e in sorted(extra_modules, key=lambda e: e["name"])])
+    return files, base
+
+
+_parts = None
+
+
+def e2e_parts():
+    """ps-e2e-parts.py (split and partial rerun of Layer 4), loaded once by path."""
+    global _parts
+    if _parts is None:
+        spec = importlib.util.spec_from_file_location(
+            "ps_e2e_parts", Path(__file__).resolve().parent / "ps-e2e-parts.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _parts = mod
+    return _parts
+
+
+def e2e_reuse_subset(records, authored, spec_files, spec_free_fp, image_tag):
+    """One owner for plan and runner of "which specs must run again" for one cell."""
+    parts = e2e_parts()
+    return parts.reuse_subset(records, authored, spec_files, spec_free_fp, image_tag,
+                              lambda r: record_state(r)["conclusive"],
+                              known=parts.known_seconds(records))
+
+
+def plan_e2e_reuse(histories, cells, authored, spec_files, spec_free_fp, tag_map):
+    """{cell: {run, reuse, changed, from_fingerprint, from_started_at}} for the cells of this step
+    that need only a partial run, and {cell: why} for the others."""
+    use, skipped = {}, {}
+    for cell in cells:
+        records, _tail = _history_entry(histories.get(cell))
+        sub, why = e2e_reuse_subset(records, authored, spec_files, spec_free_fp,
+                                    fl.resolve_tag(tag_map, split_cell(cell)[0]))
+        if sub is None:
+            skipped[cell] = why
+        else:
+            use[cell] = {"run": len(sub["run"]), "reuse": len(sub["reuse"]),
+                         "changed": sub["changed"][:20],
+                         "from_fingerprint": sub["from_fingerprint"],
+                         "from_started_at": sub["from_started_at"]}
+    return use, skipped
 
 
 def e2e_browser_mode(config_path):
@@ -1305,12 +1376,14 @@ def release_view(histories, session):
 
     Gerbang rilis = dari nol: bukti sesi lain (lulus atau gagal) tak dihitung, jadi plan
     menurunkan tier dari awal (canary, lalu gate) dan agregat hanya mengkredit sel yang
-    dibuktikan sesi ini. `corrupt_tail` dipertahankan apa adanya.
+    dibuktikan sesi ini. `corrupt_tail` dipertahankan apa adanya. A record that took part of its
+    results from an older one (`scenario_reuse`) never counts here: a release runs every spec.
     """
     out = {}
     for key, entry in histories.items():
         records, corrupt_tail = _history_entry(entry)
-        out[key] = ([r for r in records if r.get("session") == session], corrupt_tail)
+        out[key] = ([r for r in records if r.get("session") == session
+                     and not r.get("scenario_reuse")], corrupt_tail)
     return out
 
 
@@ -2033,7 +2106,13 @@ def version_clean(reports_dir, module_name, ver, skip=()):
 
 
 def _e2e_scenario_notes(module_dir):
-    """Catatan spec authored yang DILEWATI (JSON rusak / tanpa expect_*) — milik ps-e2e-run.
+    return _e2e_specs(module_dir)[1]
+
+
+def _e2e_specs(module_dir):
+    """(valid specs in run order, notes) from ps-e2e-run.discover_scenarios.
+
+    Catatan spec authored yang DILEWATI (JSON rusak / tanpa expect_*) — milik ps-e2e-run.
 
     Diimpor malas & by-path: aturan "spec mana yang sah" hanya boleh punya satu pemilik,
     dan menyalinnya ke sini akan jadi implementasi kedua yang mendrift diam-diam. Impor
@@ -2043,14 +2122,13 @@ def _e2e_scenario_notes(module_dir):
     """
     e2e_path = Path(__file__).resolve().parent / "ps-e2e-run.py"
     if not e2e_path.is_file():
-        return []
+        return [], []
     spec = importlib.util.spec_from_file_location("ps_e2e_run", e2e_path)
     if not (spec and spec.loader):
-        return []
+        return [], []
     e2e = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(e2e)
-    _found, notes = e2e.discover_scenarios(module_dir)
-    return notes
+    return e2e.discover_scenarios(module_dir)
 
 
 def _parse_scope_versions(raw):
@@ -2790,6 +2868,7 @@ def build_next_commands(ctx, per_version, tier, adversarial):
     container); by then the host version has already proven the content.
     `e2e` = langkah tier plan ini (null bila `e2e_cells_arg` null); flag interaktif-saja
     (`--scenarios-from-failed`, `--warm`, `--screenshot-dir`) hilang dengan `--headless`.
+    `--scenario-reuse` is added when `e2e_scenario_reuse` names a cell of this step.
     """
     m, r, t, c = ctx["module_path"], ctx["reports_dir"], ctx["session"], ctx["config"]
     ex, host = ctx["explicit"], ctx["host"]
@@ -2856,6 +2935,8 @@ def build_next_commands(ctx, per_version, tier, adversarial):
             args.append("--scenarios-from-failed")
         if interactive and tier.get("e2e_step") == "focus" and tier.get("e2e_warm"):
             args.append("--warm")
+        if tier.get("e2e_scenario_reuse"):
+            args.append("--scenario-reuse")
         passthrough = tags + (["--screenshot-dir", str(Path(r) / "e2e-shots")]
                               if interactive else [])
         if passthrough:
@@ -3102,10 +3183,11 @@ def main(argv=None):
     # memperbaiki lebih dulu. Sengaja TAK memblok: smoke universal tetap berguna walau
     # spec authored rusak (kejujurannya sudah dipikul e2e_smoke_only). Juga pembanding
     # `not-gradeable`/`scenario-notes` sel E2E.
-    notes = _e2e_scenario_notes(module_dir)
+    authored, notes = _e2e_specs(module_dir)
     try:
         histories = read_e2e_histories(args.reports_dir, module_dir.name, cfg_versions,
                                        cfg_browsers)
+        recorded = histories
         if release_session:
             histories = release_view(histories, release_session)
         # Saklar kelas inert-E2E (scenario-spec): rekaman ber-code_fingerprint sama dibaca segar
@@ -3132,6 +3214,20 @@ def main(argv=None):
     tier = derive_e2e_step(histories, list(histories), canary, requested, scope_browsers,
                            fingerprint, tag_map, args.session, current_notes=notes,
                            cold_only=bool(args.headless))
+    # Only E2E specs changed since a full cold record: the run drives those specs and keeps the
+    # other results. Never in release mode, and not for the short warm / failed-only loops.
+    if (not release_session and tier["e2e_next_cells"] and tier["e2e_scenarios"] == "full"
+            and not tier["e2e_warm"] and e2e_browser_mode(args.config) == "isolated"):
+        try:
+            spec_files, spec_free_fp = e2e_spec_split(module_dir, args.reports_dir, extra_modules,
+                                                      change_classes)
+        except PlanInputError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        use, skipped_reuse = plan_e2e_reuse(recorded, tier["e2e_next_cells"], authored,
+                                            spec_files, spec_free_fp, tag_map)
+        if use:
+            tier = dict(tier, e2e_scenario_reuse=use, e2e_scenario_reuse_skipped=skipped_reuse)
 
     if args.per_version:
         pv = plan_per_version(args.reports_dir, module_dir.name, requested,

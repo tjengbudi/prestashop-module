@@ -98,6 +98,9 @@ yang sama, *Then* yang sama, tanpa menambah atau mengurangi assertion:
 - selector/route core: `<skills-dir>/psm-validate/references/e2e-selectors.md` (+ KB
   `tech/e2e-selectors.md` project); pola BO lintas-versi dan `requires`:
   `<skills-dir>/psm-validate/references/e2e-quickstart.md`;
+- tiap spec E2E menulis `requires`: nama spec yang menyiapkan keadaannya, atau `[]` bila mandiri
+  (lebih disukai: keadaan disiapkan sendiri lewat `given`). Tanpa kunci itu runner tak bisa membagi
+  run ke beberapa container;
 - bentuk skenario Lapis 5: `uv run <skills-dir>/psm-validate/scripts/ps-scenario-run.py --help`.
 
 Sesudah spec ditulis, sebelum source disentuh: `uv run <skills-dir>/psm-validate/scripts/ps-spec-lint.py

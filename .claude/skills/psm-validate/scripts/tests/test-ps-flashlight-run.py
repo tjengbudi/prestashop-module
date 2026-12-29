@@ -2196,9 +2196,10 @@ def test_container_limits():
         return lines
 
     try:
-        ok &= check("defaults: ps 2g / 2 cpus, db 1g / 1 cpu",
+        ok &= check("defaults: ps 2g / 2 cpus, db 1g / 1 cpu, browser 4g / 2 cpus",
                     mod.DEFAULT_CONTAINER_LIMITS == {"ps": {"memory": "2g", "cpus": "2"},
-                                                     "db": {"memory": "1g", "cpus": "1"}}
+                                                     "db": {"memory": "1g", "cpus": "1"},
+                                                     "browser": {"memory": "4g", "cpus": "2"}}
                     and mod.CONTAINER_LIMITS == mod.DEFAULT_CONTAINER_LIMITS)
 
         # compose: each service carries ITS limits, swap pinned to memory
@@ -2233,10 +2234,11 @@ def test_container_limits():
 
         # config override; absent keys keep their value; empty and 0 lift the limit
         mod.set_container_limits({"psm_flashlight_ps_memory": "3G", "psm_flashlight_db_cpus": "1.5",
-                                  "unrelated": "x"})
+                                  "psm_e2e_browser_memory": "6g", "unrelated": "x"})
         ok &= check("config: given keys applied (memory lower-cased), others untouched",
                     mod.CONTAINER_LIMITS == {"ps": {"memory": "3g", "cpus": "2"},
-                                             "db": {"memory": "1g", "cpus": "1.5"}})
+                                             "db": {"memory": "1g", "cpus": "1.5"},
+                                             "browser": {"memory": "6g", "cpus": "2"}})
         mod.set_container_limits({"psm_flashlight_ps_memory": "", "psm_flashlight_ps_cpus": "0"})
         yml_free = mod._compose_file_text("db", "img", "localhost:8000", "/m")
         ok &= check("config: empty / 0 = no limit on that service, the other keeps its own",

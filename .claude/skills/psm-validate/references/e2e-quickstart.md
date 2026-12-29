@@ -29,10 +29,10 @@ done
 ```
 
 **Browser jalan di Docker, bukan di host.** Tiap pass engine menyalakan container browsernya
-sendiri (`psm-fl-…browser-<engine>-…`: nama unik, port acak khusus loopback, batas 2g memori /
-2 CPU) dan menghapusnya sesudah selesai — sel, versi, dan sesi yang berbeda jalan serentak tanpa
-berebut browser. Image belum ada → `browser-unavailable` beserta perintah `docker pull`-nya; browser
-host tak pernah dipakai diam-diam. Hanya `--headed` memakai browser host, dan hanya untuk itu
+sendiri (`psm-fl-…browser-<engine>-…`: nama unik, port acak khusus loopback, batas memori
+`psm_e2e_browser_memory`, default 4g, dan 2 CPU) dan menghapusnya sesudah selesai — sel, versi, dan
+sesi yang berbeda jalan serentak tanpa berebut browser. Image belum ada → `browser-unavailable`
+beserta perintah `docker pull`-nya; browser host tak pernah dipakai diam-diam. Hanya `--headed` memakai browser host, dan hanya untuk itu
 `uv run scripts/ps-e2e-run.py --install-browsers chromium,firefox` diperlukan.
 
 Catatan versi: tag image mengikuti `playwright` yang dikunci di header PEP723 `ps-e2e-run.py`
@@ -201,6 +201,11 @@ absen) yang menyiapkan state yang dibutuhkan spec ini. Contoh bankwire `checkout
   spec sah yang nama filenya lebih kecil (beserta prasyaratnya) — aman tapi lebar; `"requires": []`
   = tak butuh apa pun. Aturan kunci-absen itu hanya untuk skenario gagal itu sendiri (prasyarat yang
   tertarik hanya menyumbang `requires` deklarasinya) dan tak mengubah urutan jalan.
+- **Selalu tulis kunci ini**, `[]` bila spec-nya mandiri. Dari sini runner tahu spec mana yang boleh
+  jalan di container lain (sel yang lama dibagi) dan mana yang perlu diulang sesudah satu spec
+  diubah; satu spec tanpa kunci ini menahan semua spec sebelumnya di container yang sama
+  (`run-phases.md` > Bagi dan pakai ulang spec E2E). `ps-spec-lint.py` mendaftarnya di
+  `e2e.no_requires`.
 - **Tak sah** (spec dilewati dgn catatan): bukan list string, menyebut spec yang tak ada atau
   dirinya sendiri, siklus (semua anggotanya), atau prasyaratnya dilewati. `psm-universal-smoke` di
   `requires` sah dan no-op (smoke selalu jalan pertama).

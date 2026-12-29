@@ -331,9 +331,63 @@ def test_e2e_flags_pure():
     return ok
 
 
+def test_e2e_scenario_reuse():
+    """Only an E2E spec changed since a full cold record -> plan announces the partial run."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = setup(Path(td), {"psm_target_versions": "9.1", "psm_e2e_browsers": "chromium"})
+        e2e = mod / "tests" / "e2e"
+        e2e.mkdir(parents=True)
+
+        def write(name, text="x"):
+            (e2e / f"{name}.json").write_text(json.dumps(
+                {"name": name, "requires": [], "steps": [{"action": "goto", "path": "/"},
+                                                         {"action": "expect_text", "text": text}]}),
+                encoding="utf-8")
+        names = [f"s{i}" for i in range(6)]
+        for n in names:
+            write(n)
+        files, free = pl.e2e_spec_split(mod, str(rep))
+        ok &= check("e2e_spec_split: every spec by file name", sorted(files) == [f"{n}.json" for n in names])
+        ran = ["psm-universal-smoke", *names]
+        rec = {"version": "9.1", "browser": "chromium", "started_at": "2026-12-29T09:00:00.000000+00:00",
+               "state": "pass", "conclusive": True, "session": S, "boot": "cold", "scenario_set": "full",
+               "source_fingerprint": pl.e2e_fingerprint(mod, str(rep)),
+               "image_tag": pl.fl.resolve_tag(pl.fl.parse_tag_map(None, None), "9.1"),
+               "install": {"ok": True}, "authored_assertions": 6, "findings": [], "inconclusive": [],
+               "scenario_notes": [], "browser_notes": [], "scenarios_run": ran,
+               "scenario_counts": {n: {"assertions": 1, "console_errors": 0} for n in ran},
+               "spec_files": files, "spec_free_fingerprint": free}
+        pl.append_record(pl.history_path(str(rep), "mymod", "9.1", "chromium"), rec)
+        _r, d = plan(mod, rep, cfg, "--per-version")
+        ok &= check("evidence fresh -> nothing to run", d["e2e_step"] == "done")
+        write("s3", "y")
+        ok &= check("a spec edit leaves the spec-free fingerprint alone",
+                    pl.e2e_spec_split(mod, str(rep))[1] == free)
+        _r, d = plan(mod, rep, cfg, "--per-version")
+        use = (d.get("e2e_scenario_reuse") or {}).get("9.1:chromium") or {}
+        ok &= check("spec edited -> 1 runs, 5 kept, the changed file named",
+                    (use.get("run"), use.get("reuse"), use.get("changed")) == (1, 5, ["s3.json"]))
+        ok &= check("the E2E command carries --scenario-reuse (headless too)",
+                    "--scenario-reuse" in argv_of(d["next_commands"]["e2e"]["cmd"])
+                    and "--scenario-reuse" in argv_of(plan(mod, rep, cfg, "--per-version", "--headless")[1]
+                                                      ["next_commands"]["e2e"]["cmd"]))
+        _r, d = plan(mod, rep, cfg, "--per-version", "--release")
+        ok &= check("release: never", "e2e_scenario_reuse" not in d
+                    and "--scenario-reuse" not in argv_of(d["next_commands"]["e2e"]["cmd"]))
+        (mod / "tests" / "scenarios" / "a.json").write_text('{"x": 1}', encoding="utf-8")
+        _r, d = plan(mod, rep, cfg, "--per-version")
+        ok &= check("a Layer 5 spec edited as well -> still partial", "e2e_scenario_reuse" in d)
+        (e2e / "helper.php").write_text("<?php\n", encoding="utf-8")
+        _r, d = plan(mod, rep, cfg, "--per-version")
+        ok &= check("another test file changed -> full run", "e2e_scenario_reuse" not in d)
+    return ok
+
+
 def main():
     results = [f() for f in (test_adversarial_field, test_next_commands_layer_grouping, test_next_commands,
-                                 test_e2e_flags_pure, test_adversarial_delta_mode)]
+                                 test_e2e_flags_pure, test_adversarial_delta_mode,
+                                 test_e2e_scenario_reuse)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

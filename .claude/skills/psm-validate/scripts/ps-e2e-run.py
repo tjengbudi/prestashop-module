@@ -225,12 +225,11 @@ DEFAULT_BROWSERS = "chromium,firefox"
 # Kunci playwright = header PEP723 di atas (test menjaga keduanya sama). Naikkan keduanya
 # bersamaan, lalu tarik image browser versi baru sekali per mesin.
 PLAYWRIGHT_VERSION = "1.66.0"
-# Browsers run in the official Playwright image; its tag must match the client version. The limits
-# are fixed: one browser with one page stays far below them, and a kill is reported as infra.
+# Browsers run in the official Playwright image; its tag must match the client version. Their
+# limits live in fl.CONTAINER_LIMITS["browser"] (memory: psm_e2e_browser_memory); a kill at the
+# limit is reported as infra, never as a finding.
 BROWSER_IMAGE = f"mcr.microsoft.com/playwright:v{PLAYWRIGHT_VERSION}-noble"
 BROWSER_PORT = 3000            # inside the container; the host port is ephemeral, loopback only
-BROWSER_MEMORY = "2g"
-BROWSER_CPUS = "2"
 BROWSER_START_TIMEOUT = 60     # seconds until the Playwright server answers
 INSTALL_BROWSERS_FLAG = "--install-browsers"
 RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")  # bentuk fl.RUN_ID (uuid4 hex 12)
@@ -2014,6 +2013,14 @@ def count_authored_assertions(driven):
     return n
 
 
+def scenario_counts(eng):
+    """{scenario: {assertions, console_errors}} of one engine: the per-spec share of the cell's
+    totals, so a split or partial run can add them up without counting a spec twice."""
+    return {sc["name"]: {"assertions": count_authored_assertions([{"scenarios": [sc]}]),
+                         "console_errors": len(sc.get("console_errors") or [])}
+            for sc in eng.get("scenarios", [])}
+
+
 def assemble_findings(full_ver, driven):
     """Dari hasil tiap engine, pisahkan temuan konklusif (memblok) vs inconclusive.
 
@@ -2102,8 +2109,7 @@ def _browser_run_cmd(name, package_dir, secret):
     never `psm.slots`, which counts shops. The random path keeps other local users out.
     """
     return ["docker", "run", "-d", "--pull", "never", "--init", "--name", name, *fl._label_flags(),
-            "--memory", BROWSER_MEMORY, "--memory-swap", BROWSER_MEMORY, "--cpus", BROWSER_CPUS,
-            "--shm-size", "1g", "--user", "pwuser", "-p", f"127.0.0.1::{BROWSER_PORT}",
+            *fl._limit_flags("browser"), "--shm-size", "1g", "--user", "pwuser", "-p", f"127.0.0.1::{BROWSER_PORT}",
             "-v", f"{package_dir}:/opt/playwright:ro", BROWSER_IMAGE,
             "node", "/opt/playwright/cli.js", "run-server", "--host", "0.0.0.0",
             "--port", str(BROWSER_PORT), "--path", f"/{secret}"]
@@ -2165,7 +2171,9 @@ def browser_container_trouble(name):
         return f"container browser hilang: {err[-120:]}"
     running, _, oom = out.partition(" ")
     if oom == "true":
-        return f"proses browser dimatikan karena batas memori container ({BROWSER_MEMORY})"
+        return ("proses browser dimatikan karena batas memori container "
+                f"({fl.CONTAINER_LIMITS['browser']['memory'] or 'tanpa batas'}); naikkan "
+                "psm_e2e_browser_memory")
     return None if running == "true" else "container browser berhenti di tengah run"
 
 
@@ -2614,7 +2622,8 @@ def _new_cell():
             "scenarios_run": None, "findings": None, "inconclusive": None,
             "authored_assertions": None, "bo_authed": None, "launch_error": None,
             "browser_notes": [], "console_errors": None, "screenshots": None,
-            "phase_durations": {}, "scenario_spans": None, "parallel_only": None}
+            "phase_durations": {}, "scenario_spans": None, "scenario_counts": None,
+            "parallel_only": None}
 
 
 def _not_run_cell(reason):
@@ -2638,6 +2647,7 @@ def _fill_cell(cell, eng, full_ver, scenarios):
         "scenarios_run": [] if eng.get("launch_error") else [sc["name"] for sc in scenarios],
         "findings": findings, "inconclusive": inconclusive,
         "authored_assertions": count_authored_assertions([eng]),
+        "scenario_counts": scenario_counts(eng),
         "bo_authed": bool(eng.get("bo_authed")),
         "launch_error": eng.get("launch_error"),
         "console_errors": sum(len(sc.get("console_errors", [])) for sc in scs),
@@ -2879,6 +2889,7 @@ def worker_main(spec_path):
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     engine = spec["engine"]
     fl.RUN_ID = spec["run_id"]
+    fl.CONTAINER_LIMITS["browser"].update(spec.get("browser_limits") or {})
     fl.progress_attach(spec.get("progress_file"), spec["version"], spec.get("slow_after"))
     ctx = dict(spec["ctx"])
     if spec.get("job_id"):
@@ -3027,7 +3038,7 @@ def run_parallel_workers(full_ver, engines, scenarios, ctx, *, ver_shot_dir=None
                 "progress_file": str(fl._PROGRESS["path"]) if fl._PROGRESS.get("path") else None,
                 "slow_after": fl._PROGRESS.get("slow_after"), "lock": str(paths["lock"]),
                 "holders_dir": str(paths["holders"]), "step_dir": str(paths["step"]),
-                "headed": bool(headed)}
+                "headed": bool(headed), "browser_limits": fl.CONTAINER_LIMITS["browser"]}
         unreleased = []   # engine yang `.done`-nya gagal ditulis
         for e in engines:
             spec_path = workdir / f"{e}.spec.json"

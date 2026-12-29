@@ -1452,14 +1452,20 @@ DEFAULT_PS_MEMORY = "2g"
 DEFAULT_PS_CPUS = "2"
 DEFAULT_DB_MEMORY = "1g"
 DEFAULT_DB_CPUS = "1"
+# Layer 4 browser. A module can load heavy code in the page (an AI model in a worker): a real one
+# passed 2g with a single spec. Its CPU limit has no config key.
+DEFAULT_BROWSER_MEMORY = "4g"
+BROWSER_CPUS = "2"
 DEFAULT_CONTAINER_LIMITS = {"ps": {"memory": DEFAULT_PS_MEMORY, "cpus": DEFAULT_PS_CPUS},
-                            "db": {"memory": DEFAULT_DB_MEMORY, "cpus": DEFAULT_DB_CPUS}}
+                            "db": {"memory": DEFAULT_DB_MEMORY, "cpus": DEFAULT_DB_CPUS},
+                            "browser": {"memory": DEFAULT_BROWSER_MEMORY, "cpus": BROWSER_CPUS}}
 CONTAINER_LIMITS = {svc: dict(v) for svc, v in DEFAULT_CONTAINER_LIMITS.items()}
 LIMIT_CONFIG_KEYS = {
     "psm_flashlight_ps_memory": ("ps", "memory"),
     "psm_flashlight_ps_cpus": ("ps", "cpus"),
     "psm_flashlight_db_memory": ("db", "memory"),
     "psm_flashlight_db_cpus": ("db", "cpus"),
+    "psm_e2e_browser_memory": ("browser", "memory"),
 }
 _LIMIT_MEMORY_RE = re.compile(r"^[1-9][0-9]*[kmg]$")  # a unit is required: a bare "2" is 2 bytes
 _LIMIT_CPUS_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
@@ -1497,7 +1503,7 @@ def set_container_limits(cfg):
 
 
 def _limit_flags(service):
-    """`docker run` flags for one service (`ps` or `db`)."""
+    """`docker run` flags for one service (`ps`, `db` or `browser`)."""
     lim = CONTAINER_LIMITS.get(service, {})
     flags = []
     if lim.get("memory"):

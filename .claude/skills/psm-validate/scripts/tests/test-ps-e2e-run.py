@@ -1859,6 +1859,7 @@ def test_cap7_worker_main_inprocess():
     print("\n[CAP-7: worker_main]")
     fl = mod.fl
     saved = (fl.RUN_ID, dict(fl._PROGRESS), mod.drive_engine, dict(fl._TIMING))
+    saved_limits = dict(fl.CONTAINER_LIMITS["browser"])
     try:
         with tempfile.TemporaryDirectory() as td:
             def spec(name, drive):
@@ -1872,6 +1873,7 @@ def test_cap7_worker_main_inprocess():
                       "progress_file": str(d / "p.log"), "slow_after": None,
                       "lock": str(d / "l.lock"), "holders_dir": str(d / "h"),
                       "step_dir": str(d / "s"), "screenshot_dir": None, "headed": False,
+                      "browser_limits": {"memory": "6g", "cpus": "2"},
                       "result": str(d / "r.json")}
                 (d / "spec.json").write_text(json.dumps(sp))
                 with contextlib.redirect_stderr(io.StringIO()):
@@ -1889,6 +1891,8 @@ def test_cap7_worker_main_inprocess():
                         and [t[0] for t in res["timings"]][-1] == "browser:chromium"
                         and set(res["scenario_spans"]) == {"x"} and fl.RUN_ID == "0123456789ab"
                         and (d / "s" / "chromium.0").exists())
+            ok &= check("worker_main: the browser memory limit of the version process applies",
+                        fl.CONTAINER_LIMITS["browser"]["memory"] == "6g")
             ok &= check("worker_main: baris log ke log versi (progress_attach, tanpa truncate), "
                         "tanpa DONE",
                         " START browser:chromium " in log and " DONE" not in log
@@ -1930,6 +1934,7 @@ def test_cap7_worker_main_inprocess():
             rc, d = spec("gone", gone)
             ok &= check("worker ParentGone -> exit 1 tanpa hasil", rc == 1 and not (d / "r.json").exists())
     finally:
+        fl.CONTAINER_LIMITS["browser"] = saved_limits
         fl.RUN_ID = saved[0]
         fl._PROGRESS.clear()
         fl._PROGRESS.update(saved[1])
@@ -4823,8 +4828,11 @@ def test_browser_container():
                 "swap limit, unprivileged user, secret path",
                 "--pull never" in text and f"-p 127.0.0.1::{mod.BROWSER_PORT}" in text
                 and "-v /pkg:/opt/playwright:ro" in text and "--user pwuser" in text
-                and f"--memory {mod.BROWSER_MEMORY} --memory-swap {mod.BROWSER_MEMORY}" in text
+                and "--memory 4g --memory-swap 4g --cpus 2" in text
                 and text.endswith("--path /s3cret") and mod.BROWSER_IMAGE in cmd)
+    with mock.patch.dict(mod.fl.CONTAINER_LIMITS, {"browser": {"memory": "6g", "cpus": "2"}}):
+        ok &= check("run command: psm_e2e_browser_memory sets the limit",
+                    "--memory 6g --memory-swap 6g" in " ".join(mod._browser_run_cmd("x", "/p", "s")))
     ok &= check("run command: ownership labels, but never a shop slot label",
                 f"{mod.fl.LABEL_RUN}={mod.fl.RUN_ID}" in cmd and mod.fl.LABEL_SLOTS not in text)
 
@@ -4888,8 +4896,9 @@ def test_browser_container():
                 and name.startswith(mod.fl.CONTAINER_PREFIX + "-"))
     d = _FakeDocker(oom="true")
     r, _ = drive(d)
-    ok &= check("browser killed at the memory limit: results dropped, launch_error names it",
-                r["scenarios"] == [] and r["bo_authed"] is False and "batas memori" in r["launch_error"])
+    ok &= check("browser killed at the memory limit: results dropped, launch_error names the setting",
+                r["scenarios"] == [] and r["bo_authed"] is False and "batas memori" in r["launch_error"]
+                and "psm_e2e_browser_memory" in r["launch_error"])
     d = _FakeDocker(running="false")
     r, _ = drive(d)
     ok &= check("container gone after the pass: results dropped",

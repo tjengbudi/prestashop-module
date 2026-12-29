@@ -52,6 +52,17 @@ def _run(argv):
     return rc, out.getvalue(), err.getvalue()
 
 
+def test_no_requires():
+    """Specs without the `requires` key are listed, but the module stays clean."""
+    step = [{"action": "expect_text", "text": "x"}]
+    with tempfile.TemporaryDirectory() as td:
+        m = _module(td, e2e={"a.json": {"name": "a", "requires": [], "steps": step},
+                             "b.json": {"name": "b", "steps": step}})
+        res = mod.lint(m)
+    return check("no_requires: only the spec without the key, clean stays true",
+                 res["e2e"]["no_requires"] == ["b.json"] and res["clean"] is True)
+
+
 def test_php_lint():
     """Cek sintaks PHP: ekstraksi `php -r` dari `sh` (tokenisasi sh) & aksi php; php -l per image
     (docker dipalsukan); lewati bila docker/image absen; catatan membuat clean false."""
@@ -158,7 +169,8 @@ def main():
         rc, out, _ = _run([str(m)])
         res = json.loads(out)
         ok &= check("module tanpa tests/ -> bersih, exit 0",
-                    rc == 0 and res["clean"] and res["e2e"] == {"scenarios": [], "notes": []}
+                    rc == 0 and res["clean"] and res["e2e"] == {"scenarios": [], "notes": [],
+                                                                      "no_requires": []}
                     and res["scenario"] == {"scenarios": [], "notes": []})
     with tempfile.TemporaryDirectory() as td:
         m = _module(td,
@@ -191,6 +203,7 @@ def main():
         ok &= check("bankwire bersih (>= 5 spec E2E, >= 3 skenario Lapis 5, tanpa catatan)",
                     rc == 0 and res["clean"] is True and len(res["e2e"]["scenarios"]) >= 5
                     and len(res["scenario"]["scenarios"]) >= 3)
+    ok &= test_no_requires()
     ok &= test_php_lint()
     print("\nSEMUA TEST LOLOS" if ok else "\nADA TEST GAGAL")
     return 0 if ok else 1

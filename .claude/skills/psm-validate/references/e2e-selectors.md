@@ -89,7 +89,8 @@ Selector gabungan yang aman di ketiga versi:
   terakhir spec sebelumnya.
 - **Spec yang jalan tepat sebelum spec-mu ditentukan nama file, bukan `requires`.** `requires`
   hanya menjamin spec yang disebut sudah jalan lebih dulu; spec siap lain bernama file lebih kecil
-  jalan di antaranya dan sesinya ikut terbawa.
+  jalan di antaranya dan sesinya ikut terbawa — dan bila sel dibagi ke beberapa container, spec
+  tetangganya berganti. Jangan mengandalkan tetangga.
 - **`expect_text` sesudah submit/redirect**: dahului dengan `expect_visible` atas elemen penanda,
   atau pakai `wait_for_text`.
 

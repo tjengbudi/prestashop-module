@@ -13,9 +13,12 @@ tak ada salinan kedua) dan berhenti di situ.
 
 Output JSON:
   {"module": "<nama>", "clean": bool,
-   "e2e":      {"scenarios": [nama efektif, urutan jalan], "notes": [...]},
+   "e2e":      {"scenarios": [nama efektif, urutan jalan], "notes": [...], "no_requires": [...]},
    "scenario": {"scenarios": [nama], "notes": [...]}}
 `notes` sama persis dengan `scenario_notes` lapisnya (dan `e2e_scenario_notes` ps-plan-layers).
+`e2e.no_requires` = spec files without the `requires` key: valid (never affects `clean`), but the
+runner has to assume that they need every spec before them, so they hold back the split of a long
+cell over several containers. Write `"requires": []` in a spec that needs none.
 Catatan "tak ada aksi expect_*" tidak melewati spec, tapi tetap dihitung: sel E2E dengan
 catatan apa pun bukan bukti gate-grade.
 
@@ -188,7 +191,8 @@ def lint(module_dir):
     e_found, e_notes = e2e.discover_scenarios(module_dir)
     s_found, s_notes = scen.discover_scenarios(module_dir)
     return {"module": Path(module_dir).name, "clean": not e_notes and not s_notes,
-            "e2e": {"scenarios": [s["name"] for s in e_found], "notes": e_notes},
+            "e2e": {"scenarios": [s["name"] for s in e_found], "notes": e_notes,
+                    "no_requires": [s["source"] for s in e_found if s["requires"] is None]},
             "scenario": {"scenarios": [s["name"] for s in s_found], "notes": s_notes}}
 
 

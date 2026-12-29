@@ -162,6 +162,20 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     sendiri sedang dihentikan). Rekaman iterasi run yang menelurkan keeper membawa `keeper_boot`;
     `phase_durations` sel memuat `keeper-wait` bila fase itu jalan. Bukti warm TAK PERNAH
     gate-grade. Hentikan keeper: `ps-flashlight-run.py --stop-job <warm-id>`.
+  - SPLIT CELLS (ps-e2e-parts.py; `psm_e2e_shards` or `--scenario-shards`, `auto` by default;
+    `isolated` mode, not with `--warm`/`--headed`): a long cell runs in several containers, each a
+    child of its own (claim, slot, `-o`, log `<module>-e2e-<ver>-<browser>-s<k>.progress.log`) that
+    gets its share as `--scenarios=`. Every share is closed under `requires`; a spec without the
+    key takes everything before it along. The cell's log opens with `SHARDS`, so ps-watch follows
+    the others. One record per cell (`shards` lists the parts). A part without a result makes the
+    cell inconclusive, or `fail` + `partial` when another part has a finding. A started cell runs
+    all its parts: fail-fast skips only cells of which nothing started, and `no-slots` waits
+    E2E_SHARD_WAIT instead of the startup limit.
+  - PARTIAL RERUN (`--scenario-reuse`, plan `e2e_scenario_reuse`): only `tests/e2e/*.json` changed
+    since the newest full cold record of a cell -> the child drives the changed specs, the ones
+    that failed, their dependents and prerequisites; the other results come from that record
+    (`scenario_reuse` in the new one). Otherwise every spec runs (reason on stderr). Such a record
+    never counts for a release (ps-plan-layers.release_view).
   - Baris terakhir stdout: satu JSON `{"e2e_status": "ran"|"skipped", "reason",
     "appended": ["<ver>:<browser>", ...], "cells": {"<ver>:<browser>": {"state", "reason",
     "history"}}, "source_fingerprint"}` — dicetak di setiap exit kecuali error input pra-spawn
@@ -301,6 +315,11 @@ DEFAULT_E2E_WARM_TTL = 60
 # barrier/rerun-seq. `shared` (opt-in) = mode CAP-7 lama: satu container per versi, browser
 # paralel (atau berurutan) di dalamnya + konfirmasi sekuensial. Default dikunci ke PSM_DEFAULTS
 # resolver lewat test drift.
+# Containers per E2E cell (ps-e2e-parts.pick_split): `auto` or a whole number >= 1; 1 = one container.
+E2E_SHARDS_KEY = "psm_e2e_shards"
+# A cell that has started keeps waiting for slots for its other shards this long (seconds): giving
+# up after the usual startup limit would throw away the shards that already ran.
+E2E_SHARD_WAIT = 3600
 BROWSER_MODE_KEY = "psm_e2e_browser_mode"
 E2E_BROWSER_MODES = ("isolated", "shared")
 DEFAULT_E2E_BROWSER_MODE = "isolated"
@@ -857,7 +876,10 @@ RECORD_KEYS = (
     "bo_authed", "findings", "inconclusive", "authored_assertions", "scenario_notes",
     "browser_notes", "parallel_only", "console_errors", "screenshots", "scenario_spans",
     "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "extra_modules",
-    "skipped_scenarios", "boot_wall_clock", "boot_log", "code_fingerprint")
+    "skipped_scenarios", "boot_wall_clock", "boot_log", "code_fingerprint",
+    # Layer 4 in parts (ps-e2e-parts.py): per-spec counts and spec hashes let a later run reuse
+    # results; `scenario_reuse` / `shards` say how this record was put together (else null).
+    "scenario_counts", "spec_files", "spec_free_fingerprint", "scenario_reuse", "shards")
 # Field level-versi anak, disalin ke SETIAP rekaman versi itu (browser-unavailable termasuk).
 VERSION_KEYS = ("run_id", "boot", "boot_id", "boot_phases", "boot_wall_clock", "boot_log",
                 "image_tag", "browser_mode", "errors", "install", "scenario_notes",
@@ -865,7 +887,8 @@ VERSION_KEYS = ("run_id", "boot", "boot_id", "boot_phases", "boot_wall_clock", "
 # Field per sel dari `cells.<engine>` anak.
 CELL_KEYS = ("started_at", "finished_at", "scenario_set", "scenarios_run", "findings",
              "inconclusive", "authored_assertions", "bo_authed", "launch_error", "browser_notes",
-             "console_errors", "screenshots", "phase_durations", "scenario_spans", "parallel_only")
+             "console_errors", "screenshots", "phase_durations", "scenario_spans", "parallel_only",
+             "scenario_counts")
 # State sel yang DISET anak (ps-e2e-run CHILD_SET_REASONS): `inconclusive` ber-reason ini
 # dipertahankan apa adanya, tanpa derive_state (seperti `not-run`). Hanya CELL_ERROR_REASONS
 # yang membawa `errors` level-sel (sub-fase yang gagal); `warm-reset`/`stopped` = iterasi warm
@@ -1004,6 +1027,11 @@ def read_e2e_config(path, fl):
         except ValueError:
             raise InputError(f"--config: psm_e2e_warm_ttl={cfg.get('psm_e2e_warm_ttl')!r} harus "
                              "bilangan bulat >= 1 (menit)") from None
+    try:
+        shards = parse_scenario_shards(cfg.get(E2E_SHARDS_KEY) or "auto")
+    except InputError:
+        raise InputError(f"--config: {E2E_SHARDS_KEY}={cfg.get(E2E_SHARDS_KEY)!r} harus auto atau "
+                         "bilangan bulat >= 1 (kosong = auto)") from None
     mode = cfg.get(BROWSER_MODE_KEY)
     if mode is not None and not isinstance(mode, str):
         raise InputError(f"--config: {BROWSER_MODE_KEY}={mode!r} harus "
@@ -1015,7 +1043,7 @@ def read_e2e_config(path, fl):
     return {"versions": versions, "browsers": browsers, "tag_map": tag_map,
             "startup_timeout": timeout, "slots": slots, "canary": canary,
             "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL,
-            "browser_mode": mode}
+            "browser_mode": mode, "shards": shards}
 
 
 def parse_slots(raw):
@@ -1122,7 +1150,8 @@ def build_record(pl, ver, engine, *, vres, cell, reason, admitted, ctx, run_id=N
     rec.update(version=ver, browser=engine, session=ctx["session"],
                source_fingerprint=ctx["fingerprint"],
                code_fingerprint=ctx.get("code_fingerprint"), job_id=ctx["job_id"],
-               tier=ctx["tier"], keeper_boot=keeper_boot)
+               tier=ctx["tier"], keeper_boot=keeper_boot, spec_files=ctx.get("spec_files"),
+               spec_free_fingerprint=ctx.get("spec_free_fingerprint"))
     child_set = cell is not None and (
         cell.get("state") == "not-run"
         or (cell.get("state") == "inconclusive" and cell.get("reason") in CHILD_SET_REASONS))
@@ -1280,6 +1309,7 @@ def _e2e_input(args, extra, fl, log):
         # Sidik tanpa file kelas inert-E2E (scenario-spec): plan/agregat memakai ulang rekaman
         # ini lintas perubahan spec skenario saja bila kelasnya dinyalakan.
         code_fingerprint = pl.e2e_code_fingerprint(args.module, args.reports_dir, extras)
+        spec_files, spec_free_fp = pl.e2e_spec_split(args.module, args.reports_dir, extras)
     except pl.PlanInputError as e:
         raise InputError(str(e)) from None
     requested = None
@@ -1302,7 +1332,77 @@ def _e2e_input(args, extra, fl, log):
             "manifest": e2e_manifest,
             "slots": slots, "startup_timeout": startup_timeout,
             "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
-            "warm_requested": requested, "browser_mode": cfg["browser_mode"]}
+            "warm_requested": requested, "browser_mode": cfg["browser_mode"],
+            "spec_files": spec_files, "spec_free_fingerprint": spec_free_fp,
+            "shards": (parse_scenario_shards(args.scenario_shards)
+                       if args.scenario_shards is not None else cfg["shards"])}
+
+
+def plan_e2e_parts(pl, args, inp, module_name, log):
+    """How each cell of this run is driven: {(ver, engine): {"seeds", "reuse", "authored"}}.
+
+    `seeds` = one `--scenarios` value per container (None = every spec); more than one = the cell
+    is split (ps-e2e-parts.pick_split). `reuse` = the subset of `--scenario-reuse`, else None.
+    Empty for `shared` mode, `--warm` and `--headed`: one container, every spec, as before."""
+    if inp["browser_mode"] != ISOLATED_MODE or args.warm or "--headed" in inp["extra"]:
+        if args.scenario_reuse:
+            log("scenario-reuse: only for the isolated browser mode without --warm/--headed — "
+                "every spec runs")
+        return {}
+    parts, e2e = pl.e2e_parts(), e2e_module()
+    authored, _notes = e2e.discover_scenarios(Path(args.module))
+    if not authored:
+        return {}
+    names = [s["name"] for s in authored]
+    n_cells = sum(len(b) for _v, b in inp["cells"])
+    out, warned = {}, False
+    for ver, engines in inp["cells"]:
+        for engine in engines:
+            cell = f"{ver}:{engine}"
+            try:
+                records, tail = pl.read_history(
+                    pl.history_path(args.reports_dir, module_name, ver, engine), ver, engine)
+            except pl.PlanInputError as e:
+                log(f"{cell}: {e}")
+                records, tail = [], True
+            seed, run, sub = inp.get("scenarios"), names, None
+            if seed:
+                run = [s["name"] for s in e2e.select_scenarios(authored, seed)[0]]
+            elif args.scenario_reuse:
+                sub, why = ((None, "the history ends in a damaged line") if tail else
+                            pl.e2e_reuse_subset(records, authored, inp["spec_files"],
+                                                inp["spec_free_fingerprint"], inp["tags"][ver]))
+                if sub is not None and parts.seed_problem(sub["run"]):
+                    sub, why = None, "a spec name holds a comma or outer spaces"
+                if sub is None:
+                    log(f"{cell}: every spec runs ({why})")
+                else:
+                    run = sub["run"]
+                    log(f"{cell}: {len(run)} specs run, {len(sub['reuse'])} keep the result of "
+                        f"{sub['from_started_at']} (changed: {', '.join(sub['changed'][:5])}"
+                        + (" ..." if len(sub["changed"]) > 5 else "") + ")")
+            secs = parts.seconds_of(authored, parts.known_seconds(records))
+            split = [run]
+            if inp["shards"] != 1 and not parts.seed_problem(run):
+                split = parts.pick_split(authored, run, secs, n_cells, inp["slots"], inp["shards"])
+            if len(split) > 1:
+                seeds = [",".join(p) for p in split]
+                mins = [sum(secs[n] for n in p) / 60 for p in split]
+                log(f"{cell}: {len(run)} specs over {len(split)} containers, estimated "
+                    f"{' + '.join(f'{m:.0f}' for m in mins)} min side by side instead of "
+                    f"{sum(secs[n] for n in run) / 60:.0f} min")
+            elif sub is not None:
+                seeds = [",".join(run) or parts.SMOKE_NAME]
+            else:
+                seeds = [seed]
+            loose = parts.undeclared(authored, run)
+            if loose and not warned and inp["shards"] != 1 and len(run) > 1:
+                warned = True
+                log(f"{len(loose)} specs have no `requires` key ({', '.join(loose[:5])}"
+                    + (" ..." if len(loose) > 5 else "") + "): each one stays in one container "
+                    "with every spec before it; write `\"requires\": []` in a spec that needs none")
+            out[(ver, engine)] = {"seeds": seeds, "reuse": sub, "authored": authored}
+    return out
 
 
 def resolve_failed_seed(pl, reports_dir, module_name, ver, browser, log):
@@ -1561,6 +1661,12 @@ class _SlotRun:
     string versi (run satu sel — termasuk `--warm` — tetap berkunci versi); tiap unit anak
     satu-engine (biaya 1, tanpa `--sequential-browsers`), log `<module>-e2e-<ver>-<engine>
     .progress.log`. `ver_of[unit]` = versi aslinya (label log, rekaman, `--versions` anak).
+
+    SHARDS (`inp["parts"]`, plan_e2e_parts): a split cell is several units, `<unit>` and
+    `<unit>#s<k>`, each with its own child, claim, slot and log (`...-s<k>.progress.log`).
+    `base_of[unit]` = the cell's first unit, `shards_of[base]` = all of them. The cell gets ONE
+    record, once its last shard is reaped (`_finish_cell`). A cell that has started runs all its
+    shards: fail-fast and `no-slots` only drop cells of which nothing has started.
     """
 
     def __init__(self, args, inp, extra, script, job_id, module_name, log, fl, pl):
@@ -1568,25 +1674,38 @@ class _SlotRun:
         self.module_name = module_name
         self.isolated = inp.get("browser_mode", "shared") == ISOLATED_MODE
         self.units, self.ver_of, self.engines_of = [], {}, {}
+        self.base_of, self.shards_of, self.part_of, self.seed_of = {}, {}, {}, {}
+        self.shard_out = {}          # unit of a split cell -> {"payload"} or {"missing"}
+        self.finished = set()        # split cells whose record is written (or that get none)
         for ver, engines in inp["cells"]:
             if self.isolated and len(engines) > 1:
                 pieces = [(f"{ver}:{e}", [e]) for e in engines]
             else:
                 pieces = [(ver, list(engines))]
-            for unit, es in pieces:
-                self.units.append(unit)
-                self.ver_of[unit] = ver
-                self.engines_of[unit] = es
+            for base, es in pieces:
+                part = (inp.get("parts") or {}).get((ver, es[0])) if self.isolated else None
+                seeds = part["seeds"] if part else [inp.get("scenarios")]
+                self.part_of[base] = part
+                self.shards_of[base] = [f"{base}#s{k}" if k else base for k in range(len(seeds))]
+                for k, unit in enumerate(self.shards_of[base]):
+                    self.units.append(unit)
+                    self.ver_of[unit] = ver
+                    self.engines_of[unit] = es
+                    self.base_of[unit] = base
+                    self.seed_of[unit] = seeds[k]
         self.order = {u: i for i, u in enumerate(self.units)}
         self.slots = inp["slots"]
         self.limit = max(0, inp["startup_timeout"])
         self.ctx = {"session": args.session, "fingerprint": inp["fingerprint"],
                     "code_fingerprint": inp.get("code_fingerprint"),
+                    "spec_files": inp.get("spec_files"),
+                    "spec_free_fingerprint": inp.get("spec_free_fingerprint"),
                     "job_id": job_id, "run_id": fl.RUN_ID, "tags": inp["tags"],
                     "tier": inp["tier"]}
         self.claim_of = {u: uuid.uuid4().hex[:12] for u in self.units}
         self.logs = {u: e2e_progress_file(args.reports_dir, args.module, self.ver_of[u],
-                                          self.engines_of[u][0] if self.isolated else None)
+                                          self.engines_of[u][0] + u[len(self.base_of[u]):]
+                                          .replace("#", "-") if self.isolated else None)
                      for u in self.units}
         self.tmp = tempfile.mkdtemp(prefix="psm-layer-")
         # argv dasar; `--slot-cost <biaya>` (+ `--sequential-browsers`) ditambahkan SAAT admisi.
@@ -1600,9 +1719,9 @@ class _SlotRun:
                    *extra, "--progress-file", self.logs[unit], "--job-id", job_id]
             self.base_cmds[unit] = [*cmd, "--engines", ",".join(self.engines_of[unit]),
                                     "--run-id", self.claim_of[unit], "--progress-append"]
-            if inp.get("scenarios"):
+            if self.seed_of[unit]:
                 # SATU token `--scenarios=<seed>`: nama berawalan `-` tetap utuh sampai ke anak.
-                self.base_cmds[unit].append(f"--scenarios={inp['scenarios']}")
+                self.base_cmds[unit].append(f"--scenarios={self.seed_of[unit]}")
             self.outs[unit] = out
         # Mode isolated: tiap unit men-drive satu engine — tak ada admisi sekuensial yang bisa
         # dipaksa, jadi histori tak dibaca untuk itu.
@@ -1708,7 +1827,7 @@ class _SlotRun:
         if self.running:
             tail = "own queue"
         else:
-            tail = f"budget {max(0, int(self.limit - self._budget_now()))}s left"
+            tail = f"budget {max(0, int(self._limit_now() - self._budget_now()))}s left"
         ago = int(time.monotonic() - self.last_pass) if self.last_pass else 0
         return f"{base}; {tail}; last pass {ago}s ago"
 
@@ -1848,12 +1967,18 @@ class _SlotRun:
 
     def _unstarted_records(self, reason, state, errors=None, outcome="cancelled"):
         """Rekaman tiap sel yang masih antre (urutan rencana); antrean dikosongkan. Return
-        [(versi, semua-tertulis?)]."""
+        [(versi, semua-tertulis?)]. A split cell gets one record, from its first unit; the other
+        queued shards of it only close their wait. Shards of a cell that has started are not
+        touched here (see `_drop_started`)."""
         out = []
-        for ver in list(self.queue):
+        for ver in [u for u in self.queue if not self._started(u)]:
             if self.append_error:
                 break
             self._close_wait(ver, outcome)
+            if ver != self.base_of[ver]:
+                out.append((ver, True))
+                continue
+            self.finished.add(ver)
             decided = utc_now()
             ok = True
             for e in self.engines_of[ver]:
@@ -1863,32 +1988,60 @@ class _SlotRun:
                                    wait=self.wait_res.get(ver), phases=self.more.get(ver))
                 ok = self._append(rec) and ok
             out.append((ver, ok))
-        self.queue = []
+        self.queue = [] if self.append_error else [u for u in self.queue if self._started(u)]
         return out
+
+    def _started(self, unit):
+        """True once any shard of this unit's SPLIT cell was admitted (a cold fallback of a warm
+        cell is queued again too, but it is one unit and keeps the ordinary rules)."""
+        shards = self.shards_of[self.base_of[unit]]
+        return len(shards) > 1 and any(u in self.admitted for u in shards)
+
+    def _drop_started(self, reason, outcome):
+        """Take the queued shards of started cells out of the queue; their cells end without them."""
+        dropped, self.queue = list(self.queue), []
+        for unit in dropped:
+            self._close_wait(unit, outcome)
+            self.shard_out[unit] = {"missing": reason}
+            self._done_line(unit, f"rc={reason.split()[0]}")
+        for base in dict.fromkeys(self.base_of[u] for u in dropped):
+            self._finish_cell(base)
 
     def _fire(self, reason):
         """Pemicu fail-fast / exit 2: sel yang belum dimulai -> not-run (alasan PERTAMA menang)."""
         if self.trigger is not None:
+            if self.exit2:  # nothing is admitted any more: the kept shards must leave the queue
+                self._drop_started(reason, "cancelled")
             return
         self.trigger = reason
         if self.append_error:
             return
-        self.log(f"{reason}: {len(self.queue)} versi antre tak dimulai (not-run); anak yang "
+        n = sum(1 for u in self.queue if not self._started(u))
+        self.log(f"{reason}: {n} versi antre tak dimulai (not-run); anak yang "
                  "sedang jalan ditunggu")
         for ver, ok in self._unstarted_records(reason, "not-run"):
             if ok:
                 # wait-slots (cancelled) sudah ditutup; log versi yang tak satu sel pun mulai
                 # dikosongkan jadi satu baris DONE, tanpa sisa baris run lain.
                 self._done_line(ver, f"rc=not-run {reason}", truncate=True)
+        if self.exit2:
+            self._drop_started(reason, "cancelled")
 
     def _no_slots(self):
         errors = list(self.tokens)
-        self.log(f"no-slots: cap {self.slots} slot penuh selama {self.limit}s — "
+        self.log(f"no-slots: cap {self.slots} slot penuh selama {self._limit_now()}s — "
                  f"{len(self.queue)} versi tak dimulai ({', '.join(errors) or '-'})")
         for ver, ok in self._unstarted_records("no-slots", "inconclusive", errors=errors,
                                                outcome="no-slots"):
             if ok:
                 self._done_line(ver, "rc=no-slots")
+        self._drop_started("no-slots", "no-slots")
+
+    def _limit_now(self):
+        """The no-slots limit; longer while a started cell still waits for its other shards."""
+        if any(self._started(u) for u in self.queue):
+            return max(self.limit, E2E_SHARD_WAIT)
+        return self.limit
 
     # --- reap ---------------------------------------------------------------------------
     def _release_claim(self, ver):
@@ -1922,6 +2075,9 @@ class _SlotRun:
         self.settled.add(ver)
         self.reaped[ver] = rc
         self._release_claim(ver)
+        if len(self.shards_of[self.base_of[ver]]) > 1:
+            self._on_shard_reaped(ver, rc)
+            return
         if rc in STOPPED_CODES:
             # SIGTERM ke SATU anak (bukan --stop-job pemanggil ini) hanya membuat versi itu tak
             # berbukti: saudaranya tetap jalan & di-append. Hanya JobStopped milik proses ini
@@ -1951,6 +2107,8 @@ class _SlotRun:
             self.skipped.append(reason)
             return
         records = self._child_records(ver, payload)
+        for rec in records:
+            self._join_reused(ver, rec)
         if any(r["reason"] == "crash" for r in records):
             self.keep = True
         failed = None
@@ -1960,6 +2118,92 @@ class _SlotRun:
                 failed = rec["browser"]  # engine gagal pertama, urutan psm_e2e_browsers
         if failed is not None:
             self._fire(f"fail-fast after {self.ver_of[ver]}:{failed}")
+
+    # --- split cells (ps-e2e-parts.py) ---------------------------------------------------
+    def _on_shard_reaped(self, unit, rc):
+        """One shard of a split cell is done: keep its result, and write the cell's record once
+        no shard of it is queued or running. A shard with findings fires fail-fast at once."""
+        base, ver = self.base_of[unit], self.ver_of[unit]
+        engine = self.engines_of[unit][0]
+        payload = self._child_payload(unit, rc)
+        if rc == 2 and is_input_error(payload):
+            self.log(f"error: versi {unit}: anak menolak input (exit 2) — baca stderr-nya; tak ada "
+                     "anak baru dimulai")
+            self.finished.add(base)
+            self.exit2 = self.keep = True
+            self._fire(f"input-error after {ver}")
+            return
+        missing = "crash"
+        if rc in STOPPED_CODES:
+            self.log(f"versi {unit}: anak dihentikan (rc={rc}) — shard tanpa hasil = stopped")
+            self.child_stopped.append(unit)
+            missing = "stopped"
+        out = {"missing": missing}
+        if rc == 2:
+            self.log(f"versi {unit}: anak exit 2 TANPA sentinel input-error — kegagalan `uv run` "
+                     "(resolve/cache/izin), shard ini = crash")
+        elif isinstance(payload, dict) and payload.get("status") == "skipped":
+            out["skipped"] = payload.get("reason")
+        elif child_shape_ok(payload, ver):
+            vres = payload["versions"][ver]
+            if engine in vres["cells"]:
+                out = {"vres": vres, "cell": vres["cells"][engine], "missing": None}
+            elif engine not in (payload.get("browsers_available") or [engine]):
+                out = {"missing": "browser-unavailable"}
+        if out["missing"] == "crash" and "skipped" not in out:
+            self.keep = True
+        self.shard_out[unit] = out
+        if (out.get("cell") or {}).get("findings"):
+            self._fire(f"fail-fast after {ver}:{engine}")
+        self._finish_cell(base)
+
+    def _finish_cell(self, base):
+        """Write the one record of a split cell, if all its shards are done."""
+        units = self.shards_of[base]
+        if base in self.finished or any(u in self.queue for u in units) \
+                or any(u in units for u in self.running.values()):
+            return
+        self.finished.add(base)
+        ver, engine = self.ver_of[base], self.engines_of[base][0]
+        outs = [self.shard_out.get(u) or {"missing": "not-run"} for u in units]
+        if all("skipped" in o for o in outs):
+            self.log(f"versi {base}: anak melaporkan skipped ({outs[0]['skipped']}) — tak ada rekaman")
+            self.skipped.append(outs[0]["skipped"])
+            return
+        parts, part = self.pl.e2e_parts(), self.part_of[base]
+        one = parts.merge_cell(engine, outs, part["authored"], self.pl.derive_state)
+        waits = {f"wait-slots#s{k}": self.wait_res[u]
+                 for k, u in enumerate(units) if k and self.wait_res.get(u)}
+        rec = build_record(self.pl, ver, engine, vres=one["vres"], cell=one["cell"],
+                           reason=one["reason"], admitted=self.admitted.get(base) or utc_now(),
+                           ctx=self.ctx, run_id=self.claim_of[base],
+                           wait=self.wait_res.get(base), phases=waits)
+        if one["vres"] is not None:
+            rec["browser_mode"] = ISOLATED_MODE
+        rec["shards"] = [
+            {"run_id": self.claim_of[u], "missing": o["missing"],
+             "scenarios": len((o.get("cell") or {}).get("scenarios_run") or []),
+             "seconds": self._cell_seconds(o.get("cell"))} for u, o in zip(units, outs)]
+        self._join_reused(base, rec)
+        lost = [f"{u} ({o['missing']})" for u, o in zip(units, outs) if o["missing"]]
+        self.log(f"{ver}:{engine}: {len(units)} containers joined -> {rec['state']}"
+                 + (f"; without a result: {', '.join(lost)}" if lost else ""))
+        if self._append(rec, force=True) and rec["state"] == "fail":
+            self._fire(f"fail-fast after {ver}:{engine}")
+
+    def _cell_seconds(self, cell):
+        t0, t1 = (self.pl.parse_utc((cell or {}).get(k)) for k in ("started_at", "finished_at"))
+        return round((t1 - t0).total_seconds(), 1) if t0 and t1 else None
+
+    def _join_reused(self, unit, rec):
+        """`--scenario-reuse`: complete the record with the old results of the specs left out."""
+        part = self.part_of.get(self.base_of[unit])
+        if not part or part.get("reuse") is None:
+            return
+        why = self.pl.e2e_parts().merge_reused(rec, part["reuse"], part["authored"])
+        if why:
+            self.log(f"{rec['version']}:{rec['browser']}: old results not joined ({why}) — the "
+                     "record stays partial")
 
     def _reap(self, fut):
         ver = self.running.pop(fut)
@@ -1992,6 +2236,11 @@ class _SlotRun:
                         self._on_warm_reaped(ver, fut)
                         continue
                 self.settled.add(ver)
+                base = self.base_of[ver]
+                if base in self.finished:
+                    continue
+                if len(self.shards_of[base]) > 1:
+                    self.finished.add(base)  # one `stopped` record for the whole cell
                 warm = fut is not None and fut is self.warm_future
                 run_id = (self.iter_run_id if warm and self.iter_run_id
                           else self.rec_run_id.get(ver, self.claim_of[ver]))
@@ -2007,6 +2256,18 @@ class _SlotRun:
                                  force=True)
             except Exception as e:  # noqa: BLE001 — stop tetap berakhir 143
                 self.log(f"peringatan: rekaman stopped versi {ver} gagal ({e})")
+        # A split cell whose running shards all ended just now while others were still queued.
+        for base, units in self.shards_of.items():
+            if len(units) > 1 and base not in self.finished and self._started(base):
+                self.finished.add(base)
+                try:
+                    self._append(build_record(
+                        self.pl, self.ver_of[base], self.engines_of[base][0], vres=None, cell=None,
+                        reason="stopped", admitted=self.admitted.get(base) or utc_now(),
+                        ctx=self.ctx, run_id=self.claim_of[base], wait=self.wait_res.get(base)),
+                        force=True)
+                except Exception as e:  # noqa: BLE001 - the stop still ends with 143
+                    self.log(f"peringatan: rekaman stopped versi {base} gagal ({e})")
 
     def _reap_rc(self, ver, fut):
         try:
@@ -2017,7 +2278,9 @@ class _SlotRun:
 
     # --- admisi -------------------------------------------------------------------------
     def _admitting(self):
-        return self.trigger is None and self.append_error is None
+        # After a fail-fast the queue holds only shards of started cells: those still run.
+        return self.append_error is None and not self.exit2 \
+            and (self.trigger is None or bool(self.queue))
 
     def _pass(self, ex):
         """Satu pass admisi: SATU hitungan docker SEBELUM slots.lock (daemon lambat tak membuat
@@ -2111,6 +2374,11 @@ class _SlotRun:
         self.note = "cleanup-orphans running"
         for ver in self.units:
             self.fl.progress_reset(self.logs[ver])
+            others = self.shards_of.get(ver, [])[1:]
+            if others:
+                # ps-watch follows the logs named here, so the watch command stays one per cell.
+                self.fl.progress_to(self.logs[ver], self.ver_of[ver], "SHARDS",
+                                    str(len(others) + 1), ",".join(self.logs[u] for u in others))
             self.queue.append(ver)
             # Daftarkan DULU baru start(): JobStopped di tengah start() tetap ditutup finish().
             self.waits[ver] = self.fl.wait_phase(self.logs[ver], self.ver_of[ver], "wait-slots",
@@ -2158,7 +2426,7 @@ class _SlotRun:
                     self._cleanup()
                     self.note = None
             if self.queue and self._admitting() and not self.running \
-                    and self.budget >= self.limit:
+                    and self.budget >= self._limit_now():
                 self._no_slots()
             self._publish_wait()
             self.accum = bool(self.queue) and not self.running and self._admitting()
@@ -2871,6 +3139,7 @@ def run_e2e(args, extra, log):
                                                log)
         if inp["scenarios"]:
             log(f"scenarios-from-failed: {ver}:{browser} -> --scenarios={inp['scenarios']}")
+    inp["parts"] = plan_e2e_parts(pl, args, inp, module_name, log)
 
     fl.job_register(job_id, module=module_name, layer="e2e",
                     versions=",".join(v for v, _e in inp["cells"]))
@@ -3091,14 +3360,16 @@ def main(argv=None):
                     help="Lapis scenario / flashlight,scenario saja: container Lapis 5 per versi — "
                          "`auto` (default: anggaran psm_e2e_slots dibagi versi run ini, >= "
                          f"{SCENARIO_SHARD_MIN} skenario per container) atau bilangan bulat >= 1 "
-                         "(1 = tanpa pembagian). Bukti digabung jadi satu file per versi.")
+                         "(1 = tanpa pembagian). Bukti digabung jadi satu file per versi. "
+                         f"Layer e2e: containers per cell, overrides {E2E_SHARDS_KEY}.")
     ap.add_argument(SCENARIO_REUSE_FLAG, action="store_true",
                     help="Lapis scenario / flashlight,scenario saja (bukan --merge-only; plan "
                          "`scenario_reuse`): bila sejak bukti Lapis 5 lama hanya spec "
                          "tests/scenarios/*.json yang berubah, jalankan hanya spec berubah/baru + "
                          "yang dulu tak lulus, lalu gabungkan hasil lama yang lain ke bukti baru. "
                          "Versi yang tak memenuhi syarat jalan penuh (alasan di stderr). Jangan "
-                         "dipakai di mode rilis.")
+                         "dipakai di mode rilis. Layer e2e (plan `e2e_scenario_reuse`): the same "
+                         "for tests/e2e/*.json, per cell, on top of the newest full cold record.")
     ap.add_argument("--reports-dir", required=True,
                     help="Folder laporan (psm_reports_dir). Nama file lapis DITURUNKAN dari "
                          "module & lapis — tak bisa diketik, supaya bukti tak bisa mendarat "
@@ -3137,14 +3408,14 @@ def main(argv=None):
             f"atau {COMBINED_LAYER}")
         return 2
     if args.scenario_shards is not None and (args.merge_only or args.layer not in
-                                             ("scenario", COMBINED_LAYER)):
-        log(f"error: {SCENARIO_SHARDS_FLAG} hanya untuk --layer scenario atau {COMBINED_LAYER} "
-            "(bukan --merge-only)")
+                                             ("scenario", COMBINED_LAYER, "e2e")):
+        log(f"error: {SCENARIO_SHARDS_FLAG} hanya untuk --layer scenario, {COMBINED_LAYER} atau "
+            "e2e (bukan --merge-only)")
         return 2
     if args.scenario_reuse and (args.merge_only or args.layer not in
-                                ("scenario", COMBINED_LAYER)):
-        log(f"error: {SCENARIO_REUSE_FLAG} hanya untuk --layer scenario atau {COMBINED_LAYER} "
-            "(bukan --merge-only)")
+                                ("scenario", COMBINED_LAYER, "e2e")):
+        log(f"error: {SCENARIO_REUSE_FLAG} hanya untuk --layer scenario, {COMBINED_LAYER} atau "
+            "e2e (bukan --merge-only)")
         return 2
     if args.layer == COMBINED_LAYER and args.merge_only:
         log(f"error: --merge-only tak berlaku untuk {COMBINED_LAYER} — satukan tiap lapis "

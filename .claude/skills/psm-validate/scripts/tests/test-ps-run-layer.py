@@ -718,6 +718,298 @@ def test_consumed_by_aggregate():
     return ok
 
 
+# --- Layer 4 in parts: split cells and --scenario-reuse (ps-e2e-parts.py) -----------------------
+def _write_specs(m, specs):
+    """{name: requires | None (key absent) | [..]} -> tests/e2e/<name>.json"""
+    d = Path(m) / "tests" / "e2e"
+    d.mkdir(parents=True, exist_ok=True)
+    for name, req in specs.items():
+        data = {"name": name, "steps": [{"action": "goto", "path": "/"},
+                                        {"action": "expect_text", "text": "x"}]}
+        if req is not None:
+            data["requires"] = req
+        (d / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+class PartChild:
+    """Child that drives what `--scenarios` asks for (chosen by the real select_scenarios).
+    `fail` = specs with a finding; `lose(names, k)` -> (payload override, rc) or None."""
+
+    def __init__(self, m, fail=(), seconds=30, lose=None, delay=None):
+        self.m, self.fail, self.seconds = m, set(fail), seconds
+        self.lose, self.delay, self.cmds, self.driven = lose, delay, [], []
+
+    def __call__(self, cmd):
+        self.cmds.append(list(cmd))
+        e2e, ver = mod.e2e_module(), _ver_of(cmd)
+        engine = cmd[cmd.index("--engines") + 1]
+        seed = next((c.split("=", 1)[1] for c in cmd if c.startswith("--scenarios=")), None)
+        specs, _n = e2e.discover_scenarios(self.m)
+        if seed is not None:
+            specs, why = e2e.select_scenarios(specs, seed)
+            assert why is None, why
+        names = [s["name"] for s in specs]
+        self.driven.append((f"{ver}:{engine}", names))
+        if self.delay:
+            time.sleep(self.delay(names))
+        got = self.lose(names, len(self.cmds)) if self.lose else None
+        if got is not None:
+            payload, rc = got
+        else:
+            fl = mod.flashlight()
+            payload = _child_payload(ver, [engine],
+                                     tag=fl.resolve_tag(fl.parse_tag_map(None, None), ver))
+            cell, t = payload["versions"][ver]["cells"][engine], 0
+            everything = ["psm-universal-smoke", *names]
+            hits = [n for n in names if n in self.fail]
+            cell.update(scenarios_run=everything, scenario_set="partial" if seed else "full",
+                        findings=[{"id": f"e2e-{n}", "scenario": n, "severity": "error", "step": 1,
+                                   "action": "expect_text", "message": f"{n} broken"} for n in hits],
+                        scenario_counts={n: {"assertions": int(n in names), "console_errors": 0}
+                                         for n in everything}, scenario_spans={})
+            for n in everything:
+                cell["scenario_spans"][n] = [t, t + self.seconds * 10**9]
+                t += self.seconds * 10**9
+            rc = 3 if hits else 0
+        if payload is not None:
+            Path(_out_of(cmd)).write_text(json.dumps(payload), encoding="utf-8")
+        if isinstance(rc, BaseException):
+            raise rc
+        return rc
+
+
+def _part_env(tmp, n=30, **cfg):
+    rep, m = _e2e_env(tmp)
+    _write_specs(m, {f"s{i:02d}": [] for i in range(n)})
+    return rep, m, _iso_cfg(tmp, **cfg)
+
+
+def test_e2e_split_cell():
+    ok = True
+    names = [f"s{i:02d}" for i in range(30)]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp)
+        fake = PartChild(m)
+        rc, err, out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium+firefox"), fake)
+        ok &= check("30 specs, 2 cells, 6 slots: three containers per cell, exit 0",
+                    rc == 0 and len(fake.cmds) == 6 and "over 3 containers" in err)
+        ok &= check("each spec runs once per browser", all(
+            sorted(n for c, ns in fake.driven if c == f"9.1:{b}" for n in ns) == names
+            for b in ("chromium", "firefox")))
+        recs = _hist(rep, "9.1", "chromium")
+        r = recs[0]
+        ok &= check("one record per cell: pass, full, all specs, assertions added up",
+                    len(recs) == 1 and (r["state"], r["scenario_set"]) == ("pass", "full")
+                    and r["scenarios_run"] == ["psm-universal-smoke", *names]
+                    and r["authored_assertions"] == 30 and r["browser_mode"] == "isolated")
+        ok &= check("the record passes as release-grade evidence", PL.is_passing_gate_grade(
+            r, _line(out)["source_fingerprint"], r["image_tag"]))
+        ok &= check("record keys as in the contract; shards listed",
+                    set(r) == RECORD_FIELDS and [s["scenarios"] for s in r["shards"]] == [11, 11, 11])
+        ok &= check("every child has its own claim, output and log", all(
+            len({c[c.index(f) + 1] for c in fake.cmds}) == 6 for f in ("--run-id", "-o",
+                                                                       "--progress-file")))
+        first = (Path(rep) / "mymod-e2e-9.1-chromium.progress.log").read_text().splitlines()[0]
+        ok &= check("first line of the cell's log names the other logs (ps-watch follows them)",
+                    " SHARDS 3 " in first and "mymod-e2e-9.1-chromium-s1.progress.log" in first
+                    and "mymod-e2e-9.1-chromium-s2.progress.log" in first)
+        ok &= check("one appended entry per cell",
+                    sorted(_line(out)["appended"]) == ["9.1:chromium", "9.1:firefox"])
+        ok &= check("every log ends with DONE", all(
+            "DONE" in p.read_text().splitlines()[-1] for p in Path(rep).glob("*-e2e-*.progress.log")))
+    for label, more, cfg_more in (("psm_e2e_shards=1", [], {"psm_e2e_shards": "1"}),
+                                  ("--scenario-shards 1", ["--scenario-shards", "1"], {}),
+                                  ("one slot", ["--slots", "1"], {})):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m, cfg = _part_env(tmp, **cfg_more)
+            fake = PartChild(m)
+            rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium", more=more), fake)
+            r = _hist(rep, "9.1", "chromium")[0]
+            ok &= check(f"{label}: one container, no --scenarios, shards null",
+                        rc == 0 and len(fake.cmds) == 1 and r["shards"] is None
+                        and not any(c.startswith("--scenarios") for c in fake.cmds[0]))
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp, psm_e2e_shards="many")
+        rc, err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium"), PartChild(m))
+        ok &= check("bad psm_e2e_shards -> exit 2 naming the key", rc == 2 and "psm_e2e_shards" in err)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp, n=0)
+        _write_specs(m, {f"s{i:02d}": None for i in range(30)})
+        fake = PartChild(m)
+        rc, err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium"), fake)
+        ok &= check("specs without `requires`: one container, and the log says why",
+                    rc == 0 and len(fake.cmds) == 1 and "30 specs have no `requires` key" in err)
+    return ok
+
+
+def test_e2e_split_failures():
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp, psm_e2e_shards="3")
+        fake = PartChild(m, fail=["s00"])
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium,8.1:chromium",
+                                        more=["--slots", "1"]), fake)
+        r = _hist(rep, "9.1", "chromium")[0]
+        ok &= check("fail in the first shard: the cell still runs all its shards, full, exit 3",
+                    rc == 3 and [c for c, _n in fake.driven] == ["9.1:chromium"] * 3
+                    and (r["state"], r["scenario_set"]) == ("fail", "full"))
+        nr = _hist(rep, "8.1", "chromium")
+        ok &= check("the cell that had not started: one not-run record",
+                    len(nr) == 1 and (nr[0]["state"], nr[0]["reason"])
+                    == ("not-run", "fail-fast after 9.1:chromium"))
+        ok &= check("logs of the cell that did not run: one DONE line each", all(
+            [_tok(ln)[0] for ln in p.read_text().splitlines()] == ["DONE"]
+            for p in Path(rep).glob("mymod-e2e-8.1-chromium*.progress.log"))
+            and len(list(Path(rep).glob("mymod-e2e-8.1-chromium*.progress.log"))) == 3)
+    for label, got, reason in (("crash", (None, 1), "crash"), ("stopped", (None, 143), "stopped")):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m, cfg = _part_env(tmp, psm_e2e_shards="3")
+            fake = PartChild(m, lose=lambda ns, k, g=got: g if "s01" in ns else None)
+            rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium"), fake)
+            recs = _hist(rep, "9.1", "chromium")
+            ok &= check(f"one shard {label}: a single record, inconclusive {reason}, partial, exit 1",
+                        rc == 1 and len(recs) == 1 and (recs[0]["state"], recs[0]["reason"])
+                        == ("inconclusive", reason) and recs[0]["scenario_set"] == "partial"
+                        and sorted(str(s["missing"]) for s in recs[0]["shards"])
+                        == sorted(["None", "None", reason]))
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp, psm_e2e_shards="3")
+        fake = PartChild(m, lose=lambda ns, k: ({"status": "input-error"}, 2) if k == 1 else None)
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium,8.1:chromium",
+                                        more=["--slots", "1"]), fake)
+        ok &= check("input error in one shard: exit 2, nothing else starts, no record for that cell",
+                    rc == 2 and len(fake.cmds) == 1 and _hist(rep, "9.1", "chromium") == []
+                    and _hist(rep, "8.1", "chromium")[0]["state"] == "not-run")
+    with tempfile.TemporaryDirectory() as tmp:
+        # The slots fill up after the first shard: a started cell waits longer than the limit.
+        rep, m, cfg = _part_env(tmp, psm_e2e_shards="2")
+        full = {"on": False, "n": 0}
+
+        def usage():
+            if full["on"]:
+                full["n"] += 1
+                if full["n"] > 15:
+                    full["on"] = False
+                return 1, [{"job": "x", "host": "h", "cost": 1, "run": "r"}], None
+            return 0, [], None
+
+        class Child(PartChild):
+            def __call__(self, cmd):
+                rc = super().__call__(cmd)
+                full["on"] = len(self.cmds) == 1
+                return rc
+        fake = Child(m)
+        argv = _e2e(rep, m, cfg, "--cells", "9.1:chromium", more=["--slots", "1"],
+                    extra=["--startup-timeout", "0"])
+        # limit 0: let the first admission through before the clock can run out
+        rc, _err, _out = _run_full(argv, fake, usage=usage)
+        r = _hist(rep, "9.1", "chromium")[0]
+        ok &= check("a started cell outlasts the startup limit while others hold the slots",
+                    rc == 0 and len(fake.cmds) == 2 and r["state"] == "pass")
+        saved, mod.E2E_SHARD_WAIT = mod.E2E_SHARD_WAIT, 0
+        try:
+            full.update(on=False, n=-10**6)
+            rc, _err, _out = _run_full(argv, Child(m), usage=usage)
+        finally:
+            mod.E2E_SHARD_WAIT = saved
+        r = _hist(rep, "9.1", "chromium")[-1]
+        ok &= check("past E2E_SHARD_WAIT: inconclusive no-slots, one record",
+                    rc == 1 and (r["state"], r["reason"]) == ("inconclusive", "no-slots")
+                    and len(_hist(rep, "9.1", "chromium")) == 2)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp, psm_e2e_shards="3")
+        Path(PL.history_path(rep, "mymod", "9.1", "chromium")).mkdir()
+        rc, _err, out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium,8.1:chromium",
+                                       more=["--slots", "1"]), PartChild(m, fail=["s00"]))
+        ok &= check("history cannot be written: exit 2, no hang", rc == 2 and out.strip() == "")
+    return ok
+
+
+def test_e2e_split_stop():
+    """--stop-job in the middle of a split cell: one `stopped` record, exit 143."""
+    ok = True
+    fl = mod.flashlight()
+    for slots, label in (("3", "all shards running"), ("1", "one shard queued")):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, m, cfg = _part_env(tmp, psm_e2e_shards="3")
+            fake = PartChild(m, lose=lambda ns, k: (None, fl.JobStopped()) if "s01" in ns else None)
+            rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                            more=["--slots", slots]), fake)
+            ok &= check(f"stop with {label}: exit 143, one stopped record", rc == 143 and
+                        [(r["state"], r["reason"]) for r in _hist(rep, "9.1", "chromium")]
+                        == [("inconclusive", "stopped")])
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp, psm_e2e_shards="3")
+        fake = PartChild(m)
+
+        def usage():
+            if fake.driven:
+                raise fl.JobStopped()
+            return 0, [], None
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                        more=["--slots", "1"]), fake, usage=usage)
+        ok &= check("stop while no shard runs and two are queued: one stopped record",
+                    rc == 143 and [r["reason"] for r in _hist(rep, "9.1", "chromium")] == ["stopped"])
+    return ok
+
+
+def test_e2e_reuse():
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, cfg = _part_env(tmp)
+        argv = _e2e(rep, m, cfg, "--cells", "9.1:chromium+firefox", more=["--scenario-reuse"])
+        fake = PartChild(m, fail=["s07"])
+        rc, err, _out = _run_full(argv, fake)
+        ok &= check("--scenario-reuse without an old record: every spec runs",
+                    rc == 3 and "every spec runs" in err
+                    and sum(len(n) for c, n in fake.driven if c == "9.1:chromium") == 30)
+        _write_specs(m, {"s07": []})
+        p = Path(m) / "tests" / "e2e" / "s07.json"
+        p.write_text(p.read_text().replace('"x"', '"y"'), encoding="utf-8")
+        fake = PartChild(m)
+        rc, err, out = _run_full(argv, fake)
+        r = _hist(rep, "9.1", "chromium")[-1]
+        ok &= check("only the edited spec runs, one container per cell, exit 0",
+                    rc == 0 and [n for _c, n in fake.driven] == [["s07"], ["s07"]])
+        ok &= check("the record is full again and says where the rest comes from",
+                    (r["state"], r["scenario_set"]) == ("pass", "full")
+                    and len(r["scenarios_run"]) == 31 and r["authored_assertions"] == 30
+                    and r["scenario_reuse"]["ran"] == 1 and r["scenario_reuse"]["reused"] == 29)
+        fp = _line(out)["source_fingerprint"]
+        hist = {"9.1:chromium": (_hist(rep, "9.1", "chromium"), False)}
+        ok &= check("daily mode: it proves the cell; release view: it does not count",
+                    PL.has_passing_evidence(*hist["9.1:chromium"], fp, r["image_tag"])
+                    and not PL.has_passing_evidence(
+                        *PL.release_view(hist, SESSION)["9.1:chromium"], fp, r["image_tag"]))
+        (Path(m) / "mymod.php").write_text("<?php // changed\n", encoding="utf-8")
+        fake = PartChild(m)
+        _run_full(argv, fake)
+        ok &= check("module code changed: every spec runs",
+                    sum(len(n) for c, n in fake.driven if c == "9.1:chromium") == 30)
+        p.write_text(p.read_text().replace('"y"', '"z"'), encoding="utf-8")
+        fake = PartChild(m, fail=["s07"])
+        rc, _err, _out = _run_full(argv, fake)
+        r = _hist(rep, "9.1", "chromium")[-1]
+        ok &= check("the edited spec fails: fail, full, only its finding",
+                    rc == 3 and (r["state"], r["scenario_set"]) == ("fail", "full")
+                    and [f["scenario"] for f in r["findings"]] == ["s07"])
+        p.write_text(p.read_text().replace('"z"', '"w"'), encoding="utf-8")
+        fake = PartChild(m, lose=lambda ns, k: (None, 1))
+        rc, _err, _out = _run_full(argv, fake)
+        r = _hist(rep, "9.1", "chromium")[-1]
+        ok &= check("the partial run crashes: inconclusive, nothing joined",
+                    rc == 1 and r["state"] == "inconclusive" and r["scenario_reuse"] is None)
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m, _c = _part_env(tmp)
+        cfg = _cfg(tmp, name="shared.json")
+        fake = E2EChild()
+        rc, err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium+firefox",
+                                       more=["--scenario-reuse"]), fake)
+        ok &= check("shared browser mode: neither split nor partial, and said so",
+                    len(fake.cmds) == 1 and "only for the isolated browser mode" in err)
+    return ok
+
+
 def test_help_prints_docstring():
     r = subprocess.run(["uv", "run", str(MOD_PATH), "--help"], capture_output=True, text=True)
     return check("--help mencetak docstring (epilog=__doc__)",
@@ -1527,7 +1819,9 @@ CONTRACT_FIELDS = (
     "browser_notes", "parallel_only", "console_errors", "screenshots", "scenario_spans",
     "phase_durations", "boot_phases", "keeper_boot", "wall_clock", "extra_modules",
     "skipped_scenarios")
-RECORD_FIELDS = set(CONTRACT_FIELDS) | {"boot_wall_clock", "boot_log", "code_fingerprint"}
+RECORD_FIELDS = set(CONTRACT_FIELDS) | {"boot_wall_clock", "boot_log", "code_fingerprint",
+                                        "scenario_counts", "spec_files", "spec_free_fingerprint",
+                                        "scenario_reuse", "shards"}
 PL = mod.plan_layers()
 
 
@@ -6049,6 +6343,10 @@ def main():
                      ("test_e2e_warm_bad_input", test_e2e_warm_bad_input),
                      ("test_e2e_warm_liveness_helper", test_e2e_warm_liveness_helper),
                      ("test_e2e_warm_review_patches", test_e2e_warm_review_patches),
+                     ("test_e2e_split_cell", test_e2e_split_cell),
+                     ("test_e2e_split_failures", test_e2e_split_failures),
+                     ("test_e2e_split_stop", test_e2e_split_stop),
+                     ("test_e2e_reuse", test_e2e_reuse),
                      ("test_help_prints_docstring", test_help_prints_docstring),
                      ("test_failure_lines", test_failure_lines)):
         print(f"{name}:")
