@@ -73,6 +73,13 @@ why = "Merakit ZIP dari commit terakhir, memeriksa isinya, dan memasangnya di ti
 
 [[routes]]
 kind = "intent"
+when = "Mencoba module sendiri di browser: toko uji di LAN dengan data contoh, atau melihat prototipe tampilan"
+recommend = "psm-validate"
+alt = ["psm-plan (prototipe sebelum rencana ditulis)"]
+why = "Toko yang menetap dengan kode terbaru module; psm-develop menyegarkannya di akhir tiap fungsi."
+
+[[routes]]
+kind = "intent"
 when = "Review spec atau rencana berulang sampai bersih"
 recommend = "psm-review-loop"
 why = "Sudah menjalankan lensa adversarial dan edge-case; bukan bmad-review pada dokumen yang sama."

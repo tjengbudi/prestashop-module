@@ -1,6 +1,6 @@
 ---
 name: psm-validate
-description: Validasi kompatibilitas module PrestaShop 1.7/8/9 lewat pindai statis, uji flashlight, review adversarial, uji browser E2E, dan skenario kondisi-rusak; juga merakit dan menguji ZIP rilisnya. Use when the user says "psm-validate", "validasi module", "cek kompatibilitas module PrestaShop", "audit module", or "buat zip rilis module".
+description: Validasi kompatibilitas module PrestaShop 1.7/8/9 lewat pindai statis, uji flashlight, review adversarial, uji browser E2E, dan skenario kondisi-rusak; juga merakit dan menguji ZIP rilisnya, dan menyediakan toko uji manual. Use when the user says "psm-validate", "validasi module", "cek kompatibilitas module PrestaShop", "audit module", "buat zip rilis module", or "buat toko uji manual".
 ---
 
 # psm-validate
@@ -61,6 +61,8 @@ Ringkas dalam percakapan (bahasa: `{communication_language}`) dari JSON itu: per
 Catat satu baris ke konteks module: `uv run <skills-dir>/psm-module-context/scripts/ps-module-context.py note --memory-dir {project-root}/_bmad/psm/memory --module <module> --by psm-validate --type vonis --text "<satu baris>"` (auto-init bila belum ada). Satu entri per run — ini bukan laporan.
 
 **ZIP rilis.** Vonis mode rilis `release_grade: true`, atau Budi meminta ZIP → `references/release-zip.md`: `scripts/ps-release-zip.py` merakitnya dari commit terakhir, memeriksa isinya, dan memasangnya dari ZIP itu di tiap versi target. Permintaan ZIP saja tak memicu validate ulang bila vonis rilisnya masih segar.
+
+**Toko uji manual.** Budi ingin mencoba module sendiri, atau meminta toko/prototipe di LAN → `references/manual-shop.md`: `scripts/ps-manual-shop.py` membuat toko yang menetap dengan data contoh. Permintaan toko saja tak memicu validate, dan toko itu tak pernah jadi bukti vonis.
 
 `scripts/ps-validate-docker.py` menghasilkan vonis lain: lapis Docker tanpa agen dan tanpa Lapis 3, untuk snapshot beku yang divalidasi di latar (`references/caller-contract.md` #8). Ia bukan jalan pintas alur ini — vonisnya bertanda `skipped_by_design` dan tak pernah `ready`.
 

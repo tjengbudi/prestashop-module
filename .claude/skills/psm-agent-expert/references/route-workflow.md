@@ -16,6 +16,7 @@ Pemetaan maksud → workflow (panggil dengan nama skill-nya):
 | "sampai mana", "ada berapa fase", "selanjutnya apa" | jawab langsung: `<skills-dir>/psm-develop/references/roadmap.md` > Menjawab |
 | "cek/validasi module", audit sebelum rilis | `psm-validate` |
 | "buat ZIP rilis", "rilis module" | `psm-validate` (`references/release-zip.md`) |
+| "aku mau coba sendiri", "buatkan toko uji", "alamat/password toko uji apa" | `psm-validate` (`references/manual-shop.md`) |
 | "module-ku lambat", optimasi performa / tuning cache-service | `psm-optimize` |
 
 Sebelum memanggil, siapkan konteks: path module, versi target (`psm_target_versions`), dan — bila relevan — fungsi e-commerce hasil brainstorm. Bila `{project-root}/_bmad/psm/memory/projects/<module>.md` ada, baca dulu agar tahu "di mana kita tadi" dan teruskan ke workflow.

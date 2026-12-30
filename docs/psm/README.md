@@ -400,6 +400,23 @@ Bacalah **`ready`**, bukan cuma `pass`. `pass` sengaja buta terhadap tuntas-tida
 
 Nama `<module>-<versi>.zip` (+ `.sha256`) hanya diberikan bila semuanya terbukti dan vonis rilisnya masih segar; selain itu `-draft`. Hasilnya di `_bmad-output/psm-release/`. Tag, push, dan unggah tetap menunggu perintahmu. Aturannya: `references/release-zip.md`.
 
+**Toko uji manual.** Minta "buat toko uji manual", dan `ps-manual-shop.py` menyalakan satu PrestaShop yang menetap di alamat LAN komputer ini, dengan kode terbaru module dan data contoh. Kamu mencobanya dari komputer atau HP mana pun di jaringan yang sama:
+
+```
+uv run .claude/skills/psm-validate/scripts/ps-manual-shop.py up modules/ps_banner       # buat atau hidupkan, beri alamat + password
+uv run .claude/skills/psm-validate/scripts/ps-manual-shop.py sync modules/ps_banner     # masukkan kode terbaru, data tetap
+uv run .claude/skills/psm-validate/scripts/ps-manual-shop.py status                     # semua toko, alamat, password, kode siapa
+uv run .claude/skills/psm-validate/scripts/ps-manual-shop.py destroy modules/ps_banner  # hapus toko dan datanya
+```
+
+- Satu toko per module di versi target tertinggi; versi lain dengan `--version`. `stop` mematikan tanpa membuang data; sesudah komputer dinyalakan ulang, `up` menghidupkannya lagi.
+- psm-develop menjalankan `sync` di akhir tiap fungsi lalu memberi alamatnya, jadi kamu bisa mencoba sebelum menjawab pertanyaan commit. Versi module yang naik dijalankan `upgrade/`-nya atas data yang sudah ada di toko itu.
+- **Prototipe:** bila rencana mengubah tampilan, psm-plan menawarkan sketsa di toko itu sebelum rencana ditulis. Kode module tak berubah, dan `sync` menghapus sketsanya.
+- Data contoh dan prototipe tinggal di `manual-shop/<module>/` di akar project: ikut git, tak ikut ZIP, dan tak membasikan vonis.
+- Toko ini terbuka untuk semua orang di jaringan LAN dan bukan bukti validate. Di mesin yang bisa dijangkau dari internet pakai `--host localhost`.
+
+Aturannya: `references/manual-shop.md`.
+
 **Hasil:** JSON per versi di `psm_reports_dir` + ringkasan yang bisa ditindaklanjuti. Dipanggil otomatis sebagai gerbang mutu oleh scaffold, develop, cross-version, dan optimize.
 
 ---
@@ -528,6 +545,7 @@ Ini keterkaitan yang paling padat, dan yang paling sering luput saat menyunting.
 | `ps-plan-archive.py` | `psm-develop` | `psm-plan`, `psm-cross-version`, `psm-optimize` | Memindah siklus rencana yang sudah tertutup ke `.archive.md`/`.json` supaya rencana aktif tak membengkak. |
 | `review-round.py` | `psm-review-loop` | `psm-plan`, `psm-develop`, `psm-cross-version`, `psm-optimize` | `reviewed` (perlu review lagi?) dan `approve` (catat persetujuanmu atas isi persis rencana). |
 | `ps-fact-probe.py` | `psm-validate` | `psm-plan`, `psm-develop` | Menguji fakta rencana di core asli sebelum review. |
+| `ps-manual-shop.py` | `psm-validate` | `psm-plan` (prototipe), `psm-develop` (`sync` di akhir fungsi), `psm-fix` (melihat halamannya) | Toko uji manual yang menetap di LAN. |
 | `ps-deprecated-scan.py` | `psm-validate` | `psm-cross-version`, `psm-optimize` | Peringatan dini API ber-`@deprecated`. |
 | `ps-perf-probe.py`, `ps-plan-layers.py` | `psm-validate` | `psm-optimize` | Triase porsi per alur di core asli; rencana lapis untuk verifikasi. |
 | `ps-spec-lint.py` | `psm-validate` | `psm-develop` | Cek spec E2E/skenario tanpa Docker sebelum boot. |
@@ -550,6 +568,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
 | `_bmad/psm/memory/tech/` + `ecommerce/` | `psm-agent-expert` | semua workflow | Knowledge base bersama. |
 | `_bmad/psm/memory/project-index.md` + file yang didaftarnya | `psm-agent-expert` | semua workflow kecuali `psm-module-context` (di `psm-validate` juga peninjau Lapis 3; di `psm-review-loop` lensa implementer) | Pengetahuan khusus project di luar bibit (mis. sistem luar yang dihubungkan module, fakta toko live). |
 | `psm-agent-expert/assets/ui-standards.md`, `js-libraries.md` | repo psm (dirawat lewat agent-expert) | scaffold, ideate, plan, develop, fix, cross-version, optimize | Standar UI dan daftar library JS. Satu sumber; salinan lama `tech/ui-standards.md` di KB diabaikan. |
+| `manual-shop/<module>/` (akar project) | `psm-plan`, `psm-develop`, kamu | `ps-manual-shop.py` | Data contoh (`seed/*.php`) dan prototipe tampilan (`prototypes/<nama>/`) toko uji manual. |
 | `<module>/.psm-plan-facts.json` | `psm-plan` / `psm-develop` | `ps-fact-probe.py`, `psm-review-loop` | Fakta rencana berprobe; yang `holds` tak digugat lagi di review. |
 | `<module>/.psm-perf-probes.json` | `psm-optimize` | `ps-perf-probe.py` | Alur yang diukur untuk triase porsi dan baseline. |
 | `<module>/.memlog.md` | skill pemanggil + `psm-review-loop` | keduanya | Jejak ronde review, persetujuan rencana (`plan approved … sha256=`), dan asumsi run headless. |
@@ -600,7 +619,7 @@ Yang membuat rantai bisa dipotong jadi sesi terpisah. Artefak ini file biasa di 
                          #   ps-e2e-run.py, ps-scenario-run.py; orkestrasi ps-plan-layers.py,
                          #   ps-run-layer.py, ps-watch.py, ps-wrap-up.py, ps-aggregate.py;
                          #   ps-spec-lint.py, ps-fact-probe.py, ps-perf-probe.py, ps-verdict-fresh.py,
-                         #   ps-release-zip.py (ZIP rilis);
+                         #   ps-release-zip.py (ZIP rilis), ps-manual-shop.py (toko uji manual);
                          #   references/caller-contract.md (kontrak skill pemanggil)
   psm-cross-version/     # + references/version-safe-patterns.md, core-api-traps.md,
                          #   upgrade-cleanup.md; scripts/ps-removed-files.py
