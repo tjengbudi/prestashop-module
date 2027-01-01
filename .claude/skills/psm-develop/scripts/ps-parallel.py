@@ -2,8 +2,8 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Kerja paralel atas SATU module: beberapa sesi psm-develop, tiap sesi satu fungsi di worktree
-git sendiri, lalu digabung tanpa menyunting file rencana, konteks, atau nomor versi dengan tangan.
+"""Kerja paralel atas SATU module: beberapa sesi psm-develop, tiap sesi satu fungsi (atau
+fungsi-fungsi satu fase roadmap) di worktree git sendiri, lalu digabung tanpa menyunting file rencana, konteks, atau nomor versi dengan tangan.
 
 Kenapa: semua yang ditulis psm untuk satu module tunggal dan tanpa kunci (source,
 .psm-develop-plan.md/.json, konteks module, bukti validate). Dua sesi di satu checkout saling
@@ -11,17 +11,19 @@ menimpa. Dengan worktree tiap sesi terisolasi, dan tabrakannya pindah ke saat me
 yang jawabannya pasti. Skrip ini memegang tempat-tempat itu; konflik kode sungguhan tetap milik
 model dan pengguna. Aturan pakainya: references/parallel.md.
 
-Tiap worktree paralel memegang SATU fungsi. Pemiliknya dicatat di config git branch-nya
-(`branch.<branch>.psm-module`, `psm-function`, `psm-base`): terbaca dari worktree mana pun dan
+Fungsi milik tiap worktree paralel dicatat di config git branch-nya
+(`branch.<branch>.psm-module`, `psm-function` — satu nilai per fungsi —, `psm-base`): terbaca dari worktree mana pun dan
 hilang sendiri saat branch dihapus.
 
 Tiga subperintah:
 
-  start <module-path> --name <slug> [--function "<nama fungsi>"] [--base <ref>] [--dir <path>]
+  start <module-path> --name <slug> [--function "<nama fungsi>"]... [--base <ref>] [--dir <path>]
         [--allow-dirty] [--over-limit] [--dry-run]
       Buat worktree + branch `psm/<module>/<slug>` dari <ref> (default HEAD) di folder saudara
-      checkout utama, catat fungsi miliknya (default: --name), dan salin setelan pribadi yang
-      tak ikut git (`_bmad/custom/*.user.toml`, `.claude/settings.local.json`).
+      checkout utama, catat fungsi miliknya (default: --name; --function boleh diulang), dan
+      salin setelan pribadi yang tak ikut git (`_bmad/custom/*.user.toml`,
+      `.claude/settings.local.json`). Folder perkakas psm yang seluruhnya di-gitignore
+      (.claude/skills, _bmad, ...) ikut disalin: tanpa itu psm tak bisa jalan di worktree.
       Berhenti (exit 1) dengan `status`:
         dirty              module atau konteks module punya perubahan belum di-commit (worktree
                            baru lahir dari isi ter-commit). --allow-dirty melewatinya.
@@ -32,10 +34,12 @@ Tiga subperintah:
                            mewarisi kerja setengah jadi. Jalankan dari checkout garis utama atau
                            beri --base.
       Keluaran: {"status": "created"|"dry-run"|..., "worktree", "branch", "base", "module_path",
-      "function", "function_in_plan", "open_items_at_base", "sessions", "active", "dirty", "copied",
-      "ignored_not_copied", "next"}
+      "functions", "functions_not_in_plan", "open_items_at_base", "sessions", "active", "dirty",
+      "copied", "ignored_not_copied", "context_in_git", "next"}
       `open_items_at_base`: item rencana lain yang masih terbuka saat cabang — bukan milik sesi
       baru. `ignored_not_copied`: isi ter-gitignore (mis. vendor/) yang tak ada di worktree baru.
+      `context_in_git` false: konteks module di-gitignore, jadi tulisan worktree itu ke sana
+      tak ikut merge dan harus diulang di checkout utama.
 
   check <module-path>
       Keadaan paralel module ini. Di luar repo git: {"git": false, ...}, exit 0.
@@ -46,16 +50,16 @@ Tiga subperintah:
       fungsi sama. File utama module, config.xml, `translations/*` dan skrip `upgrade/` hampir
       selalu disentuh semua fungsi dan diselesaikan saat merge: dilaporkan `routine: true` dan
       tak menaikkan `overlap`.
-      Keluaran: {"git", "module", "worktree", "branch", "own": {"function", "base"}|null,
+      Keluaran: {"git", "module", "worktree", "branch", "own": {"functions", "base"}|null,
       "sessions", "active", "merging", "merged_unvalidated": [branch], "unplanned": [branch],
       "version_check": {"upgrade", "main", "config", "ok", "problems", "warnings"}, "plan_found",
-      "plan_unreadable", "in_flight", "others": [{"worktree", "branch", "function", "planned",
+      "plan_unreadable", "in_flight", "others": [{"worktree", "branch", "functions", "planned",
       "plan_found", "plan_unreadable", "merged", "in_flight", "overlaps": [{"kind", "key", "ours", "theirs",
       "routine"}]}], "overlap", "routine_overlap"}
       `sessions`: semua worktree buatan `start` untuk module ini (termasuk yang ini).
       `active`: worktree LAIN buatan `start` yang masih berjalan — yang branch-nya sudah masuk
       ke sini dan tak punya kerja baru (`others[].merged`) tak termasuk.
-      `unplanned`: worktree lain yang fungsinya belum punya item rencana — tumpang-tindih
+      `unplanned`: worktree lain yang salah satu fungsinya belum punya item rencana — tumpang-tindih
       terhadapnya belum bisa dinilai; cek diulang sebelum commit branch.
       `version_check`: `$this->version` vs skrip upgrade tertinggi vs config.xml.
       `merging`: ada path module ini yang belum ter-merge, atau merge/rebase yang menyentuh
@@ -72,8 +76,8 @@ Tiga subperintah:
       Dijalankan di checkout tempat `git merge` (atau rebase satu commit / cherry-pick) berhenti
       karena konflik. Menyelesaikan dan men-`git add`:
       - .psm-develop-plan.md   : per seksi `## <judul>`; seksi kedua sisi dipertahankan;
-        seksi `## Warning validate` yang berbeda di kedua sisi = versi ours (diganti validate
-        sesudah merge);
+        seksi `## Warning validate` yang berbeda di kedua sisi = versi ours ditambah warning
+        theirs yang id-nya belum ada (diganti validate sesudah merge);
         `verify_attempts: N` di pembuka = yang terbesar; baris `Multistore:` bernilai sama
         yang ditambahkan kedua sisi di letak berbeda = satu baris.
       - .psm-develop-plan.json : per item `function`; `verify_attempts` = yang terbesar.
@@ -133,6 +137,7 @@ FACTS_JSON = ".psm-plan-facts.json"
 ROADMAP_MD = ".psm-roadmap.md"
 MEMLOG = ".memlog.md"
 MAX_SESSIONS = 3
+TOOLING = (".claude/skills", ".claude/agents", ".agents", ".omp", "_bmad")
 RESOURCE_KINDS = (("insert_files", "file"), ("create_files", "file"), ("add_tables", "table"),
                   ("add_classes", "class"), ("add_hooks", "hook"))
 VERSION = r"[0-9]+(?:\.[0-9]+)*"
@@ -248,6 +253,12 @@ def branch_cfg(root, branch, key):
     return cp.stdout.strip() if cp.returncode == 0 and cp.stdout.strip() else None
 
 
+def branch_functions(root, branch):
+    """Names of the functions a parallel branch owns, in the order `start` got them."""
+    cp = git(root, "config", "--get-all", f"branch.{branch}.psm-function", ok=None)
+    return [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()] if cp.returncode == 0 else []
+
+
 def current_branch(root):
     cp = git(root, "symbolic-ref", "--quiet", "--short", "HEAD", ok=None)
     return cp.stdout.strip() if cp.returncode == 0 else None
@@ -318,7 +329,13 @@ def cmd_start(args):
     slug = args.name.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
         raise Fail(f"--name '{args.name}' tak sah (huruf kecil, angka, tanda hubung)")
-    function = " ".join((args.function or args.name).split())
+    owned = {}
+    for f in args.function or [args.name]:
+        if f.strip():
+            owned.setdefault(norm_fn(f), " ".join(f.split()))
+    functions = list(owned.values())
+    if not functions:
+        raise Fail("--function kosong")
     branch = f"psm/{name}/{slug}"
     trees = worktrees(root)
     home = Path(trees[0]["worktree"]).resolve() if trees else root
@@ -340,8 +357,15 @@ def cmd_start(args):
                if xy == "!!" and "__pycache__" not in p and not p.endswith(".pyc")]
     personal = sorted((root / "_bmad" / "custom").glob("*.user.toml"))
     personal += [p for p in [root / ".claude" / "settings.local.json"] if p.is_file()]
-    copied = [p.relative_to(root).as_posix() for p in personal]
+    # psm itself, when the project keeps it out of git: a worktree without it cannot run a skill.
+    # Only a folder that is ignored as a whole; the parts of a tracked one come with the checkout.
+    tooling = [d for d in TOOLING if (root / d).is_dir()
+               and git(root, "check-ignore", "-q", d, ok=None).returncode == 0]
+    personal = [p for p in personal
+                if not any(p.relative_to(root).as_posix().startswith(f"{d}/") for d in tooling)]
+    copied = tooling + [p.relative_to(root).as_posix() for p in personal]
     base_plan = plan_items(git(root, "show", f"{base_sha}:{prefix}{PLAN_JSON}", ok=None).stdout)[0]
+    planned_fns = {norm_fn(fn) for fn in base_plan}
     sessions = [wt_branch(wt) for wt in sessions_of(root, name)]
     # Batas menghitung sesi yang masih berjalan; worktree yang sudah masuk tinggal dihapus.
     active = [wt_branch(wt) for wt in sessions_of(root, name)
@@ -349,15 +373,19 @@ def cmd_start(args):
     here = current_branch(root)
     out = {"worktree": str(target), "branch": branch, "base": base,
            "module_path": str(target / rel) if rel != "." else str(target),
-           "function": function,
-           "function_in_plan": any(norm_fn(fn) == norm_fn(function) for fn in base_plan),
+           "functions": functions,
+           "functions_not_in_plan": [f for f in functions if norm_fn(f) not in planned_fns],
            "open_items_at_base": sorted(fn for fn, it in base_plan.items()
-                                        if norm_fn(fn) != norm_fn(function)
+                                        if norm_fn(fn) not in owned
                                         and it.get("status") not in ("diterapkan", "batal")),
            "sessions": sessions, "active": active, "dirty": dirty, "copied": copied,
-           "ignored_not_copied": [p for p in ignored if p not in copied][:20],
+           "ignored_not_copied": [p for p in ignored
+                                  if p not in copied and not any(f"{p.rstrip('/')}/".startswith(f"{d}/")
+                                                                 for d in tooling)][:20],
+           "context_in_git": git(root, "check-ignore", "-q", context_rel, ok=None).returncode != 0,
            "next": f"buka sesi baru di {target}, lalu jalankan psm-develop atas "
-                   f"{rel if rel != '.' else 'module di sana'} untuk fungsi '{function}'"}
+                   f"{rel if rel != '.' else 'module di sana'} untuk fungsi "
+                   + ", ".join(f"'{f}'" for f in functions)}
 
     def stop(status, why):
         emit({"status": status, **out, "copied": [], "why": why})
@@ -379,8 +407,14 @@ def cmd_start(args):
         emit({"status": "dry-run", **out})
         return 0
     git(root, "worktree", "add", "-b", branch, str(target), base_sha)
-    for key, val in (("module", name), ("function", function), ("base", base_sha)):
+    for key, val in (("module", name), ("base", base_sha)):
         git(root, "config", f"branch.{branch}.psm-{key}", val)
+    for fn in functions:
+        git(root, "config", "--add", f"branch.{branch}.psm-function", fn)
+    for d in tooling:
+        if not (target / d).exists():
+            shutil.copytree(root / d, target / d, symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
     for src in personal:  # setelan pribadi di-gitignore: tak ikut worktree
         dst = target / src.relative_to(root)
         if not dst.exists():
@@ -408,10 +442,10 @@ def plan_items(text):
             if isinstance(it, dict) and it.get("function")}, True
 
 
-def in_flight(current, base, owned=None):
+def in_flight(current, base, owned=()):
     """Item milik worktree ini (`owned`) ditambah item yang baru/berubah terhadap `base`."""
-    return {fn: it for fn, it in current.items()
-            if base.get(fn) != it or (owned and norm_fn(fn) == norm_fn(owned))}
+    mine = {norm_fn(fn) for fn in owned}
+    return {fn: it for fn, it in current.items() if base.get(fn) != it or norm_fn(fn) in mine}
 
 
 def resources(item):
@@ -483,7 +517,7 @@ def cmd_check(args):
     branch = current_branch(root)
     own = None
     if branch and branch_cfg(root, branch, "module") == name:
-        own = {"function": branch_cfg(root, branch, "function"), "base": branch_cfg(root, branch, "base")}
+        own = {"functions": branch_functions(root, branch), "base": branch_cfg(root, branch, "base")}
     context_rel = f"_bmad/psm/memory/projects/{name}.md"
     # Merge/rebase yang konfliknya sudah habis tetapi belum di-commit masih "sedang menggabung":
     # hasil gabungannya belum divonis dan belum boleh dianggap garis kerja biasa.
@@ -508,12 +542,13 @@ def cmd_check(args):
                                   "functions": marker.get("functions") or []})
             continue
         their_branch = wt_branch(wt)
-        owned = (branch_cfg(root, their_branch, "function")
-                 if their_branch and branch_cfg(root, their_branch, "module") == name else None)
+        owned = (branch_functions(root, their_branch)
+                 if their_branch and branch_cfg(root, their_branch, "module") == name else [])
         their_plan = wt_root / rel / PLAN_JSON
         theirs_now, theirs_ok = plan_items(read_file(their_plan) if their_plan.is_file() else "")
-        entry = {"worktree": str(wt_root), "branch": their_branch or "detached", "function": owned,
-                 "planned": (any(norm_fn(fn) == norm_fn(owned) for fn in theirs_now) if owned else None),
+        entry = {"worktree": str(wt_root), "branch": their_branch or "detached", "functions": owned,
+                 "planned": ({norm_fn(fn) for fn in owned} <= {norm_fn(fn) for fn in theirs_now}
+                             if owned else None),
                  "plan_found": their_plan.is_file(), "plan_unreadable": not theirs_ok,
                  "merged": False, "in_flight": [], "overlaps": []}
         # Branch buatan `start` yang commit-nya sudah masuk ke sini (atau sedang digabungkan) dan
@@ -532,23 +567,23 @@ def cmd_check(args):
             if mb.returncode == 0:
                 base = plan_items(git(root, "show", f"{mb.stdout.strip()}:{prefix}{PLAN_JSON}",
                                       ok=None).stdout)[0]
-        ours = in_flight(ours_now, base, own and own["function"])
+        ours = in_flight(ours_now, base, own["functions"] if own else ())
         theirs = in_flight(theirs_now, base, owned)
         ours_flight_all.update(ours)
         entry["in_flight"] = sorted(theirs)
         # Fungsi milik worktree itu yang belum punya item rencana tetap dihitung lewat namanya.
-        their_names = {norm_fn(fn) for fn in theirs} | ({norm_fn(owned)} if owned else set())
+        their_names = {norm_fn(fn): fn for fn in [*theirs, *owned]}
         for ofn, oit in ours.items():
             if norm_fn(ofn) in their_names:
                 entry["overlaps"].append({"kind": "function", "key": ofn, "ours": ofn,
-                                          "theirs": owned or ofn, "routine": False})
+                                          "theirs": their_names[norm_fn(ofn)], "routine": False})
             for tfn, tit in theirs.items():
                 for kind, key in sorted(resources(oit) & resources(tit)):
                     entry["overlaps"].append({"kind": kind, "key": key, "ours": ofn, "theirs": tfn,
                                               "routine": is_routine(name, kind, key)})
         others.append(entry)
-    if own and own["function"]:
-        ours_flight_all.update(in_flight(ours_now, ours_now, own["function"]))
+    if own:
+        ours_flight_all.update(in_flight(ours_now, ours_now, own["functions"]))
 
     merged = []
     if head:
@@ -721,11 +756,15 @@ def merge_plan_md(base, ours, theirs, labels=("", ""), notes=None):
             lines.append("")
         if isinstance(val, tuple) and key == WARNING_SECTION:
             # Daftar warning vonis terakhir tiap branch: bukan isi rencana, dan validate sesudah
-            # merge menggantinya utuh. Tak ada yang perlu diputuskan — versi ours dipakai dulu.
-            lines += val[1]
+            # merge menggantinya utuh. Tak ada yang perlu diputuskan. Until that validate both
+            # lists count: keeping ours alone lost the other branch's warnings, and the carousel
+            # coordinator copied them into the roadmap by hand (2027-01-01).
+            section, added = join_warnings(val[1], val[2])
+            lines += section
             if notes is not None:
                 notes.append(f"{PLAN_MD}: seksi '## {WARNING_SECTION}' berbeda di kedua sisi — "
-                             "versi ours dipakai; validate sesudah merge menggantinya")
+                             f"versi ours ditambah {added} warning dari theirs; validate sesudah "
+                             "merge menggantinya")
         elif isinstance(val, tuple):
             # Judul sama di kedua sisi: penanda konflik hanya membungkus isi seksi itu.
             lines += [val[1][0], *conflict_block(val[1][1:], val[2][1:], labels)]
@@ -736,6 +775,22 @@ def merge_plan_md(base, ours, theirs, labels=("", ""), notes=None):
         notes += [f"{PLAN_MD}: seksi '## {k}' dihapus satu sisi dan diubah sisi lain — versi yang "
                   "diubah dipertahankan" for k in kept]
     return like_eol("\n".join(lines).rstrip("\n") + "\n", ours), unresolved
+
+
+WARNING_ITEM_RE = re.compile(r"^- `([^`]+)`")
+WARNING_COUNT_RE = re.compile(r"(<!-- psm:warning-validate [^>]*\bwarnings=)(\d+)")
+
+
+def join_warnings(ours, theirs):
+    """(section lines, number added): ours plus each warning of theirs whose id ours lacks. The
+    count in the marker follows, because ps-warning-notes.py reads the trend from it."""
+    ids = {m.group(1) for ln in ours for m in [WARNING_ITEM_RE.match(ln)] if m}
+    new = [ln for ln in theirs for m in [WARNING_ITEM_RE.match(ln)] if m and m.group(1) not in ids]
+    out = list(ours)
+    while out and not out[-1].strip():
+        out.pop()
+    out = [WARNING_COUNT_RE.sub(lambda m: f"{m.group(1)}{len(ids) + len(new)}", ln) for ln in out]
+    return out + new, len(new)
 
 
 def load_json(text):
@@ -1383,8 +1438,9 @@ def main(argv=None):
     ps = sub.add_parser("start", help="buat worktree + branch untuk satu fungsi")
     ps.add_argument("module_path")
     ps.add_argument("--name", required=True, help="nama pendek fungsi (slug), jadi nama branch & folder")
-    ps.add_argument("--function", help="nama fungsi milik worktree ini, persis seperti di rencana "
-                    "bila sudah direncanakan (default: --name)")
+    ps.add_argument("--function", action="append",
+                    help="nama fungsi milik worktree ini, persis seperti di rencana bila sudah "
+                    "direncanakan (default: --name); ulangi untuk tiap fungsi sebuah fase")
     ps.add_argument("--base", help="commit awal (default HEAD)")
     ps.add_argument("--dir", help="folder worktree (default: <repo>-<module>-<slug> di sebelah "
                     "checkout utama)")

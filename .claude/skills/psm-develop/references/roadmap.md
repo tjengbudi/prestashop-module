@@ -77,7 +77,8 @@ Contoh isi: "3 dari 10 fase selesai. Berikutnya: rencanakan Fase 4, Diskon. Jala
 kode `/psm-plan modules/mymodule — phase 4: Discounts`.
 
 `also_ready` tak kosong → satu kalimat tambahan: fase itu tak menunggu apa pun, jadi bisa direncanakan sekarang
-atau dikerjakan paralel (`references/parallel.md`). `step: release` → sebut bahwa semua fase selesai; bila
+atau dikerjakan paralel (`references/parallel.md`; beberapa fase serentak dari satu sesi:
+`references/phase-agents.md`). `step: release` → sebut bahwa semua fase selesai; bila
 validate mode rilis dan ZIP rilisnya juga sudah jadi, katakan roadmap-nya tuntas dan jangan memberi perintah.
 
 ## Menjawab "sampai mana" dan "selanjutnya apa"

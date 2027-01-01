@@ -185,7 +185,7 @@ def test_start():
                     f"{REL}/vendor/" in out["ignored_not_copied"] and not (target / REL / "vendor").exists())
         rc, st, _ = run("check", target / REL)
         ok &= check("start: fungsi milik worktree tercatat (default = --name) dan terbaca dari worktree itu",
-                    out["function"] == "qr" and st["own"]["function"] == "qr" and st["sessions"] == ["psm/mymod/qr"])
+                    out["functions"] == ["qr"] and st["own"]["functions"] == ["qr"] and st["sessions"] == ["psm/mymod/qr"])
         rc, out, _ = run("start", target / REL, "--name", "anak")
         ok &= check("start dari dalam branch paralel tanpa --base -> exit 1, tak dibuat",
                     rc == 1 and out["status"] == "on_parallel_branch" and not (Path(td) / "shop-mymod-anak").exists())
@@ -225,7 +225,46 @@ def test_start():
         git(root, "commit", "-qam", "rencana dua fungsi")
         rc, out, _ = run("start", root / REL, "--name", "qr", "--function", "qr")
         ok &= check("start: fungsi dikenali di rencana; item terbuka lain disebut bukan miliknya",
-                    rc == 0 and out["function_in_plan"] is True and out["open_items_at_base"] == ["Pengingat"])
+                    rc == 0 and out["functions_not_in_plan"] == [] and out["open_items_at_base"] == ["Pengingat"])
+    with tempfile.TemporaryDirectory() as td:
+        # A roadmap phase holds several functions (prestawp 2026-12-31: only the first was recorded).
+        root = make_repo(td)
+        write(root, {f"{REL}/.psm-develop-plan.json": plan_json([
+            BASE_ITEM, ("QR", "direncanakan", {}), ("Pengingat", "direncanakan", {}), ("PDF", "direncanakan", {})])})
+        git(root, "commit", "-qam", "plan of a phase")
+        rc, out, _ = run("start", root / REL, "--name", "phase-2", "--function", "QR",
+                         "--function", "Pengingat", "--function", " qr ", "--function", "Later")
+        rc2, st, _ = run("check", Path(td) / "shop-mymod-phase-2" / REL)
+        ok &= check("start: --function repeats -> every function is owned once, in order",
+                    rc == 0 and out["functions"] == ["QR", "Pengingat", "Later"]
+                    and out["functions_not_in_plan"] == ["Later"] and out["open_items_at_base"] == ["PDF"]
+                    and st["own"]["functions"] == ["QR", "Pengingat", "Later"]
+                    and st["in_flight"] == ["Pengingat", "QR"])
+        rc, st, _ = run("check", root / REL)
+        ok &= check("check: a worktree with one unplanned function counts as unplanned",
+                    st["unplanned"] == ["psm/mymod/phase-2"] and st["others"][0]["planned"] is False)
+    with tempfile.TemporaryDirectory() as td:
+        # carousel keeps psm out of git: its worktrees had no skills until they were copied by hand.
+        root = make_repo(td)
+        ok &= check("start: psm in git -> the context travels with a merge",
+                    run("start", root / REL, "--name", "a", "--dry-run")[1]["context_in_git"] is True)
+        git(root, "rm", "-rq", "--cached", "_bmad")
+        write(root, {".claude/skills/psm-develop/SKILL.md": "x\n",
+                     ".claude/skills/psm-develop/__pycache__/a.pyc": "x",
+                     ".claude/agents/mine.md": "tracked\n"})
+        with open(root / ".gitignore", "a", encoding="utf-8") as fh:
+            fh.write("\n/_bmad/\n/.claude/skills/\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "psm out of git")
+        rc, out, err = run("start", root / REL, "--name", "qr")
+        w = Path(td) / "shop-mymod-qr"
+        ok &= check("start: psm folders ignored as a whole are copied, without caches",
+                    rc == 0 and (w / ".claude/skills/psm-develop/SKILL.md").is_file() and (w / CTX).is_file()
+                    and not (w / ".claude/skills/psm-develop/__pycache__").exists()
+                    and out["copied"][:2] == [".claude/skills", "_bmad"]
+                    and not any(p.startswith(("_bmad", ".claude/skills")) for p in out["ignored_not_copied"]))
+        ok &= check("start: context_in_git false when the context is ignored; personal settings came along",
+                    out["context_in_git"] is False and (w / "_bmad/custom/config.user.toml").is_file())
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "mymod").mkdir()
         rc, _, err = run("start", Path(td) / "mymod", "--name", "x")
@@ -294,8 +333,8 @@ def test_check():
         rc, out, _ = run("check", a / REL)
         other = next(o for o in out["others"] if o["worktree"] == str(b.resolve()))
         ok &= check("check: item yang sudah direncanakan sebelum cabang dihitung lewat pemilik worktree",
-                    rc == 1 and out["own"]["function"] == "QR" and out["in_flight"] == ["QR"]
-                    and other["function"] == "pengingat" and other["in_flight"] == ["Pengingat"]
+                    rc == 1 and out["own"]["functions"] == ["QR"] and out["in_flight"] == ["QR"]
+                    and other["functions"] == ["pengingat"] and other["in_flight"] == ["Pengingat"]
                     and {"kind": "hook", "key": "displaypayment", "ours": "QR", "theirs": "Pengingat",
                          "routine": False} in other["overlaps"])
         ok &= check("check: file utama yang disentuh keduanya ditandai rutin",
@@ -369,7 +408,7 @@ def test_check():
                     and sorted(out["sessions"]) == ["psm/mymod/cron", "psm/mymod/qr"])
         rc_b, out_b, _ = run("check", b / REL)
         ok &= check("check: dari worktree sendiri, active tak memuat diri sendiri",
-                    out_b["active"] == ["psm/mymod/qr"] and out_b["own"]["function"] == "Pengingat")
+                    out_b["active"] == ["psm/mymod/qr"] and out_b["own"]["functions"] == ["Pengingat"])
         ok &= check("check: worktree lain yang belum masuk tetap dihitung terhadap fungsi yang baru masuk",
                     rc == 1 and got["psm/mymod/cron"]["merged"] is False
                     and any(o["key"] == "shared.php" and o["ours"] == "QR" for o in got["psm/mymod/cron"]["overlaps"]))
@@ -678,9 +717,17 @@ def test_pure_rules():
     wtheirs = wbase + "\n## Warning validate\n<!-- psm:warning-validate verdict=b.json -->\n- `adv-sec-b` — - — milik theirs (adversarial)\n"
     notes = []
     text, bad = mod.merge_plan_md(wbase, wours, wtheirs, notes=notes)
-    ok &= check("seksi 'Warning validate' berbeda di dua sisi: bukan konflik, versi ours, disebut di catatan",
-                not bad and "<<<<<<<" not in text and "milik ours" in text and "milik theirs" not in text
+    ok &= check("Warning validate differs on both sides: no conflict, both lists kept, named in the notes",
+                not bad and "<<<<<<<" not in text and "milik ours" in text and "milik theirs" in text
                 and text.count("## Warning validate") == 1 and any("Warning validate" in x for x in notes))
+    joined, added = mod.join_warnings(
+        ["## Warning validate", "<!-- psm:warning-validate verdict=a.json ready=true warnings=2 -->",
+         "- `w1` — a", "- `w2` — b", ""],
+        ["## Warning validate", "<!-- psm:warning-validate verdict=b.json ready=true warnings=2 -->",
+         "- `w2` — b", "- `w3` — c"])
+    ok &= check("join_warnings: a shared id counts once, the marker carries the new total",
+                added == 1 and joined[1].endswith("verdict=a.json ready=true warnings=3 -->")
+                and joined[2:] == ["- `w1` — a", "- `w2` — b", "- `w3` — c"])
     text, bad = mod.merge_plan_md(wbase, wbase, wtheirs)
     ok &= check("seksi 'Warning validate' hanya di satu sisi: ikut seperti seksi lain",
                 not bad and "milik theirs" in text)
@@ -1121,7 +1168,7 @@ def test_merge_bookkeeping():
         run("start", root, "--name", "csv")
         rc, out, _ = run("check", Path(td) / "mymod-csv")
         ok &= check("module di akar repo: check dari worktree mengenali module dan pemiliknya",
-                    out["module"] == "mymod" and out["own"]["function"] == "csv")
+                    out["module"] == "mymod" and out["own"]["functions"] == ["csv"])
     return ok
 
 

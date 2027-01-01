@@ -101,6 +101,10 @@ yang sama, *Then* yang sama, tanpa menambah atau mengurangi assertion:
 - tiap spec E2E menulis `requires`: nama spec yang menyiapkan keadaannya, atau `[]` bila mandiri
   (lebih disukai: keadaan disiapkan sendiri lewat `given`). Tanpa kunci itu runner tak bisa membagi
   run ke beberapa container;
+- `given` menetapkan **semua** yang diandalkan spec, juga nilai yang "biasanya sudah begitu": saklar
+  module, data yang harus tidak ada, isi keranjang. Pembagian container berubah tiap run, jadi spec
+  lain yang berbeda bisa jalan lebih dulu (carousel 2027-01-01: tiga spec hijau sendirian, merah di run
+  gabungan karena saklar statistik mati dan data uji spec lain masih ada);
 - bentuk skenario Lapis 5: `uv run <skills-dir>/psm-validate/scripts/ps-scenario-run.py --help`.
 
 Sesudah spec ditulis, sebelum source disentuh: `uv run <skills-dir>/psm-validate/scripts/ps-spec-lint.py
