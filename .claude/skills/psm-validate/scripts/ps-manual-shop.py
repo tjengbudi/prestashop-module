@@ -289,11 +289,14 @@ class Shop:
         login = ["-e", f"MYSQL_USER={fl.DB_USER}", "-e", f"MYSQL_PASSWORD={fl.DB_PASSWORD}",
                  "-e", f"MYSQL_DATABASE={fl.DB_NAME}"]
 
-        def step(what, *args):
-            cp = docker(*args)
+        def check(what, cp):
             if cp.returncode != 0:
                 raise ShopError("boot_failed", f"{what}: {cp.stderr}")
-        step("network", "network", "create", *label, self.net)
+
+        def step(what, *args):
+            check(what, docker(*args))
+        check("network", fl.with_spare_subnet(lambda subnet: docker(
+            "network", "create", *label, *(["--subnet", subnet] if subnet else []), self.net)))
         step("database", "run", "-d", "--name", self.db, *label, *fl._limit_flags("db"), "--network", self.net,
              "--network-alias", "db", *login, "-e", f"MYSQL_ROOT_PASSWORD={fl.DB_PASSWORD}",
              "--health-cmd", "healthcheck.sh --connect", "--health-interval", "5s", "--health-timeout", "10s",

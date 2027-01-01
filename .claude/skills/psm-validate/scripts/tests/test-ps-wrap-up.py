@@ -363,10 +363,11 @@ def test_remap_location():
              "gone.php": {"status": "deleted", "hunks": [[1, 5, 1, 0]]}}
     r = lambda loc: pl.remap_location(loc, "mymod", files)  # noqa: E731
     ok &= check("remap: sebelum hunk pertama tak bergeser", r("modules/mymod/a.php:2") == ("keep", "modules/mymod/a.php:2"))
-    ok &= check("remap: di dalam hunk -> drop", r("a.php:3")[0] == "drop")
+    ok &= check("remap: on a changed line -> recheck, at the hunk's start in the new numbering",
+                r("a.php:3")[0] == "recheck" and r("a.php:3")[1].startswith("a.php:"))
     ok &= check("remap: sesudah hunk ganti (+1) dan sisipan murni (+3)",
                 r("a.php:5") == ("keep", "a.php:6") and r("a.php:10") == ("keep", "a.php:14"))
-    ok &= check("remap: rentang yang menyentuh hunk -> drop", r("a.php:18-20")[0] == "drop")
+    ok &= check("remap: a range that touches a hunk -> recheck", r("a.php:18-20")[0] == "recheck")
     ok &= check("remap: rentang di luar hunk ikut bergeser", r("a.php:5-7") == ("keep", "a.php:6-8"))
     ok &= check("remap: sesudah hapusan (-2) bergeser mundur", r("a.php:30") == ("keep", "a.php:32"))
     ok &= check("remap: file dihapus -> drop", r("gone.php:2")[0] == "drop")
@@ -377,7 +378,7 @@ def test_remap_location():
     ins = {"b.php": {"status": "modified", "hunks": [[361, 0, 361, 14]]}}
     ri = lambda loc: pl.remap_location(loc, "mymod", ins)  # noqa: E731
     ok &= check("remap: sisipan di tengah rentang -> drop; di awal rentang / sebelum -> geser",
-                ri("b.php:354-363")[0] == "drop" and ri("b.php:360-361")[0] == "drop"
+                ri("b.php:354-363")[0] == "recheck" and ri("b.php:360-361")[0] == "recheck"
                 and ri("b.php:361-363") == ("keep", "b.php:375-377")
                 and ri("b.php:361") == ("keep", "b.php:375")
                 and ri("b.php:360") == ("keep", "b.php:360")
@@ -393,7 +394,7 @@ def test_remap_location():
                 == ("keep", "views/templates/admin/mymod/list.tpl:6")
                 and rn("modules/mymod/views/templates/admin/mymod/list.tpl:5")
                 == ("keep", "modules/mymod/views/templates/admin/mymod/list.tpl:6")
-                and rn("/srv/p/modules/mymod/views/templates/admin/mymod/list.tpl:3")[0] == "drop"
+                and rn("/srv/p/modules/mymod/views/templates/admin/mymod/list.tpl:3")[0] == "recheck"
                 and rn("mymod/views/templates/admin/mymod/list.tpl:5")
                 == ("keep", "mymod/views/templates/admin/mymod/list.tpl:6"))
     return ok
@@ -444,8 +445,10 @@ def test_delta_round():
         r = run(mod, rep, cfg, "--lenses-only")
         adv = json.loads((rep / "mymod-adversarial.json").read_text())
         by = {f["id"]: f for f in adv["findings"]}
-        ok &= check("gabung delta: temuan di hunk dibuang, di luar dibawa & digeser +2",
-                    r.returncode == 0 and "adv-cart-in" not in by
+        ok &= check("gabung delta: a finding on a changed line without an answer stays, flagged and "
+                    "named; di luar hunk dibawa & digeser +2",
+                    r.returncode == 0 and by.get("adv-cart-in", {}).get("unanswered_by_delta") is True
+                    and adv["reviewed"].get("unanswered_by_delta") == ["adv-cart-in"]
                     and by.get("adv-sec-out", {}).get("location") == "modules/mymod/mymod.php:32"
                     and by["adv-sec-out"].get("carried_by_delta") and by["adv-sec-out"]["layers_fingerprint"] == lfp1)
         ok &= check("gabung delta: temuan lensa delta masuk; reviewed mode delta + dasar",
@@ -620,6 +623,7 @@ def test_lens_salvage():
                     st["reuse"] is False and st["spawn"] is True and st["mode"] == "delta"
                     and list(st["delta"]["files"]) == ["mymod.php"])
         delta_l = {k: {"versions": list(VERS), "findings": []} for k in pl.LENSES}
+        delta_l["cart"]["resolved"] = [{"id": "adv-cart-in", "reason": "baris 5 ditambal"}]
         write_lenses(rep, mod, delta_l)
         r = run(mod, rep, cfg, "--lenses-only")
         adv = json.loads((rep / "mymod-adversarial.json").read_text())
@@ -724,9 +728,12 @@ def test_delta_resolved():
                                     adv0["findings"])
         cf = (delta or {}).get("carried_files") or {}
         sec = json.loads(Path(cf["sec"]).read_text())["carried"] if "sec" in cf else []
-        ok &= check("plan_delta: carried_files hanya lensa yang punya temuan bawaan (sec), "
-                    "lokasi digeser, temuan di hunk (cart) tak dikirim",
-                    r.returncode == 0 and set(cf) == {"sec"}
+        cart = json.loads(Path(cf["cart"]).read_text())["carried"] if "cart" in cf else []
+        ok &= check("plan_delta: a finding on a changed line goes to its lens as in_change",
+                    [(f["id"], f.get("in_change")) for f in cart] == [("adv-cart-in", True)]
+                    and not any("in_change" in f for f in sec))
+        ok &= check("plan_delta: carried_files hanya lensa yang punya temuan bawaan, lokasi digeser",
+                    r.returncode == 0 and set(cf) == {"sec", "cart"}
                     and [(f["id"], f["location"]) for f in sec]
                     == [("adv-sec-out", "mymod.php:30"), ("adv-sec-keep", "mymod.php:35")]
                     and pl.read_delta(str(rep), "mymod", lfp1, S)["carried_files"] == cf)
@@ -737,6 +744,7 @@ def test_delta_resolved():
         ok &= check("resolved ber-id lensa lain -> exit 2, tak digabung",
                     r.returncode == 2 and "'resolved'" in r.stderr)
         new["sec"]["resolved"] = [{"id": "adv-sec-out", "reason": "diff menambal pemanggilnya"}]
+        new["cart"]["findings"] = [{**f_in, "message": "masih berlaku"}]
         write_lenses(rep, mod, new)
         r = run(mod, rep, cfg, "--lenses-only")
         adv = json.loads((rep / "mymod-adversarial.json").read_text())
@@ -746,6 +754,18 @@ def test_delta_resolved():
                     and adv["reviewed"].get("resolved_by_delta") == [
                         {"id": "adv-sec-out", "reason": "diff menambal pemanggilnya",
                          "location": "mymod.php:30"}])
+        again = [f for f in adv["findings"] if f["id"] == "adv-cart-in"]
+        ok &= check("in_change reported again under its id -> one finding, answered",
+                    len(again) == 1 and again[0]["message"] == "masih berlaku"
+                    and "unanswered_by_delta" not in adv["reviewed"])
+        new["cart"]["findings"] = []
+        new["cart"]["resolved"] = [{"id": "adv-cart-in", "reason": "baris 5 ditulis ulang"}]
+        write_lenses(rep, mod, new)
+        r = run(mod, rep, cfg, "--lenses-only")
+        adv = json.loads((rep / "mymod-adversarial.json").read_text())
+        ok &= check("in_change answered with resolved -> gone, recorded with its reason",
+                    r.returncode == 0 and "adv-cart-in" not in [f["id"] for f in adv["findings"]]
+                    and "adv-cart-in" in [x["id"] for x in adv["reviewed"].get("resolved_by_delta", [])])
     out = wu.merge_lenses({"findings": [{**f_keep, "session": S, "layers_fingerprint": LFP}]},
                           [{"versions": VERS, "findings": [],
                             "resolved": [{"id": "adv-sec-keep", "reason": "x"}]}],

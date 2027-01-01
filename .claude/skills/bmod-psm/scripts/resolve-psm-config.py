@@ -64,6 +64,9 @@ PSM_DEFAULTS = {
     # Cap slot Lapis 4 SEDAEMON (ps-run-layer.py --slots): jumlah label psm.slots semua
     # container E2E yang jalan di daemon Docker, lintas run/sesi. Bilangan bulat >= 1.
     "psm_e2e_slots": "6",
+    # Minutes a queued Layer 4 cell waits while other runs hold every slot, before it is recorded
+    # as `no-slots`. Whole number >= 1. Read by ps-run-layer.py (DEFAULT_E2E_SLOT_WAIT).
+    "psm_e2e_slot_wait": "60",
     # Sel canary tier 0 `<versi>:<browser>`. Kosong = versi target terbaru x chromium (browser
     # terkonfigurasi pertama bila chromium tak dikonfigurasi). Dinormalisasi satu pemilik:
     # ps-flashlight-run.normalize_canary (salah bentuk = exit 2, apa pun psm_e2e_enabled).

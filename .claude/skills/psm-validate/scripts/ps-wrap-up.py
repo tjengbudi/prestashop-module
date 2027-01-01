@@ -291,8 +291,9 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
     """Aturan Gabung 1-6 (adversarial-lens.md) — MURNI. `lenses` = [payload lensa tervalidasi].
     `delta` (meta pl.read_delta) + `remap` (pl.remap_location) = ronde delta: temuan review
     dasar (sesi `delta.base_session` — sesi lain bila delta lintas sesi — dan `layers_fingerprint`
-    == dasar delta) di luar hunk dibawa dengan lokasi digeser dan dicap sesi ini; yang di dalam
-    hunk dibuang (lensa delta menilai ulang). `reviewed` mencatat `reviewed_at` dan
+    == dasar delta) di luar hunk dibawa dengan lokasi digeser dan dicap sesi ini; yang barisnya
+    sendiri berubah wajib dijawab lensanya (`resolved`, atau dilaporkan lagi ber-id sama) — tanpa
+    jawaban ia tetap dibawa ber-`unanswered_by_delta` dan disebut di `reviewed`. `reviewed` mencatat `reviewed_at` dan
     `full_reviewed_at` (jangkar rantai delta: waktu review penuh terakhir). `salvaged` = kembalian atas
     isi LAMA yang diselamatkan (`layers_fp` = isi saat spawn, `source_fp` None — isi E2E saat itu
     tak diketahui; `visual_fp` = fingerprint E2E sekarang untuk aturan 2). Return payload baru."""
@@ -307,6 +308,8 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
     resolved = {r["id"]: r["reason"] for lens in lenses for r in lens.get("resolved") or []
                 if isinstance(r, dict) and isinstance(r.get("id"), str)} if delta else {}
     resolved_out = []
+    answered = {f.get("id") for lens in lenses for f in lens.get("findings") or []
+                if isinstance(f, dict)}
     for f in existing.get("findings") or []:
         if not isinstance(f, dict):
             continue
@@ -331,10 +334,13 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
         elif (delta and remap and f.get("session") == base_session
               and f.get("layers_fingerprint") == base_fp):
             action, where = remap(f.get("location"), module_name, delta.get("files") or {})
-            if action == "keep":                                  # aturan 6
-                kept.append({**f, "location": where, "source_fingerprint": source_fp,
+            silent = action == "recheck" and f.get("id") not in answered
+            if action == "keep" or silent:                        # aturan 6
+                carried = {k: v for k, v in f.items() if k != "unanswered_by_delta"}
+                kept.append({**carried, "location": where, "source_fingerprint": source_fp,
                              "layers_fingerprint": layers_fp, "session": session,
-                             "carried_by_delta": True})
+                             "carried_by_delta": True,
+                             **({"unanswered_by_delta": True} if silent else {})})
                 kept_review = True
     added = []
     for lens in lenses:                                           # aturan 3
@@ -353,6 +359,7 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
         seen.add(fid)
         deduped.append(f)
     kept = deduped
+    unanswered = [f.get("id") for f in kept if f.get("unanswered_by_delta")]
     scope = _union(*[_versions_list(lens) for lens in lenses])    # aturan 4
     if kept_visual or kept_review:
         scope = _union(_versions_list(existing), scope)
@@ -368,6 +375,7 @@ def merge_lenses(existing, lenses, *, session, source_fp, layers_fp, multistore,
                          **({"base_session": base_session}
                             if delta and base_session != session else {}),
                          **({"resolved_by_delta": resolved_out} if resolved_out else {}),
+                         **({"unanswered_by_delta": unanswered} if unanswered else {}),
                          **({"closed_this_session": closed} if closed else {}),
                          **({"salvaged": True} if salvaged else {})})
     return out
@@ -755,8 +763,9 @@ def main(argv=None):
         if isinstance(rv, dict) and rv.get("session") == args.session:
             # id error Lapis 3 sesi ini yang tak muncul lagi di review terbaru (umumnya: ditambal)
             out["summary"]["closed_this_session"] = rv.get("closed_this_session") or []
-            if rv.get("resolved_by_delta"):
-                out["summary"]["resolved_by_delta"] = rv["resolved_by_delta"]
+            for key in ("resolved_by_delta", "unanswered_by_delta"):
+                if rv.get(key):
+                    out["summary"][key] = rv[key]
         out["commit_scope"] = commit_scope(pl, args.reports_dir, module_dir, args.session, verdict)
     print(json.dumps(out, ensure_ascii=False))
     return r.returncode

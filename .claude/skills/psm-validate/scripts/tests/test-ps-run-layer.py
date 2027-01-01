@@ -2007,6 +2007,8 @@ def test_e2e_input_errors():
             "config bukan objek": [1, 2],
             "config tag map bukan string": {"psm_flashlight_tag_map": {"9.1": "x"}},
             "config startup timeout bukan bilangan": {"psm_flashlight_startup_timeout": "abc"},
+            "config slot wait is not a number": {"psm_e2e_slot_wait": "long"},
+            "config slot wait below 1": {"psm_e2e_slot_wait": "0"},
         }
         for i, (name, data) in enumerate(cfg_bad.items()):
             p = Path(tmp) / f"bad{i}.json"
@@ -2991,6 +2993,52 @@ def test_e2e_count_error():
         e = (_hist(rep, "9.1", "chromium") or [{}])[0].get("errors") or [""]
         ok &= check("count error: ekor dibatasi 200 karakter terakhir",
                     e[0] == "docker count failed: " + ("x" * 196 + "TAIL"))
+    return ok
+
+
+def test_e2e_slot_wait():
+    """A full cap held by other runs is waited out up to psm_e2e_slot_wait, not the startup limit
+    (carousel and prestawp 2027-01-01: 20 runs ended as no-slots after 180 s)."""
+    ok = True
+    counted = [{"job": "other-e2e-0900-beef", "host": "hostA", "run": "r1", "cost": 1}]
+    with tempfile.TemporaryDirectory() as tmp:
+        for raw, want in ((None, 3600), ("", 3600), ("5", 300), (90, 5400)):
+            over = {} if raw is None else {"psm_e2e_slot_wait": raw}
+            got = mod.read_e2e_config(_cfg(tmp, name="w.json", **over), FL)["slot_wait"]
+            ok &= check(f"slot wait: config {raw!r} -> {want} s", got == want)
+
+        rep, m = _e2e_env(tmp)
+        calls = []
+
+        def busy_then_free():
+            calls.append(1)
+            return (1, counted, None) if len(calls) < 4 else (0, [], None)
+
+        fake = E2EChild()
+        cfg = _cfg(tmp, psm_flashlight_startup_timeout="0")
+        rc, _err, _out = _run_full(_e2e(rep, m, cfg, "--cells", "9.1:chromium",
+                                        more=["--slots", "1"]), fake, usage=busy_then_free)
+        recs = _hist(rep, "9.1", "chromium")
+        ok &= check("slot wait: past the startup limit the cell still waits, then runs",
+                    rc == 0 and len(fake.cmds) == 1 and len(calls) >= 4
+                    and [r["state"] for r in recs] == ["pass"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, m = _e2e_env(tmp)
+        calls = []
+
+        def busy_fail_free():   # one failed count between good ones is no broken daemon
+            calls.append(1)
+            n = len(calls)
+            return (1, counted, None) if n in (1, 3) else (None, [], "timeout") if n == 2 \
+                else (0, [], None)
+
+        fake = E2EChild()
+        rc, _err, _out = _run_full(_e2e(rep, m, _cfg(tmp, psm_flashlight_startup_timeout="60"),
+                                        "--cells", "9.1:chromium", more=["--slots", "1"]),
+                                   fake, usage=busy_fail_free)
+        ok &= check("slot wait: a single failed docker count does not end the wait",
+                    rc == 0 and len(fake.cmds) == 1)
     return ok
 
 
@@ -6299,6 +6347,7 @@ def main():
                      ("test_e2e_own_queue", test_e2e_own_queue),
                      ("test_e2e_slots_suffice", test_e2e_slots_suffice),
                      ("test_e2e_count_error", test_e2e_count_error),
+                     ("test_e2e_slot_wait", test_e2e_slot_wait),
                      ("test_e2e_claim_counting", test_e2e_claim_counting),
                      ("test_e2e_ac2_foreign_claim", test_e2e_ac2_foreign_claim),
                      ("test_e2e_slots_input_errors", test_e2e_slots_input_errors),

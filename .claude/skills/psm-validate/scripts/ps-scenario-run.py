@@ -730,7 +730,11 @@ def read_only_file(value):
     pemanggil lewat unknown_only (bukan diam-diam menjalankan nol skenario).
     """
     p = Path(value)
-    if p.is_file():
+    try:
+        is_file = p.is_file()
+    except OSError:      # a comma list longer than a file name may be (ENAMETOOLONG) is a list
+        is_file = False  # prestawp 2026-12-31: crashed at 255 characters
+    if is_file:
         try:
             text = p.read_text(encoding="utf-8")
         except OSError as e:
@@ -758,6 +762,13 @@ def read_only_file(value):
     if not names:
         raise ValueError(f"--only-file {value}: tak ada nama spec")
     return names
+
+
+def read_only_files(values):
+    """Sources of every --only-file given, in order and without doubles. The flag may repeat:
+    argparse used to keep the last one only, so a run over six specs tested one and reported
+    pass (carousel 2027-01-01)."""
+    return list(dict.fromkeys(n for v in values for n in read_only_file(v)))
 
 
 def unknown_only(module_dir, only):
@@ -924,10 +935,10 @@ def main():
                          "shard 0 melewati H putaran pertama; "
                          "diset ps-run-layer.py --scenario-shards). scenario_sources tetap daftar "
                          "lengkap; ps-run-layer menyatukan payload shard jadi satu file bukti")
-    ap.add_argument("--only-file", metavar="NAMA|PATH",
+    ap.add_argument("--only-file", metavar="NAMA|PATH", action="append",
                     help="Jalankan HANYA skenario ini (sebelum --shard): nama spec dipisah koma "
                          "(`a.json,b`), path satu spec, atau file daftar (JSON list / satu nama per "
-                         "baris). Nama yang tak ada di tests/scenarios/ = exit 2. "
+                         "baris). Boleh diulang: semuanya dijalankan. Nama yang tak ada di tests/scenarios/ = exit 2. "
                          "scenario_sources tetap daftar lengkap. Diset juga oleh "
                          "ps-run-layer.py --scenario-reuse, yang lalu menggabung hasil lama. "
                          "Dalam validasi, perbaikan spec cukup `next_commands` plan (membawa "
@@ -937,7 +948,7 @@ def main():
     args = ap.parse_args()
     try:
         shard = parse_shard(args.shard) if args.shard is not None else None
-        only = read_only_file(args.only_file) if args.only_file else None
+        only = read_only_files(args.only_file) if args.only_file else None
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

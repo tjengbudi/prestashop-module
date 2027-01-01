@@ -183,7 +183,9 @@ baris `JOB` stderr run). Jangan membaca ekor log berulang. Beri Budi satu baris 
 (`--versions V --jobs 1`), dan `ps-watch.py <log> --once` di antara panggilan.
 
 Fase tunggu tak pernah `SLOW` — lamanya = lamanya yang ditunggu: `wait-slots` (Lapis 4 menunggu
-slot sedaemon; `ALIVE`-nya menyebut isi cap), `keeper-wait`, `idle` (keeper warm, log sendiri
+slot sedaemon sampai `psm_e2e_slot_wait` menit, default 60; penunggu terlama dilayani dulu;
+`ALIVE`-nya menyebut isi cap dan sisa waktunya. Mengantre di sini cukup: jangan membuat kunci
+`flock` sendiri untuk Lapis 4, dan jangan mengulang run yang masih menunggu), `keeper-wait`, `idle` (keeper warm, log sendiri
 `<psm_reports_dir>/<warm-id>.progress.log`, `ALIVE idle` = sisa TTL), `lock-wait:<engine>` dan
 `barrier-wait:<engine>` (hanya mode browser `shared`: menunggu kunci BO / lockstep engine lain). `END … port-bentrok`
 = tabrakan port host saat `bring-up`, diulang otomatis — bukan error.
@@ -281,7 +283,7 @@ tanpa project job-mu, `docker … prune`. Sisa run yang prosesnya sudah mati: `-
   rekaman infra beruntun satu sel dalam sesi → plan sendiri memberi `blocked-infra`.
 - **Rekaman tak lulus** (tak pernah gate-grade): `not-run` — sel antre yang tak dimulai karena
   fail-fast (`fail-fast after <ver>:<browser>` / `input-error after <ver>`), bukan kegagalan, plan
-  menurunkannya lagi; `no-slots` — cap slot penuh selama batas startup, diperbaiki dengan
+  menurunkannya lagi; `no-slots` — cap slot penuh selama `psm_e2e_slot_wait` menit, diperbaiki dengan
   membebaskan slot atau menunggu (`docker count failed` → perbaiki Docker), **tak pernah** dengan
   install; `parallel-unconfirmed`, `sequential-reset`, `crash` worker (hanya mode `shared`) — reset/snapshot/health
   browser paralel atau sekuensial gagal (sub-fase di `errors` sel; temuan paralel di

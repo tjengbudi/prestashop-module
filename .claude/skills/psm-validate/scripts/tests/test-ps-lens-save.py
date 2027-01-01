@@ -118,6 +118,33 @@ def test_cli():
     return ok
 
 
+def test_unanswered():
+    """A delta round asks a lens about findings on changed lines; the gaps are named, not refused."""
+    ok = True
+    with tempfile.TemporaryDirectory() as td:
+        mod, rep, cfg = setup(Path(td))
+        fp = "f" * 16
+        to = rep / f"mymod-lens-sec-{S}-{fp}.json"
+        (rep / f"mymod-adversarial-delta-{fp}-carried-sec.json").write_text(json.dumps({"carried": [
+            {"id": "adv-sec-changed", "in_change": True}, {"id": "adv-sec-1", "in_change": True},
+            {"id": "adv-sec-elsewhere"}]}), encoding="utf-8")
+        meta = rep / f"mymod-adversarial-delta-{fp}.json"
+        meta.write_text(json.dumps({"session": S}), encoding="utf-8")
+        r = save(mod, cfg, "sec", to, json.dumps(payload("sec")))
+        out = json.loads(r.stdout) if r.returncode == 0 else {}
+        ok &= check("in_change without an answer -> written, id listed in `unanswered`",
+                    to.exists() and out.get("unanswered") == ["adv-sec-changed"])
+        answered = {**payload("sec"), "resolved": [{"id": "adv-sec-changed", "reason": "rewritten"}]}
+        r = save(mod, cfg, "sec", to, json.dumps(answered))
+        ok &= check("every in_change finding answered -> no `unanswered`",
+                    r.returncode == 0 and "unanswered" not in json.loads(r.stdout))
+        meta.write_text(json.dumps({"session": "zzzzzzzzzz012345"}), encoding="utf-8")
+        r = save(mod, cfg, "sec", to, json.dumps(payload("sec")))
+        ok &= check("delta of another session over the same content asks nothing",
+                    r.returncode == 0 and "unanswered" not in json.loads(r.stdout))
+    return ok
+
+
 def test_plan_lens_save():
     """Perintah next_commands.lens_save plan menulis ke adversarial.lens_files lensa itu."""
     ok = True
@@ -142,7 +169,7 @@ def test_plan_lens_save():
 
 
 def main():
-    results = [f() for f in (test_extract, test_cli, test_plan_lens_save)]
+    results = [f() for f in (test_extract, test_cli, test_unanswered, test_plan_lens_save)]
     print("SEMUA LOLOS" if all(results) else "ADA TEST GAGAL")
     return 0 if all(results) else 1
 

@@ -520,15 +520,28 @@ def test_shards():
         ok &= check("unknown_only_error: sebut nama & daftar yang tersedia",
                     err and "zz.json" in err and "x.json" in err
                     and mod.unknown_only_error(td, ["x.json"]) is None)
+        # prestawp 2026-12-31: a comma list past the file name limit crashed (ENAMETOOLONG).
+        names = [f"scenario-with-a-long-name-{i:02d}" for i in range(20)]
+        ok &= check("read_only_file: a comma list longer than a file name may be is read as names",
+                    mod.read_only_file(",".join(names)) == [f"{n}.json" for n in names])
+        # carousel 2027-01-01: six flags ran one scenario, and the run reported pass.
+        ok &= check("read_only_files: every repeated flag counts, without doubles",
+                    mod.read_only_files(["x", "y,x", str(spec / "x.json"), "z"])
+                    == ["x.json", "y.json", "z.json"])
         import subprocess
         r = subprocess.run(["uv", "run", str(Path(mod.__file__)), td, "--versions", "9.1",
                             "--only-file", "x,zz"], capture_output=True, text=True)
+        ok &= check("CLI: an unknown name in an earlier --only-file is seen too",
+                    subprocess.run(["uv", "run", str(Path(mod.__file__)), td, "--versions", "9.1",
+                                    "--only-file", "first-unknown", "--only-file", "x"],
+                                   capture_output=True, text=True).stderr.count("first-unknown") > 0)
         ok &= check("CLI: --only-file nama tak dikenal -> exit 2 sebelum Docker, pesan menyebutnya",
                     r.returncode == 2 and "zz.json" in r.stderr)
         fl_path = Path(mod.__file__).parent / "ps-flashlight-run.py"
         r = subprocess.run(["uv", "run", str(fl_path), td, "--versions", "9.1", "--with-scenarios",
                             str(Path(td) / "scen.json"), "-o", str(Path(td) / "fl.json"),
-                            "--scenario-only-file", "zz"], capture_output=True, text=True)
+                            "--scenario-only-file", "zz", "--scenario-only-file", "x"],
+                           capture_output=True, text=True)
         ok &= check("CLI flashlight --scenario-only-file nama tak dikenal -> exit 2",
                     r.returncode == 2 and "zz.json" in r.stderr)
     res = lambda n, ok_=True: {"name": n, "source": f"{n}.json", "ok": ok_,  # noqa: E731

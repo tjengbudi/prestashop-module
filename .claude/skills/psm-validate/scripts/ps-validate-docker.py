@@ -205,7 +205,7 @@ class Driver:
             for attempt in range(1, NO_SLOTS_RETRIES + 1):
                 rc, out = self.run(f"e2e {arg}", cmd, capture=True, attempt=attempt)
                 last = (out or "").strip().splitlines()[-1:] or [""]
-                # The daemon-wide slot cap was full the whole startup window: not a result.
+                # The daemon-wide slot cap was full for all of psm_e2e_slot_wait: not a result.
                 if rc == 1 and "no-slots" in last[0] and attempt < NO_SLOTS_RETRIES:
                     time.sleep(NO_SLOTS_WAIT)
                     continue

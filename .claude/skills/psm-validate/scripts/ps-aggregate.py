@@ -812,6 +812,7 @@ def scenario_layer(scen, full_ver):
     Skenario yang `given`-nya gagal masuk kanal TAK KONKLUSIF, bukan gagal: kondisi rusaknya
     tak terbentuk, jadi apa pun yang dinilai sesudahnya bicara tentang keadaan yang bukan
     yang dimaksud.
+    Such a scenario is no finding, but it lowers `ready` through `inconclusive_note`.
     """
     if scen is None:
         return {"ran": False, "conclusive": False, "errors": 0,
@@ -834,10 +835,27 @@ def scenario_layer(scen, full_ver):
     layer = {"ran": True, "conclusive": bool(ver.get("conclusive")),
              "errors": len(findings), "findings": findings,
              "scenarios_run": len(ver.get("scenarios", []))}
-    note = skipped_scenarios_note(scen)
-    if note:
-        layer["inconclusive_note"] = note
+    notes = [n for n in (skipped_scenarios_note(scen),
+                         unjudged_scenarios_note(ver.get("scenarios", []))) if n]
+    if notes:
+        layer["inconclusive_note"] = "; ".join(notes)
     return layer
+
+
+def unjudged_scenarios_note(scenarios):
+    """Coverage note for scenarios that ran without a verdict (`given` failed, core abort, `then`
+    query error), else None.
+
+    One judged scenario makes the layer conclusive, and an unjudged one is no finding: without
+    this note `ready` claimed a test that never took place (carousel 2027-01-01: two of 180
+    scenarios with a failed `given`, layer green, found only by reading the list by hand)."""
+    unjudged = [s for s in scenarios if not s.get("conclusive")]
+    if not unjudged:
+        return None
+    shown = ", ".join(f"{s.get('name', '?')} ({s.get('note') or 'tanpa alasan'})"
+                      for s in unjudged[:5])
+    more = f", +{len(unjudged) - 5} lagi" if len(unjudged) > 5 else ""
+    return f"{len(unjudged)} skenario tak dinilai: {shown}{more}"
 
 
 def skipped_scenarios_note(scen):

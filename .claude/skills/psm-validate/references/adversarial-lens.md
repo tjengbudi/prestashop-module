@@ -132,7 +132,9 @@ digabung (`ps-wrap-up.py` menolaknya, exit 2).
   ini dari review sebelumnya yang akan **dibawa** (lokasi sudah digeser); untuk tiap temuan yang
   diff ini terbukti menyelesaikan (baca source di lokasinya), kembalikan
   `"resolved": [{"id": "<id persis>", "reason": "<bagian diff yang menyelesaikannya>"}]`; yang tak
-  terbukti selesai jangan disebut. Hanya file lensa itu sendiri — jangan beri lensa lain temuan
+  terbukti selesai jangan disebut. Temuan ber-`"in_change": true` lain: barisnya sendiri diubah diff
+  ini, jadi tiap satu **wajib dijawab** — `resolved`, atau laporkan lagi di `findings` dengan `id`
+  yang sama dan lokasi barunya. Hanya file lensa itu sendiri — jangan beri lensa lain temuan
   lensa lain. Mode `full` → baris ini tak ditulis;
 - `adversarial.core_src_dirs` (versi → folder source core PrestaShop versi itu, dari
   `next_commands.core_src`; isinya `classes/ controllers/ src/ config/`) dan perintah: verifikasi
@@ -197,8 +199,13 @@ Wrap-up menegakkan cek identitas yang sama saat menggabung. `ps-wrap-up.py` (rin
 6. **Ronde delta** (ada meta delta untuk isi sekarang, `pl.read_delta`): temuan review dasar —
    sesi `delta.base_session` (sesi lain bila delta lintas sesi), `layers_fingerprint` =
    `base_layers_fingerprint` delta — yang lokasinya di luar hunk dibawa dengan nomor baris digeser
-   ke penomoran baru (`carried_by_delta: true`, dicap isi dan sesi sekarang); yang di dalam hunk atau di file yang dihapus dibuang, karena lensa delta menilainya
-   ulang. Temuan bawaan yang id-nya ada di `resolved` lensa delta (hanya ronde delta; id wajib
+   ke penomoran baru (`carried_by_delta: true`, dicap isi dan sesi sekarang); yang di file yang dihapus dibuang. Temuan
+   yang barisnya sendiri berubah (`in_change` di `carried_files`) mengikuti jawaban lensanya; tanpa
+   jawaban ia **tetap dibawa** ber-`unanswered_by_delta: true`, disebut di
+   `reviewed.unanswered_by_delta`, di ringkasan wrap-up, dan lebih awal di `unanswered` keluaran
+   `ps-lens-save.py`. Tanggapi sebelum gabung: minta lensa yang sama menjawab id itu, jangan
+   mengulang seluruh lensanya. Dulu temuan itu dibuang diam-diam dan terbaca sebagai selesai
+   (carousel 2027-01-01: satu warning yang masih berlaku hilang dari daftar). Temuan bawaan yang id-nya ada di `resolved` lensa delta (hanya ronde delta; id wajib
    berawalan lensa itu) tak dibawa — dicatat di `reviewed.resolved_by_delta` (`id`, `reason`,
    `location` lama) — juga salinan yang sudah dicap isi ini oleh gabung sebelumnya (gabung diulang).
    Satu id = satu temuan: temuan yang dilaporkan lensa ronde ini menggantikan salinan lama ber-id

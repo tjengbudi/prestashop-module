@@ -51,9 +51,11 @@ Pemetaan tag default mengikuti tag resmi Docker Hub prestashop/prestashop-flashl
 """
 import argparse
 import atexit
+import ipaddress
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -1557,8 +1559,38 @@ def _oom_services(session):
     return sorted(hit)
 
 
+# Docker hands every new network a large block of its default address pools, about thirty in all.
+# Many shops at once empty them, and the next boot failed although the machine had room (prestawp
+# 2026-12-31, one of six browser containers). Then a network asks for a small block by itself, out
+# of a range reserved for tests (RFC 2544; its first half is left to VPN tools that use it).
+POOLS_EMPTY_RE = re.compile(r"address pools? (have|has) been fully subnetted|"
+                            r"could not find an available,? non-overlapping IPv4 address pool", re.I)
+SUBNET_TAKEN_RE = re.compile(r"pool overlaps with other one", re.I)
+SPARE_RANGE = ipaddress.ip_network("198.19.0.0/16")
+SPARE_TRIES = 5
+
+
+def spare_subnet():
+    """A random /28 (13 containers) of SPARE_RANGE. Runs do not see each other's choice; one that
+    is taken makes docker refuse, and the caller draws again."""
+    block = random.randrange(SPARE_RANGE.num_addresses // 16)
+    return f"{SPARE_RANGE[block * 16]}/28"
+
+
+def with_spare_subnet(attempt):
+    """`attempt(subnet)` -> CompletedProcess: first with None (docker chooses), and with spare
+    subnets only after docker said its pools are empty. Returns the last result."""
+    cp = attempt(None)
+    for _ in range(SPARE_TRIES):
+        err = cp.stderr or ""
+        if cp.returncode == 0 or not (POOLS_EMPTY_RE.search(err) or SUBNET_TAKEN_RE.search(err)):
+            break
+        cp = attempt(spare_subnet())
+    return cp
+
+
 def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None, *,
-                       slot_cost=None, extra_module_dirs=None):
+                       slot_cost=None, extra_module_dirs=None, subnet=None):
     """docker-compose ephemeral: mariadb (healthcheck) + flashlight (depends_on healthy).
 
     `publish` (opsional, mis. '8000:80') memetakan port HTTP flashlight ke host —
@@ -1571,6 +1603,8 @@ def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None,
 
     `extra_module_dirs` (keyword) = folder module PENDAMPING (path absolut), di-mount read-only
     ke extra_mount_path(i); yang meng-install-nya pemanggil (Lapis 4).
+
+    `subnet` (keyword) = address block of the network, None = docker chooses (with_spare_subnet).
     """
     return (
         "services:\n"
@@ -1613,6 +1647,7 @@ def _compose_file_text(db_image, image_ref, ps_domain, module_dir, publish=None,
         + "networks:\n"
         "  default:\n"
         + _compose_labels_yaml(4)
+        + (f"    ipam:\n      config:\n        - subnet: {subnet}\n" if subnet else "")
     )
 
 
@@ -1765,15 +1800,19 @@ def _bring_up_compose_inner(module_dir, full_ver, image_ref, db_image, ps_domain
     # meninggalkan folder yang bisa direklaim --cleanup-orphans (prune_dead_compose_dirs).
     (Path(tmpdir) / COMPOSE_OWNER_FILE).write_text(json.dumps(owner_labels()), encoding="utf-8")
     compose_path = Path(tmpdir) / "docker-compose.yml"
-    compose_path.write_text(_compose_file_text(db_image, image_ref, ps_domain, module_dir, publish,
-                                               slot_cost=slot_cost,
-                                               extra_module_dirs=extra_module_dirs),
-                            encoding="utf-8")
+
+    def up_with(subnet):
+        compose_path.write_text(_compose_file_text(db_image, image_ref, ps_domain, module_dir, publish,
+                                                   slot_cost=slot_cost, subnet=subnet,
+                                                   extra_module_dirs=extra_module_dirs),
+                                encoding="utf-8")
+        return subprocess.run(["docker", "compose", "-f", str(compose_path), "-p", proj, "up", "-d"],
+                              capture_output=True, text=True, timeout=op_timeout)
+
     session = {"mode": "compose", "project": proj, "compose_file": str(compose_path),
                "tmpdir": tmpdir, "ps_container": None}
     try:
-        up = subprocess.run(["docker", "compose", "-f", str(compose_path), "-p", proj, "up", "-d"],
-                            capture_output=True, text=True, timeout=op_timeout)
+        up = with_spare_subnet(up_with)
     except subprocess.TimeoutExpired:
         return session, f"timeout docker compose up ({op_timeout}s) — daemon Docker tersendat?"
     if up.returncode != 0:
@@ -1816,8 +1855,10 @@ def _bring_up_manual_inner(module_dir, image_ref, db_image, ps_domain, startup_t
     session = {"mode": "manual", "network": f"{CONTAINER_PREFIX}-{_name_infix()}net-{uid}",
                "db": f"{CONTAINER_PREFIX}-{_name_infix()}db-{uid}", "ps_container": f"{CONTAINER_PREFIX}-{_name_infix()}ps-{uid}"}
     _MANUAL_PARTIAL["session"] = session
-    n = subprocess.run(["docker", "network", "create", *_label_flags(), session["network"]],
-                       capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT)
+    n = with_spare_subnet(lambda subnet: subprocess.run(
+        ["docker", "network", "create", *_label_flags(), *(["--subnet", subnet] if subnet else []),
+         session["network"]],
+        capture_output=True, text=True, timeout=DOCKER_CMD_TIMEOUT))
     if n.returncode != 0:
         return session, f"gagal buat network: {n.stderr.strip()[-200:]}"
     db = subprocess.run(
@@ -2873,9 +2914,9 @@ def main():
                     help=f"Dengan {WITH_SCENARIOS_FLAG}: container ini menjalankan HANYA skenario "
                          "shard K dari N (ps-scenario-run.select_shard); shard lain jalan di "
                          "container ps-scenario-run.py --shard terpisah. Diset ps-run-layer.py.")
-    ap.add_argument(SCENARIO_ONLY_FLAG, metavar="PATH",
+    ap.add_argument(SCENARIO_ONLY_FLAG, metavar="PATH", action="append",
                     help=f"Dengan {WITH_SCENARIOS_FLAG}: jalankan HANYA skenario yang disebut "
-                         "(bentuk sama dgn ps-scenario-run --only-file; sebelum shard). Diset "
+                         "(bentuk sama dgn ps-scenario-run --only-file, boleh diulang; sebelum shard). Diset "
                          "ps-run-layer.py --scenario-reuse.")
     add_progress_args(ap, append=True)
     ap.add_argument("--verbose", action="store_true")
@@ -2941,7 +2982,7 @@ def main():
         scenarios, notes = scen.discover_scenarios(module_dir)
         try:
             shard = scen.parse_shard(shard_raw) if shard_raw is not None else None
-            only = scen.read_only_file(only_raw) if only_raw is not None else None
+            only = scen.read_only_files(only_raw) if only_raw is not None else None
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2

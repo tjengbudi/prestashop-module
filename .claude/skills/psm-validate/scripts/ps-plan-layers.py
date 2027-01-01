@@ -2448,7 +2448,10 @@ def _read_lines(path):
 def carried_findings(findings, module_name, files, session, base_fp):
     """{lensa: [temuan]} yang akan DIBAWA ronde delta (aturan Gabung 6: temuan review dasar —
     `session` = sesi review dasar, bisa sesi lain bila delta lintas sesi — di luar hunk) — lokasi sudah digeser. Pengelompokan dari awalan id `adv-<lensa>-`; tanpa awalan
-    lensa = tak dikirim ke lensa mana pun (tetap dibawa)."""
+    lensa = tak dikirim ke lensa mana pun (tetap dibawa).
+    A finding whose own lines were changed comes along with `in_change: true`: the lens has to
+    answer it (`resolved`, or reported again). Without this it never saw them, and the merge
+    dropped them as if repaired (carousel 2027-01-01: a warning that still held was lost)."""
     out = {}
     for f in findings or []:
         if not (isinstance(f, dict) and f.get("origin") != "visual"
@@ -2456,10 +2459,10 @@ def carried_findings(findings, module_name, files, session, base_fp):
             continue
         action, where = remap_location(f.get("location"), module_name, files)
         lens = next((x for x in LENSES if str(f.get("id", "")).startswith(f"adv-{x}-")), None)
-        if action == "keep" and lens:
+        if action in ("keep", "recheck") and lens:
             out.setdefault(lens, []).append(
                 {k: f[k] for k in ("id", "severity", "message", "fix", "versions") if k in f}
-                | {"location": where})
+                | {"location": where} | ({"in_change": True} if action == "recheck" else {}))
     return out
 
 
@@ -2569,8 +2572,8 @@ LOCATION_RE = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+)(?P<rest>(?:-\d+)?.*)$"
 
 def remap_location(location, module_name, files):
     """Geser lokasi temuan lama ke penomoran baru. Return (aksi, lokasi):
-    ("keep", lokasi-baru) — di luar hunk; ("drop", alasan) — di dalam hunk / file dihapus
-    (lensa delta yang menilai ulang); lokasi tanpa `path:line` atau file tak berubah -> keep apa adanya."""
+    ("keep", lokasi-baru) — di luar hunk; ("recheck", awal hunk di penomoran baru) — barisnya
+    sendiri berubah, lensa delta wajib menjawabnya; ("drop", alasan) — file dihapus; lokasi tanpa `path:line` atau file tak berubah -> keep apa adanya."""
     m = LOCATION_RE.match(str(location or "").strip())
     if not m:
         return "keep", location
@@ -2601,7 +2604,7 @@ def remap_location(location, module_name, files):
     line, shift = int(m.group("line")), 0
     end_m = re.match(r"^-(\d+)", m.group("rest") or "")
     end = max(line, int(end_m.group(1))) if end_m else line
-    for o_start, o_len, _n_start, n_len in sorted(info["hunks"]):
+    for o_start, o_len, n_start, n_len in sorted(info["hunks"]):
         # Hunk ganti/hapus menimpa baris lama [o_start, o_start+o_len); sisipan murni (o_len 0)
         # masuk SEBELUM baris lama o_start, jadi ia di dalam rentang bila line < o_start <= end.
         # Dulu sisipan di tengah rentang tak dihitung: temuan yang diperbaiki dgn menyisipkan
@@ -2609,7 +2612,7 @@ def remap_location(location, module_name, files):
         # (whatsappchat & paymentconfirmation, Des 2026).
         if (o_len and o_start <= end and line < o_start + o_len) or (
                 not o_len and line < o_start <= end):
-            return "drop", f"baris {line}{f'-{end}' if end != line else ''} bersinggungan dengan hunk yang berubah"
+            return "recheck", f"{path}:{max(1, n_start)}"
         if line >= o_start + o_len:      # hunk seluruhnya sebelum baris ini (sisipan murni: o_len 0)
             shift += n_len - o_len
     return "keep", f"{path}:{line + shift}{_shift_range(m.group('rest'), shift)}"

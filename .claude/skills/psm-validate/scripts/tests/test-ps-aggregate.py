@@ -1349,6 +1349,21 @@ def main():
         ok &= check("skenario tak konklusif -> menggerbang tapi ready jatuh (bukan pass senyap)",
                     "scenario" in d["required_layers"] and d["ready"] is False)
 
+        # carousel 2027-01-01: 2 of 180 scenarios with a failed `given`, and the verdict said ready.
+        mixed = json.loads(Path(_scen(["dup.json", "late.json"], True)).read_text())
+        mixed["versions"]["9.1"]["scenarios"].append(
+            {"name": "late", "source": "late.json", "ok": False, "conclusive": False, "steps": [],
+             "note": "given gagal"})
+        (rep / "m-scenario.json").write_text(json.dumps(mixed), encoding="utf-8")
+        d = _agg("--scenario", str(rep / "m-scenario.json"))
+        lay = d["versions"]["9.1"]["layers"]["scenario"]
+        ok &= check("one unjudged scenario among judged ones -> named in the note, ready falls, pass stays",
+                    lay["conclusive"] is True and d["pass"] is True and d["ready"] is False
+                    and "1 skenario tak dinilai: late (given gagal)" in lay.get("inconclusive_note", ""))
+        ok &= check("unjudged_scenarios_note: all judged -> None; more than five are counted",
+                    mod.unjudged_scenarios_note([{"name": "a", "conclusive": True}]) is None
+                    and "+2 lagi" in mod.unjudged_scenarios_note([{"name": str(i)} for i in range(7)]))
+
         # Pengiriman 2026-11-20: file skenario yang DILEWATI (bentuk `given` salah) tak terlihat
         # di `pass`; kini masuk inconclusive_note -> ready jatuh, pass tetap (satu file rusak
         # tak menggagalkan lapis).

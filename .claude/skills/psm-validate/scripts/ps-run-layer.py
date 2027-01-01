@@ -102,10 +102,10 @@ LAPIS E2E (cell-contract.md > Evidence record, Runner):
     x versi itu) punya rekaman TERBARU ber-reason `parallel-unconfirmed` SELALU diadmisi biaya 1
     sekuensial, berapa pun slot bebas — histori dibaca SEKALI sebelum admisi; histori tak
     terbaca atau ber-ekor rusak (rekaman terbaru tak diketahui) juga dipaksa sekuensial, dengan
-    satu baris log. Cap penuh selama batas startup (`--startup-timeout` passthrough,
-    else psm_flashlight_startup_timeout, else 180 s; dihitung hanya saat tak ada anak sendiri
-    yang jalan) -> tiap sel yang masih antre = rekaman `inconclusive`, reason `no-slots`
-    (`errors` = isi cap).
+    satu baris log. Cap penuh selama `psm_e2e_slot_wait` menit (default 60; `--startup-timeout`
+    passthrough menang, dalam detik; dihitung hanya saat tak ada anak sendiri yang jalan), atau
+    `docker ps` gagal terus selama batas startup (psm_flashlight_startup_timeout, else 180 s)
+    -> tiap sel yang masih antre = rekaman `inconclusive`, reason `no-slots` (`errors` = isi cap).
   - FAIL-FAST: begitu anak yang di-reap (urutan selesai) meng-append rekaman `fail`, tak ada
     versi antre yang dimulai; anak yang sedang jalan ditunggu; tiap sel yang belum dimulai =
     rekaman `not-run`, reason `fail-fast after <ver>:<browser>`. Anak exit 2 dengan sentinel
@@ -320,6 +320,11 @@ E2E_SHARDS_KEY = "psm_e2e_shards"
 # A cell that has started keeps waiting for slots for its other shards this long (seconds): giving
 # up after the usual startup limit would throw away the shards that already ran.
 E2E_SHARD_WAIT = 3600
+# Minutes a queued cell waits while other runs hold every slot. A full browser run keeps its slots
+# for 25-45 minutes, so the startup limit of 180 s that used to apply here ended 20 runs as
+# `no-slots` in two days (carousel and prestawp, 2026-12-31 / 2027-01-01, several worktrees).
+SLOT_WAIT_KEY = "psm_e2e_slot_wait"
+DEFAULT_E2E_SLOT_WAIT = 60
 BROWSER_MODE_KEY = "psm_e2e_browser_mode"
 E2E_BROWSER_MODES = ("isolated", "shared")
 DEFAULT_E2E_BROWSER_MODE = "isolated"
@@ -985,7 +990,7 @@ def read_e2e_config(path, fl):
     (normalizer bersama ps-flashlight-run; tak sah = error menyebut key-nya, apa pun
     `psm_e2e_enabled` — run ini tak membacanya), `psm_e2e_warm_ttl` (seperti psm_e2e_slots:
     kosong/absen = DEFAULT_E2E_WARM_TTL; bukan bilangan bulat >= 1 = error, warm atau tidak —
-    tak ada keeper yang dimulai), `psm_e2e_browser_mode` (`isolated`|`shared`, strip + huruf
+    tak ada keeper yang dimulai), `psm_e2e_slot_wait` (same form, empty = DEFAULT_E2E_SLOT_WAIT), `psm_e2e_browser_mode` (`isolated`|`shared`, strip + huruf
     kecil; kosong/absen = DEFAULT_E2E_BROWSER_MODE; lain itu = error). Error -> InputError."""
     try:
         cfg = fl.read_config_json(path) if path else {}
@@ -1018,15 +1023,17 @@ def read_e2e_config(path, fl):
         except ValueError:
             raise InputError(f"--config: psm_e2e_slots={cfg.get('psm_e2e_slots')!r} harus "
                              "bilangan bulat >= 1") from None
-    warm_ttl = cfg.get("psm_e2e_warm_ttl")
-    if isinstance(warm_ttl, str) and not warm_ttl.strip():
-        warm_ttl = None  # kosong = default
-    if warm_ttl is not None:
+    minutes = {}
+    for key, default in (("psm_e2e_warm_ttl", DEFAULT_E2E_WARM_TTL),
+                         (SLOT_WAIT_KEY, DEFAULT_E2E_SLOT_WAIT)):
+        raw = cfg.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):  # kosong = default
+            minutes[key] = default
+            continue
         try:
-            warm_ttl = parse_slots(warm_ttl)
+            minutes[key] = parse_slots(raw)
         except ValueError:
-            raise InputError(f"--config: psm_e2e_warm_ttl={cfg.get('psm_e2e_warm_ttl')!r} harus "
-                             "bilangan bulat >= 1 (menit)") from None
+            raise InputError(f"--config: {key}={raw!r} harus bilangan bulat >= 1 (menit)") from None
     try:
         shards = parse_scenario_shards(cfg.get(E2E_SHARDS_KEY) or "auto")
     except InputError:
@@ -1042,7 +1049,7 @@ def read_e2e_config(path, fl):
                          f"{'|'.join(E2E_BROWSER_MODES)} (kosong = {DEFAULT_E2E_BROWSER_MODE})")
     return {"versions": versions, "browsers": browsers, "tag_map": tag_map,
             "startup_timeout": timeout, "slots": slots, "canary": canary,
-            "warm_ttl": warm_ttl if warm_ttl is not None else DEFAULT_E2E_WARM_TTL,
+            "warm_ttl": minutes["psm_e2e_warm_ttl"], "slot_wait": minutes[SLOT_WAIT_KEY] * 60,
             "browser_mode": mode, "shards": shards}
 
 
@@ -1272,12 +1279,14 @@ def _e2e_input(args, extra, fl, log):
         raise InputError(f"--warm butuh TEPAT SATU sel (--cells/--versions meresolusi {n_cells}) "
                          "— keeper warm melayani satu (versi, browser)")
     extra, shot_base = split_screenshot_dir(extra)
-    # Batas tunggu `no-slots` = batas startup kontrak: --startup-timeout passthrough, else
-    # psm_flashlight_startup_timeout, else default skrip. <= 0 diterima (tanpa jatah tunggu).
+    # Batas startup kontrak: --startup-timeout passthrough, else psm_flashlight_startup_timeout,
+    # else default skrip. <= 0 diterima (tanpa jatah tunggu). The wait for a free slot has its own
+    # limit (psm_e2e_slot_wait), unless the caller gave --startup-timeout: that one rules both.
+    slot_wait = cfg["slot_wait"]
     raw_timeout = _passthrough_value(extra, "--startup-timeout")
     if raw_timeout is not None:
         try:
-            startup_timeout = int(raw_timeout)
+            startup_timeout = slot_wait = int(raw_timeout)
         except ValueError:
             raise InputError(f"--startup-timeout {raw_timeout!r} (passthrough) bukan bilangan "
                              "bulat") from None
@@ -1330,7 +1339,7 @@ def _e2e_input(args, extra, fl, log):
     return {"cells": cells, "extra": extra, "shot_base": shot_base, "tags": tags,
             "fingerprint": fingerprint, "code_fingerprint": code_fingerprint,
             "manifest": e2e_manifest,
-            "slots": slots, "startup_timeout": startup_timeout,
+            "slots": slots, "startup_timeout": startup_timeout, "slot_wait": slot_wait,
             "tier": tier, "browsers": list(cfg["browsers"]), "warm_ttl": cfg["warm_ttl"],
             "warm_requested": requested, "browser_mode": cfg["browser_mode"],
             "spec_files": spec_files, "spec_free_fingerprint": spec_free_fp,
@@ -1653,7 +1662,7 @@ class _SlotRun:
     selama muat (klaim ditulis dulu, `END wait-slots ok`, lalu spawn; biaya n paralel bila n
     slot bebas, else biaya 1 sekuensial — lihat `_admit_cost`). Jam `no-slots` satu
     akumulator sepanjang run: maju hanya saat ada versi menunggu dan tak ada anak sendiri yang
-    jalan; habis -> tiap sel yang masih antre `no-slots`.
+    jalan; habis (`_time_left`) -> tiap sel yang masih antre `no-slots`.
 
     UNIT antrean (satu anak, satu klaim, satu log kemajuan): mode `shared` = satu unit per versi
     (kunci = string versi, engine versi itu di satu container). Mode `isolated` (default) = satu
@@ -1696,6 +1705,8 @@ class _SlotRun:
         self.order = {u: i for i, u in enumerate(self.units)}
         self.slots = inp["slots"]
         self.limit = max(0, inp["startup_timeout"])
+        self.slot_wait = max(0, inp["slot_wait"])
+        self.count_failing_since = None  # first of the unbroken row of failed docker counts
         self.ctx = {"session": args.session, "fingerprint": inp["fingerprint"],
                     "code_fingerprint": inp.get("code_fingerprint"),
                     "spec_files": inp.get("spec_files"),
@@ -1827,7 +1838,7 @@ class _SlotRun:
         if self.running:
             tail = "own queue"
         else:
-            tail = f"budget {max(0, int(self._limit_now() - self._budget_now()))}s left"
+            tail = f"budget {max(0, int(self._time_left()))}s left"
         ago = int(time.monotonic() - self.last_pass) if self.last_pass else 0
         return f"{base}; {tail}; last pass {ago}s ago"
 
@@ -2029,7 +2040,7 @@ class _SlotRun:
 
     def _no_slots(self):
         errors = list(self.tokens)
-        self.log(f"no-slots: cap {self.slots} slot penuh selama {self._limit_now()}s — "
+        self.log(f"no-slots: cap {self.slots} slot penuh selama {int(self._budget_now())}s — "
                  f"{len(self.queue)} versi tak dimulai ({', '.join(errors) or '-'})")
         for ver, ok in self._unstarted_records("no-slots", "inconclusive", errors=errors,
                                                outcome="no-slots"):
@@ -2037,11 +2048,16 @@ class _SlotRun:
                 self._done_line(ver, "rc=no-slots")
         self._drop_started("no-slots", "no-slots")
 
-    def _limit_now(self):
-        """The no-slots limit; longer while a started cell still waits for its other shards."""
+    def _time_left(self):
+        """Seconds until `no-slots`. Slots held by other runs come free in time, so that wait is
+        long; a daemon that cannot even be counted gets the startup limit, counted from the
+        first failure in a row. Longer while a started cell still waits for its other shards."""
+        failing = self.count_failing_since is not None
+        limit = self.limit if failing else self.slot_wait
         if any(self._started(u) for u in self.queue):
-            return max(self.limit, E2E_SHARD_WAIT)
-        return self.limit
+            limit = max(limit, E2E_SHARD_WAIT)
+        waited = time.monotonic() - self.count_failing_since if failing else self._budget_now()
+        return limit - waited
 
     # --- reap ---------------------------------------------------------------------------
     def _release_claim(self, ver):
@@ -2293,6 +2309,10 @@ class _SlotRun:
             claims = self._foreign_claims()
             self.last_pass = time.monotonic()
             self.note = None
+            if err is None or self.running:
+                self.count_failing_since = None
+            elif self.count_failing_since is None:
+                self.count_failing_since = self.last_pass
             if err is not None:
                 # Hitungan gagal/timeout = cap penuh (tak ada yang diadmisi).
                 self.tokens = [f"docker count failed: {_count_error_tail(err)}"]
@@ -2426,7 +2446,7 @@ class _SlotRun:
                     self._cleanup()
                     self.note = None
             if self.queue and self._admitting() and not self.running \
-                    and self.budget >= self._limit_now():
+                    and self._time_left() <= 0:
                 self._no_slots()
             self._publish_wait()
             self.accum = bool(self.queue) and not self.running and self._admitting()

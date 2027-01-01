@@ -21,7 +21,10 @@ Pemakaian (path dari plan `adversarial.lens_files[<lensa>]`):
   uv run scripts/ps-lens-save.py <module-path> --lens sec --to <lens_files.sec> \
       --config <cfg> --from <file-kembalian>      # atau --from - (stdin)
 
-Stdout satu baris JSON: {"written", "lens", "findings", "errors", "warnings"}.
+Stdout satu baris JSON: {"written", "lens", "findings", "errors", "warnings"}, plus `unanswered`
+([id]) when a delta round asked this lens about findings on changed lines (`in_change` in its
+carried file) and the return neither resolves nor reports them again. Written all the same: the
+merge keeps those findings. Ask the same reviewer for the missing answers, or check them in the source.
 Exit: 0 ditulis; 2 input/kembalian tak sah.
 """
 import argparse
@@ -56,6 +59,24 @@ def extract_payload(text):
         else:
             i = text.find("{", i + 1)
     return found
+
+
+def unanswered_ids(pl, to, module_name, lens, data):
+    """Ids of this round's `in_change` findings that the return leaves without an answer. The round
+    is read from the name of `to` (`<module>-lens-<lens>-<session>-<fp16>.json`): a carried file of
+    another session's delta over the same content asks this lens nothing."""
+    session, _, fp16 = to.stem[len(f"{module_name}-lens-{lens}-"):].rpartition("-")
+    _diff, meta = pl.delta_paths(to.parent, module_name, fp16)
+    try:
+        if json.loads(meta.read_text(encoding="utf-8")).get("session") != session:
+            return []
+        asked = json.loads(pl.carried_path(to.parent, module_name, fp16, lens)
+                           .read_text(encoding="utf-8"))["carried"]
+    except (OSError, ValueError, KeyError, AttributeError):
+        return []   # a full round, or a lens without carried findings
+    answered = {x.get("id") for key in ("findings", "resolved") for x in data.get(key) or []
+                if isinstance(x, dict)}
+    return [f["id"] for f in asked if f.get("in_change") and f["id"] not in answered]
 
 
 def main(argv=None):
@@ -106,9 +127,11 @@ def main(argv=None):
                     + " — tak ditulis; ulangi lensa itu sekali")
     wu.write_json_atomic(to, data)
     fs = [f for f in data.get("findings") or [] if isinstance(f, dict)]
+    missing = unanswered_ids(pl, to, module_dir.name, args.lens, data)
     print(json.dumps({"written": str(to), "lens": args.lens, "findings": len(fs),
                       "errors": sum(f.get("severity") == "error" for f in fs),
-                      "warnings": sum(f.get("severity") == "warning" for f in fs)}))
+                      "warnings": sum(f.get("severity") == "warning" for f in fs),
+                      **({"unanswered": missing} if missing else {})}))
     return 0
 
 

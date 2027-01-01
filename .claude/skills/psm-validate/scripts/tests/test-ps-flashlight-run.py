@@ -16,6 +16,7 @@ import re
 import socket
 import sys
 import tempfile
+import types
 from pathlib import Path
 from unittest import mock
 
@@ -361,6 +362,36 @@ def main():
     # error non-file (mis. bootstrap/neon) tetap terhitung
     generic = mod.parse_phpstan('PSM_PHPSTAN_GEN=0\nPSM_PHPSTAN_JSON_START {"totals":{"file_errors":0},"files":{},"errors":["neon rusak"]} PSM_PHPSTAN_JSON_END')
     ok &= check("phpstan error non-file terhitung (count=1)", generic.get("errors") == 1)
+
+    # --- with_spare_subnet: docker out of address pools (prestawp 2026-12-31) ---
+    import ipaddress
+    empty = "Error response from daemon: all predefined address pools have been fully subnetted"
+    taken = "Error response from daemon: Pool overlaps with other one on this address space"
+
+    def _subnet_run(*errors):
+        seen, left = [], list(errors)
+
+        def attempt(subnet):
+            seen.append(subnet)
+            err = left.pop(0) if left else ""
+            return types.SimpleNamespace(returncode=1 if err else 0, stderr=err)
+        return mod.with_spare_subnet(attempt).returncode, seen
+
+    ok &= check("spare subnet: docker chooses while its pools last", _subnet_run() == (0, [None]))
+    rc_s, seen_s = _subnet_run(empty, taken)
+    ok &= check("spare subnet: empty pools -> a /28 of the test range; a taken one is drawn again",
+                rc_s == 0 and seen_s[0] is None and len(seen_s) == 3
+                and all(ipaddress.ip_network(s).subnet_of(mod.SPARE_RANGE)
+                        and ipaddress.ip_network(s).prefixlen == 28 for s in seen_s[1:]))
+    ok &= check("spare subnet: another error is no reason to try again",
+                _subnet_run("permission denied") == (1, [None]))
+    ok &= check("spare subnet: gives up after SPARE_TRIES",
+                (lambda r: r[0] == 1 and len(r[1]) == mod.SPARE_TRIES + 1)(_subnet_run(*[empty] * 20)))
+    yml_sub = mod._compose_file_text("mariadb:lts", "img:9.1", "localhost:8000", "/x/mod",
+                                     subnet="198.19.0.16/28")
+    ok &= check("compose: the subnet goes to the default network, next to its labels",
+                yml_sub.rstrip().endswith("ipam:\n      config:\n        - subnet: 198.19.0.16/28")
+                and "ipam" not in mod._compose_file_text("mariadb:lts", "img:9.1", "h", "/x/mod"))
 
     # --- _compose_file_text: DB + flashlight berpasangan, env benar ---
     yml = mod._compose_file_text("mariadb:lts", "prestashop/prestashop-flashlight:9.1.4-nginx",
